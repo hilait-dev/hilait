@@ -188,7 +188,7 @@ Choose when approvals ask for a passkey: never, for **elevated access and sudo**
 
 ## Use the workspace
 
-Settings opens at the first section, Agent Access. Access and connection settings appear first; Appearance is last. A link to a specific Settings section still opens it directly.
+Settings opens at the first section, Authorizations. Frequently used controls appear first; Appearance is last. A link to a specific Settings section still opens it directly.
 
 The workspace adapts to the screen: three columns on desktop, connections and sessions in one column on tablets, and on phones a connections list with a full-screen terminal (use the back arrow to return). On a phone, **Open sessions** at the top of the list shows every open terminal across machines with its short ID; tap one to open it. Each machine shows how many sessions it has. Tap a machine with no session to connect, or one with sessions to pick a session or start a **New session**. Inside a terminal, the strip above it switches between that machine's sessions and has **+ New session**. New sessions opened elsewhere (another device, or an agent you approved) appear under Open sessions instead of taking over the screen. It is tested in Chromium, Firefox, and WebKit (Safari) in light and dark mode.
 
