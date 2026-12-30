@@ -38,14 +38,33 @@ class Server(asyncssh.SSHServer):
         return password == "loopback"
 
 
+async def forward_input(source, target):
+    while data := await source.read(65536):
+        target.write(data)
+        await target.drain()
+    target.close()
+
+
+async def forward_output(source, target):
+    while data := await source.read(65536):
+        target.write(data)
+        await target.drain()
+
+
 async def session(process):
     environment = {**os.environ, "HOME": str(root), "PS1": "$ ", "TERM": "dumb"}
     if process.command:
         child = await asyncio.create_subprocess_exec(
             "/bin/sh", "-c", process.command.replace("/usr/bin/sudo", str(SUDO)), cwd=root, env=environment,
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        await process.redirect(stdin=child.stdin, stdout=child.stdout, stderr=child.stderr)
-        process.exit(await child.wait())
+        incoming = asyncio.create_task(forward_input(process.stdin, child.stdin))
+        outgoing = asyncio.create_task(forward_output(child.stdout, process.stdout))
+        errors = asyncio.create_task(forward_output(child.stderr, process.stderr))
+        code = await child.wait()
+        incoming.cancel()
+        await asyncio.gather(incoming, return_exceptions=True)
+        await asyncio.gather(outgoing, errors)
+        process.exit(code)
         return
     main, side = pty.openpty()
     child = await asyncio.create_subprocess_exec("/bin/sh", "-i", cwd=root, env=environment, stdin=side, stdout=side, stderr=side,
