@@ -4,7 +4,7 @@
     {
       "version": "1.2.0",
       "date": "2026-12-30",
-      "commit": "",
+      "commit": "06382a108aa42701c949dc9fd26682b0ba090b11",
       "notes": [
         "Settings now opens on Authorizations. Frequently used sections come first, Appearance is last, and links to a specific section still open it directly."
       ]
