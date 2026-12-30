@@ -4,7 +4,7 @@
     {
       "version": "1.1.1",
       "date": "2026-12-30",
-      "commit": "",
+      "commit": "d96c4c6be2429954aa616a01cb33bc37d6255ec8",
       "notes": [
         "This maintenance update improves the reliability of Hilait's automated checks. It does not change how the app works."
       ]
