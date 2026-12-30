@@ -797,7 +797,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 * A hostile agent can capture the saved sudo password in an account it controls (see §7).
 * Releases are not signed, and the updater installs the newest matching dependencies from PyPI.
 * Deletion markers in the audit log are never removed, and every record is a file of its own.
-* `test_sudo_never_takes_a_secret_for_a_password` fails now and then on Linux in CI (see `OPEN_POINTS.md`).
+* The SSH shell fixture used by `test_sudo_never_takes_a_secret_for_a_password` was repaired in 1.1.1 after intermittent Linux CI failures. It forwards subprocess input and output explicitly so later commands can use the same SSH connection.
 * A red CI run is often only a macOS job that GitHub cancelled because it had no free machine. Look at the jobs, not at the colour.
 
 ---
