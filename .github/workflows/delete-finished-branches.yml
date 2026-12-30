@@ -1,0 +1,52 @@
+name: Delete finished branches
+
+# Deletes a branch when its pull request is closed, merged or not.
+# Every day, and when started by hand, it does the same for all branches that were left behind.
+# GitHub keeps the closed pull request, and the branch can be restored from there.
+on:
+  pull_request:
+    types: [closed]
+  schedule:
+    - cron: '17 9 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  delete:
+    runs-on: ubuntu-latest
+    # A pull request from a fork has its branch somewhere else.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      CLOSED_BRANCH: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - shell: bash
+        run: |
+          set -euo pipefail
+          main=$(gh api "repos/$REPO" --jq .default_branch)
+          if [ -n "$CLOSED_BRANCH" ]; then
+            branches="$CLOSED_BRANCH"
+          else
+            branches=$(gh api --paginate "repos/$REPO/branches?per_page=100" --jq '.[].name')
+          fi
+          pulls=$(gh api --paginate "repos/$REPO/pulls?state=all&per_page=100" \
+            --jq '.[] | select(.head.repo.full_name == env.REPO) | [.head.ref, .state, .head.sha] | @tsv')
+          while IFS= read -r branch; do
+            [ "$branch" != "$main" ] || continue
+            tip=$(gh api "repos/$REPO/git/matching-refs/heads/$branch" \
+              | jq -r --arg ref "refs/heads/$branch" '.[] | select(.ref == $ref) | .object.sha')
+            if [ -z "$tip" ]; then
+              echo "Already gone: $branch"
+            elif awk -F'\t' -v b="$branch" '$1 == b && $2 == "open" {f=1} END {exit !f}' <<< "$pulls"; then
+              echo "Kept, has an open pull request: $branch"
+            elif awk -F'\t' -v b="$branch" -v s="$tip" '$1 == b && $3 == s {f=1} END {exit !f}' <<< "$pulls"; then
+              gh api -X DELETE "repos/$REPO/git/refs/heads/$branch"
+              echo "Deleted: $branch"
+            else
+              echo "Kept, has work that is in no pull request: $branch"
+            fi
+          done <<< "$branches"

@@ -56,6 +56,7 @@ docs/CODEBASE.md          This file
 design/icon-concepts/     Logo explorations + generate.py (not shipped)
 licenses/, THIRD-PARTY-NOTICES.md  Bundled third-party licenses (force-included into the wheel)
 .github/workflows/ci.yml  pytest + wheel build on ubuntu/windows/macos × Python 3.11/3.12
+.github/workflows/delete-finished-branches.yml  deletes branches whose pull request is closed; daily check
 
 src/hilait/
   __init__.py      __version__ (keep in sync with pyproject.toml)
