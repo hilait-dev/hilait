@@ -1,0 +1,35 @@
+{
+  "name": "hilait",
+  "displayName": "Hilait",
+  "version": "1.0.2",
+  "description": "Work on your machines over SSH through your own Hilait server, with your approval for every session",
+  "author": { "name": "Hilait", "url": "https://hilait.org" },
+  "homepage": "https://hilait.org",
+  "repository": "https://github.com/hilait-dev/hilait",
+  "documentationUrl": "https://hilait.org/docs/",
+  "supportUrl": "https://github.com/hilait-dev/hilait/issues",
+  "privacyPolicyUrl": "https://hilait.org/docs/privacy/",
+  "license": "MIT",
+  "keywords": ["ssh", "servers", "approval", "human-in-the-loop"],
+  "userConfig": {
+    "address": {
+      "type": "string",
+      "title": "Hilait address",
+      "description": "The address of your own Hilait server, ending in /mcp, such as https://hilait.example.com/mcp",
+      "required": true
+    },
+    "token": {
+      "type": "string",
+      "title": "Agent token",
+      "description": "Leave this empty. /hilait:connect asks Hilait for a token and saves it here.",
+      "sensitive": true
+    }
+  },
+  "mcpServers": {
+    "hilait": {
+      "type": "http",
+      "url": "${user_config.address}",
+      "headers": { "Authorization": "Bearer ${user_config.token}" }
+    }
+  }
+}

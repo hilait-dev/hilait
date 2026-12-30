@@ -1,0 +1,189 @@
+name: Test and package
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ['3.11', '3.12']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Install
+        run: python -m pip install -e '.[test]'
+      - name: Test
+        run: python -m pytest -q
+      - name: Build wheel
+        run: python -m pip wheel --no-deps . -w dist
+
+  installer:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    env:
+      HILAIT_BASE: https://raw.githubusercontent.com/${{ github.repository }}/${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Only when started (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          ./install.sh --yes --no-service --no-start --port 8790 --source "$PWD"
+          ~/.local/bin/hilait --help
+          grep -q 'serve --open --port 8790' ~/.local/bin/hilait
+          ./install.sh --yes --uninstall
+          test ! -e ~/.local/bin/hilait
+      - name: Always (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          ./install.sh --yes --localhost --source "$PWD" | tee log
+          grep -q 'http://localhost:8765/#setup=' log
+          curl -fsS http://localhost:8765/health
+          ./install.sh --yes --uninstall
+          ! curl -fsS http://localhost:8765/health
+      - name: Repair after an upgrade of the system (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          ./install.sh --yes --localhost --source "$PWD"
+          for link in /opt/hilait-venv/bin/python*; do sudo ln -sfn /usr/bin/python-gone "$link"; done
+          ./install.sh --yes --source "$PWD" | tee log
+          grep -q 'cannot start' log
+          curl -fsS http://localhost:8765/health
+          ./install.sh --yes --uninstall
+      - name: Proxy on another computer, failed update, and repair (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          ./install.sh --yes --domain hilait.example.com --lan --source "$PWD"
+          curl -fsSk "https://$(ipconfig getifaddr en0 || hostname):8765/health"
+          grep -q 'https://hilait.example.com' ~/.local/bin/hilait
+          ! ./install.sh --yes --source "$PWD/missing" || exit 1
+          curl -fsSk https://localhost:8765/health
+          for link in ~/.local/lib/hilait/venv/bin/python*; do ln -sfn /usr/bin/python-gone "$link"; done
+          ./install.sh --yes --source "$PWD" | grep 'cannot start'
+          curl -fsSk https://localhost:8765/health
+          ./install.sh --yes --uninstall
+      - name: With Tailscale (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$(command -v python3)" "$PWD/tests/fake_tailscale.py" | sudo tee /usr/local/bin/tailscale >/dev/null
+          sudo chmod 755 /usr/local/bin/tailscale
+          ./install.sh --yes --tailscale --source "$PWD" | tee log
+          grep -q 'https://pc.tail1234.ts.net/#setup=' log
+          tailscale serve status --json | grep -q '127.0.0.1:8765'
+          ! tailscale serve status --json | grep -q 'ts.net:443": true'
+          ./install.sh --yes --tailscale --internet agents --source "$PWD" | grep 'https://pc.tail1234.ts.net:8443/mcp'
+          tailscale serve status --json | grep -q 'ts.net:8443": true'
+          ! tailscale serve status --json | grep -q 'ts.net:443": true'
+          ./install.sh --yes --tailscale --internet nothing --source "$PWD"
+          ! tailscale serve status --json | grep -q '8443'
+          ./install.sh --yes --tailscale --internet everything --source "$PWD" | grep 'on the internet'
+          tailscale serve status --json | grep -q 'ts.net:443": true'
+          ./install.sh --yes --uninstall
+          ! tailscale serve status --json | grep -q '127.0.0.1:8765'
+          sudo rm /usr/local/bin/tailscale
+      - name: Newest release through the one-line command (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: |
+          curl -fsSL --retry 5 "$HILAIT_BASE/install.sh" | sh -s -- --yes --no-service --no-start
+          ~/.local/bin/hilait --help
+      - name: Only when started (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\install.ps1 --yes --no-service --no-start --port 8790 --source $PWD.Path
+          if ($LASTEXITCODE) { exit 1 }
+          & "$env:LOCALAPPDATA\Programs\Hilait\bin\hilait.cmd" --help
+          if ($LASTEXITCODE) { exit 1 }
+          if ([Environment]::GetEnvironmentVariable('Path', 'User') -notlike '*Programs\Hilait\bin*') { throw 'not in PATH' }
+          .\install.ps1 --yes --uninstall
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Hilait") { throw 'still there' }
+      - name: Always (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          .\install.ps1 --yes --localhost --source $PWD.Path
+          if ($LASTEXITCODE) { exit 1 }
+          Invoke-RestMethod http://localhost:8765/health
+          Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name Hilait
+          .\install.ps1 --yes --uninstall
+          if ($LASTEXITCODE) { exit 1 }
+          try { Invoke-RestMethod http://localhost:8765/health; $up = $true } catch { $up = $false }
+          if ($up) { throw 'still running' }
+      - name: Proxy on another computer, failed update, and repair (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          function Test-Up($name) { curl.exe -fsSk "https://${name}:8765/health"; if ($LASTEXITCODE) { throw "no answer at $name" } }
+          .\install.ps1 --yes --domain hilait.example.com --lan --source $PWD.Path
+          if ($LASTEXITCODE) { exit 1 }
+          Test-Up (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+          .\install.ps1 --yes --source "$PWD\missing"
+          if (-not $LASTEXITCODE) { throw 'the update should fail' }
+          Test-Up localhost
+          Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Hilait\venv\Lib\site-packages\hilait-*.dist-info"
+          $log = .\install.ps1 --yes --source $PWD.Path
+          if ($LASTEXITCODE -or "$log" -notmatch 'cannot start') { $log; throw 'not repaired' }
+          Test-Up localhost
+          .\install.ps1 --yes --uninstall
+          if ($LASTEXITCODE) { exit 1 }
+      - name: With Tailscale (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $bin = New-Item -ItemType Directory "$env:RUNNER_TEMP\bin"
+          "@echo off`r`npython `"$PWD\tests\fake_tailscale.py`" %*" | Set-Content -Encoding ascii "$bin\tailscale.cmd"
+          $env:Path = "$bin;$env:Path"
+          $log = .\install.ps1 --yes --tailscale --source $PWD.Path
+          if ($LASTEXITCODE) { $log; exit 1 }
+          $log
+          if ("$log" -notmatch 'https://pc.tail1234.ts.net/#setup=') { throw 'no setup link' }
+          if ("$(tailscale serve status --json)" -notmatch '127.0.0.1:8765') { throw 'not shared' }
+          if ((Get-Content "$env:LOCALAPPDATA\Programs\Hilait\bin\hilait.cmd" -Raw) -notmatch 'https://pc.tail1234.ts.net') { throw 'the command opens another address' }
+          $log = .\install.ps1 --yes --tailscale --internet agents --source $PWD.Path
+          if ("$log" -notmatch 'https://pc.tail1234.ts.net:8443/mcp') { $log; throw 'no address for agents' }
+          if ("$(tailscale serve status --json)" -match 'ts.net:443": true') { throw 'the sign-in page is public' }
+          .\install.ps1 --yes --tailscale --internet everything --source $PWD.Path
+          if ($LASTEXITCODE) { exit 1 }
+          if ("$(tailscale serve status --json)" -notmatch 'ts.net:443": true') { throw 'not public' }
+          .\install.ps1 --yes --uninstall
+          if ($LASTEXITCODE) { exit 1 }
+          if ("$(tailscale serve status --json)" -match '127.0.0.1:8765') { throw 'still shared' }
+      - name: One-line command (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          foreach ($wait in 2, 5, 15, 0) {  # GitHub is sometimes busy
+            try { $script = irm "$env:HILAIT_BASE/install.ps1"; break } catch { if (-not $wait) { throw }; Start-Sleep $wait }
+          }
+          $script | iex | Tee-Object -Variable output
+          if ("$output" -notmatch 'How will you open Hilait') { throw 'the questions did not start' }
+          $help = & ([scriptblock]::Create($script)) --help
+          if ("$help" -notmatch '--tailscale') { throw 'options do not arrive' }
+          exit 0
+
+  # Its python3 is 3.10. The installer has to find the newer one that apt offers next to it.
+  installer-old-python:
+    runs-on: ubuntu-22.04
+    env:
+      HILAIT_PYTHON: /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /usr/bin/python3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Ubuntu 22.04 with Python 3.10
+        run: |
+          ./install.sh --yes --localhost --source "$PWD" | tee log
+          grep -q 'This computer has 3.10' log
+          grep -q '(/usr/bin/python3.11)' log
+          curl -fsS http://localhost:8765/health
+          ./install.sh --yes --uninstall

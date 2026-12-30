@@ -1,0 +1,284 @@
+{
+  "repo": "hilait-dev/Hilait",
+  "releases": [
+    {
+      "version": "1.1.0",
+      "date": "2026-12-28",
+      "notes": [
+        "Secrets: agents can use a token, password or key without getting it. Save it in Settings → Secrets, choose the agents and machines, and approve each exact command with your passkey, one time or for this connection only.",
+        "Hilait hides the values of saved secrets in terminals, command results, files that agents read, and the activity log. Secrets are in new backups. Hilait 1.0 can't open a backup that contains secrets.",
+        "Stopping, restarting and updating no longer wait 30 seconds when a Hilait page is open.",
+        "Sudo requests that arrived while the page was closed now open when you come back.",
+        "The bar at the bottom no longer keeps an old error after the action has worked."
+      ]
+    },
+    {
+      "version": "1.0.30",
+      "date": "2026-12-28",
+      "commit": "e42095abe02fb7dd4126b107e9d5a4b0b433f7ae",
+      "notes": [
+        "When a machine is off or can't be reached, agents that connect to Hilait's address now get the reason. Before, they saw only \"Error executing tool request_access\"."
+      ]
+    },
+    {
+      "version": "1.0.29",
+      "date": "2026-12-28",
+      "commit": "5eda255faf1f9309b8b192cbe5c1b06495a48359",
+      "notes": [
+        "You can now sort your connections into groups, such as Homelab, Work and Test. Use the folder button above the list, drag a connection to another group, or choose the group when you edit it. Groups can be folded, and the search finds them too.",
+        "Groups only sort the list. They don't change which agents can ask for a machine."
+      ]
+    },
+    {
+      "version": "1.0.28",
+      "date": "2026-12-27",
+      "commit": "8bf5411c0b04ac7a48a4c3072e2f1cc96d251de3",
+      "notes": [
+        "Hilait now tells each agent's program which tools only read and which can change something, so that it can ask you or warn you accordingly."
+      ]
+    },
+    {
+      "version": "1.0.27",
+      "date": "2026-12-27",
+      "commit": "22f6123fab0f2476af0856d160d4fe66a6fd12fe",
+      "notes": [
+        "There is now a plugin for Claude Code. It keeps the token in Claude Code's credential store, and /hilait:connect guides you through the approval without a restart. The README has the command to install it."
+      ]
+    },
+    {
+      "version": "1.0.26",
+      "date": "2026-12-27",
+      "commit": "1949b6100c4dbabe8cd31f5889b3bb8b3df53c17",
+      "notes": [
+        "The messages that connect an agent were checked in each program. Each one now says exactly what you have to do so that the agent sees Hilait, such as a restart, and when the agent has to wait for you.",
+        "Fixed: Claude Code and OpenClaw refused to save the token, because an entry without a token was already there. Cursor's message now mentions that you have to turn Hilait on."
+      ]
+    },
+    {
+      "version": "1.0.25",
+      "date": "2026-12-27",
+      "commit": "a81ef561afaf6e29bead760b7eb01ec1767d03e6",
+      "notes": [
+        "There is now one way to connect an agent: copy the message in Settings → Agent Access and send it to your agent. It connects itself, and you approve it with its six-digit code. The setups to copy by hand are gone.",
+        "Agents that are already connected keep working."
+      ]
+    },
+    {
+      "version": "1.0.24",
+      "date": "2026-12-27",
+      "commit": "7ac363edfef5080d2a0ade5e482213cf18e5897d",
+      "notes": [
+        "The setup for Antigravity is one again, now tested in the real app: a file that the app and the IDE share, how to find it, and the restart that it needs. The form described in 1.0.23 is missing in some versions of Antigravity."
+      ]
+    },
+    {
+      "version": "1.0.23",
+      "date": "2026-12-27",
+      "commit": "4db28bf8522e5618ac2f5b63284e6b21491b141b",
+      "notes": [
+        "Antigravity now has two setups, because its app and its IDE work differently: values to copy one by one into the form of the app, and the configuration file for the IDE."
+      ]
+    },
+    {
+      "version": "1.0.22",
+      "date": "2026-12-27",
+      "commit": "7fd4b3f3aaf462e5dec322585efc53152f6acca7",
+      "notes": [
+        "The message that lets an agent set itself up is no longer written for Claude Code only. Choose your agent, and it has the exact command or configuration for that one. \"Any agent\" fits all others."
+      ]
+    },
+    {
+      "version": "1.0.21",
+      "date": "2026-12-27",
+      "commit": "4afe862138cb20602d4715a6d73ad92aa56e9d2a",
+      "notes": [
+        "Connecting an agent is much easier: in Settings → Agent Access, click the agent you use and copy one thing, which already has the address and token in it. Hilait shows \"Connected\" as soon as the agent makes contact, and helps if it does not.",
+        "The list of agents shows when each one was last seen. There is also a ready message for agents that can set themselves up, and a setup for the Claude app.",
+        "The \"Copy bridge setup\" button is gone: it worked only on computers where Hilait was installed too, and did not say so."
+      ]
+    },
+    {
+      "version": "1.0.20",
+      "date": "2026-12-27",
+      "commit": "89ccff17dd0cbcc0f520664963855b33dce61ee4",
+      "notes": [
+        "With Tailscale, the installer now asks what the internet can reach, with three choices: nothing, only the address for agents, or all of Hilait. The new one in the middle lets agents in the cloud connect while the sign-in page stays private. The installer shows the address to give them.",
+        "To change it for a Hilait you already have, run the installer again with --tailscale. The address of Hilait stays the same, so your passkeys keep working."
+      ]
+    },
+    {
+      "version": "1.0.19",
+      "date": "2026-12-26",
+      "commit": "bfe339b6f45152f8bc3bf4d532037b5334dae1e9",
+      "notes": [
+        "With Tailscale, the installer now asks which devices can open Hilait. Only your own devices is the safest choice, and each one needs the Tailscale app. Any device needs no app, and agents in the cloud can connect too, but the sign-in page is then on the internet. Only your passkeys get in either way.",
+        "To change it for a Hilait you already have, run the installer again with --tailscale. The address stays the same, so your passkeys keep working."
+      ]
+    },
+    {
+      "version": "1.0.18",
+      "date": "2026-12-26",
+      "commit": "e000572d480faff46a4026b0dbae5d05676841f0",
+      "notes": [
+        "Adding a passkey from your phone is easier: \"Add from another device or address\" now shows a QR code. Scan it with the phone's camera and the right page opens. The code is drawn in your browser, so the link is not sent to any other service. Copying the link still works."
+      ]
+    },
+    {
+      "version": "1.0.17",
+      "date": "2026-12-26",
+      "commit": "7581a60fa3f6cfbf2d92fa2642eebcb915476f1c",
+      "notes": [
+        "The agent session logs and the report open in a tab of their own, so you can keep working next to them. Reload, bookmarks and the browser's Back button work there. On phones they still open inside the page.",
+        "The report can be printed or saved as a PDF with \"Print or PDF\". It prints what you see: the period, the filters and the sessions you have listed."
+      ]
+    },
+    {
+      "version": "1.0.16",
+      "date": "2026-12-26",
+      "commit": "5f19464e52910893811c9a41f8f5affc47536367",
+      "notes": [
+        "Sessions in which the agent did nothing, for example because it had moved on before you approved the request, are no longer reviewed. Scores they already got are removed. They could trigger alerts or even revoke access.",
+        "The report shows how often an agent connected but did nothing."
+      ]
+    },
+    {
+      "version": "1.0.15",
+      "date": "2026-12-26",
+      "commit": "4ddf60d4cf1ded1fa30c746c0b641448bd6ac24a",
+      "notes": [
+        "The report now puts the review scores first: averages and spread for each score, scores over time, a comparison of agents or machines, and every agent on every machine.",
+        "Click anything in the report to dig down: an agent, a machine, a day, an hour, a score or a flag. The whole report narrows to it, down to the single sessions behind it."
+      ]
+    },
+    {
+      "version": "1.0.14",
+      "date": "2026-12-25",
+      "commit": "5b432f48e5f2270b6f773dd27985bf4eefa10be7",
+      "notes": [
+        "Activity reviews run in a process of their own. If one crashes or runs out of memory, only that review fails: Hilait stays unlocked, terminals stay open, and \"Review all pending\" goes on with the next session."
+      ]
+    },
+    {
+      "version": "1.0.13",
+      "date": "2026-12-25",
+      "commit": "feb28c407399f83dea666a275b28692146b6f8c6",
+      "notes": [
+        "Reviewing a very long session no longer loads all of it into memory, which could make the server stop Hilait and leave it locked. Sessions over the review limit are skipped right away and the run goes on."
+      ]
+    },
+    {
+      "version": "1.0.12",
+      "date": "2026-12-25",
+      "commit": "4a407873fcfeff9bb5473fc6c64bf741f4fb0d2c",
+      "notes": [
+        "An open session log has a Back button that returns to where you were in the session list or the report."
+      ]
+    },
+    {
+      "version": "1.0.11",
+      "date": "2026-12-25",
+      "commit": "88f9764df7c35f1e42cc4342c6b6d1254aeebbce",
+      "notes": [
+        "Hilait's code now lives at github.com/hilait-dev/Hilait. Updates come from there.",
+        "Clicking the Hilait logo opens hilait.org in a new tab."
+      ]
+    },
+    {
+      "version": "1.0.10",
+      "date": "2026-12-25",
+      "commit": "4fea309e9469af6b0126d3841bdf7a50537cf1b4",
+      "notes": [
+        "The Logs window has a Report tab: usage and behavior of your agents as charts. Break it down by agent, machine and period; see sessions, time, commands, machines and working hours, plus review scores, flagged actions, how sessions ended and which ones are worth a look. Every chart can also be shown as numbers.",
+        "Sessions recorded before this version are counted once in the background after the update, newest first. Hilait stays fully usable meanwhile."
+      ]
+    },
+    {
+      "version": "1.0.9",
+      "date": "2026-12-24",
+      "commit": "e018221ee9236b012d5559826ff54afd4eace6b5",
+      "notes": [
+        "When the AI provider wants payment, reviews stop at once and say so, instead of trying again and again. After adding credit, just start them again."
+      ]
+    },
+    {
+      "version": "1.0.8",
+      "date": "2026-12-24",
+      "commit": "5436b24f069211ebc2c50ea8bbc3f401ed144991",
+      "notes": [
+        "The Logs window opens at once, 25 sessions at a time, however long the activity log is. If the log has to be read again, the newest sessions come first, older ones appear by themselves, and a restart continues where it stopped."
+      ]
+    },
+    {
+      "version": "1.0.7",
+      "date": "2026-12-24",
+      "commit": "21dcc87870221479f11f1ef433e2c49ecaaeaa8b",
+      "notes": [
+        "Reviewing all pending sessions now shows what is happening live: progress, the current session, the model's answer as it arrives and each score as it comes in. You can stop it, and it waits and continues when the provider limits the rate.",
+        "A reviewed session keeps its name and date in the Logs window.",
+        "A key that the provider does not allow is no longer described as a wrong key, and long messages fit their box."
+      ]
+    },
+    {
+      "version": "1.0.6",
+      "date": "2026-12-24",
+      "commit": "36074b6c1ad2cb11d299ba31af15af0472e60fde",
+      "notes": [
+        "Activity reviews can use Google (Gemini): choose it in Settings → Activity review and enter a Gemini API key from Google AI Studio."
+      ]
+    },
+    {
+      "version": "1.0.5",
+      "date": "2026-12-24",
+      "commit": "dfd2ddb30f73bee2b7ec39ca011e5ecc3a19ec95",
+      "notes": [
+        "Every password box has an eye button that shows what you typed."
+      ]
+    },
+    {
+      "version": "1.0.4",
+      "date": "2026-12-24",
+      "commit": "081b92d0338b7d22ac3fe2a8284aea463dd3d7a0",
+      "notes": [
+        "Signing in no longer waits for the activity log, however long it is. The log is indexed in the background once, and later starts reuse that index."
+      ]
+    },
+    {
+      "version": "1.0.3",
+      "date": "2026-12-24",
+      "commit": "2beed6ff40e066ec9d78d2f354c33c91b3ae2d37",
+      "notes": [
+        "Export the activity log in Settings → Activity storage: everything or a recent period, encrypted with a passphrase or unencrypted for use with other software. Any size works.",
+        "Backups no longer include the activity log, so they stay small. Backups you already made can still be restored."
+      ]
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-12-24",
+      "commit": "a53904d771bafff030557aeb52bff04f6614a7d7",
+      "notes": [
+        "A new agent can ask for its own token: give it only your Hilait address ending in /mcp. It tells you a six-digit code, and you type that code in Settings → Agent Access to approve it, so you know which agent you are letting in.",
+        "Approving a new agent's token request now always asks for your passkey."
+      ]
+    },
+    {
+      "version": "1.0.1",
+      "date": "2026-12-24",
+      "commit": "57775603162a6a389015fb9cbba3a9ddf8e4cc6c",
+      "notes": [
+        "Connecting an agent now has a tab for each client, with the exact command or configuration to copy: Claude Code, Codex, Antigravity, Cursor, OpenClaw, Hermes, Gemini CLI, VS Code & Copilot, and other MCP clients."
+      ]
+    },
+    {
+      "version": "1.0.0",
+      "date": "2026-12-24",
+      "commit": "8e87b108f8b98fad6599b9e185559ceef926b4a0",
+      "notes": [
+        "Passkeys are the only way in. A new installation prints a one-time setup link, and nothing works until you create your passkey. There are no codes, tokens or passwords to guess, and no recovery: add a second passkey as your backup.",
+        "Your data is encrypted with a key that only your passkeys can release. After every restart Hilait is locked until you sign in, and it can notify your phone when that happens.",
+        "Settings → Backup creates one encrypted file with your connections, credentials, agents, settings and activity log. Restore it on a new server after creating a passkey there.",
+        "Agents get a clear answer while Hilait is locked, and their sudo requests can no longer undo a pause or takeover.",
+        "Safer file copies, updates, managed sudo and activity log, and more administrator actions are recorded."
+      ]
+    }
+  ]
+}

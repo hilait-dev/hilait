@@ -1,0 +1,45 @@
+{
+  "name": "hilait",
+  "version": "1.0.2",
+  "description": "Connect Codex to your own Hilait server, and approve every SSH session before it starts",
+  "author": {
+    "name": "Hilait",
+    "url": "https://hilait.org"
+  },
+  "homepage": "https://hilait.org",
+  "repository": "https://github.com/hilait-dev/hilait",
+  "license": "MIT",
+  "keywords": [
+    "ssh",
+    "servers",
+    "approval",
+    "human-in-the-loop"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Hilait",
+    "shortDescription": "SSH access with your approval",
+    "longDescription": "Let Codex work on your servers, with you in control of every session.\n\nHilait is an open-source workspace that you run yourself. It stands between AI agents and your machines. When Codex needs a machine, it asks for access and states its purpose. You approve or reject the request with a passkey, watch the terminal live, and can pause, take over or end the session at any time. Codex never gets the passwords, SSH keys or addresses of your machines.\n\nWHAT THIS PLUGIN DOES\nIt contains one skill that connects Codex to your Hilait server. The skill asks for the address of your server, adds it to Codex's MCP settings, and requests an agent token. You approve that token in Hilait with a six-digit code and your passkey.\n\nWHO IT IS FOR\nPeople who look after servers and want help with diagnosis, maintenance and configuration, without giving an agent standing access to everything.\n\nWHAT YOU NEED\n- Your own Hilait server, version 1.0.27 or later\n- Codex on a computer that can reach that server\n\nGOOD TO KNOW\nThe skill changes Codex's settings file on your computer, and saves the agent token there. The token only lets Codex ask for access. You can revoke it in Hilait at any time. The plugin contains no server, no hooks and no programs, and the publisher receives none of your data.",
+    "developerName": "Hilait",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Adds your Hilait server to Codex's MCP settings",
+      "Requests an agent token that you approve in Hilait",
+      "Checks and repairs the connection"
+    ],
+    "websiteURL": "https://hilait.org",
+    "supportURL": "https://github.com/hilait-dev/hilait/issues",
+    "privacyPolicyURL": "https://hilait.org/docs/privacy/",
+    "defaultPrompt": [
+      "Connect Codex to my Hilait server",
+      "Which machines can you ask for in Hilait?",
+      "Use Hilait to find out why the disk of web-01 is full. Don't delete anything."
+    ],
+    "composerIcon": "./assets/icon-light.svg",
+    "logo": "./assets/logo.png",
+    "termsOfServiceURL": "https://github.com/hilait-dev/hilait/blob/main/LICENSE",
+    "brandColor": "#1C674B",
+    "brandColorDark": "#94DDBF",
+    "composerIconDark": "./assets/icon-dark.svg"
+  }
+}

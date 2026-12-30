@@ -1,0 +1,12 @@
+{
+  "name": "hilait",
+  "description": "Hilait for Claude Code: ask a human before touching their machines",
+  "owner": { "name": "Hilait", "url": "https://hilait.org" },
+  "plugins": [
+    {
+      "name": "hilait",
+      "source": "./plugins/claude-code",
+      "description": "Work on your machines over SSH through your own Hilait server, with your approval for every session"
+    }
+  ]
+}

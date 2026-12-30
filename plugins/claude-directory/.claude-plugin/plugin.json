@@ -1,0 +1,14 @@
+{
+  "name": "hilait",
+  "displayName": "Hilait",
+  "version": "1.0.0",
+  "description": "Connect Claude Code to your own Hilait server, which asks you before an agent gets SSH access to a machine",
+  "author": { "name": "Hilait", "url": "https://hilait.org" },
+  "homepage": "https://hilait.org",
+  "repository": "https://github.com/hilait-dev/hilait",
+  "documentationUrl": "https://hilait.org/docs/",
+  "supportUrl": "https://github.com/hilait-dev/hilait/issues",
+  "privacyPolicyUrl": "https://hilait.org/docs/privacy/",
+  "license": "MIT",
+  "keywords": ["ssh", "servers", "approval", "human-in-the-loop"]
+}

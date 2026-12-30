@@ -1,0 +1,9 @@
+interface:
+  display_name: "Connect to Hilait"
+  short_description: "Connect Codex to your own Hilait server"
+  icon_small: "./assets/icon.svg"
+  icon_large: "./assets/logo.png"
+  brand_color: "#1C674B"
+  default_prompt: "Use $hilait:connect to connect Codex to my Hilait server."
+policy:
+  allow_implicit_invocation: true
