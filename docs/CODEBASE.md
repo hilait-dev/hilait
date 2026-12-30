@@ -425,7 +425,7 @@ request must not undo a pause or takeover), emits a `sudo_request` UI event, wai
 `SUDO_WAIT_SECONDS` for `/api/sudo/{id}/decide`, then re-checks that the grant is still `Approved`.
 Ending a grant cancels its waiting requests (`agents.on_ended`).
 
-`_sudo_exec` first runs the command with `sudo -k -n` and a random mark. If the mark appears, the
+`remote_exec.sudo` first runs the command with `sudo -k -n` and a random mark. If the mark appears, the
 command ran without a password and nothing was sent. Only otherwise does it run `sudo -k -S` with the
 password on stdin. Output (≤256 KiB kept) is audited, appended to the visible terminal, and returned.
 The command runs through the account's own login shell, so a hostile agent there can fake `sudo` and
@@ -444,6 +444,13 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   Any new way to show output to an agent or browser, or to store it, must go through it. `Secrets.load()` runs before the log opens.
 * Records: `secret_added|changed|replaced|deleted|requested|approved|rejected|used|output|hidden`, `secret_approval_revoked`.
 * Backups with secrets have `format: 2`, so that 1.0 refuses them instead of dropping the secrets.
+* **Why an approval covers one exact command:** an agent that may run any command with a secret can print it in another form and read it.
+  For the same reason these were considered and not built: approving a secret for a whole connection, listing the commands in the
+  connection request, and giving the agent a token that stands for an approved command.
+* `service` and `account` say what the secret is for and where to replace it. They are labels: Hilait cannot check where a program sends a
+  value. The list of machines is what it enforces. The owner's own terminals hide values too, and replacing a value keeps its approvals.
+* `HOLD_SECONDS` is short because some agent programs give up on a tool after about a minute, and then the decision would be lost.
+* Requests for secrets, like sudo requests, go to browsers and phones through Web Push only, not through ntfy.
 
 ---
 
@@ -633,7 +640,7 @@ must be a known push service), `POST /api/push/devices/remove` `{id}|{endpoint}`
 `POST /api/push/devices/{id}/test`. Public app shell: `GET /sw.js` (service
 worker, root scope, no caching of requests) and `GET /manifest.webmanifest`.
 `Runtime.notify_pending` fans pending requests out to ntfy and Web Push; agent
-token requests, sudo requests (`_sudo`) and review alerts also go to
+token requests, sudo requests (`_sudo`), requests for secrets and review alerts also go to
 `runtime.push`. A 404/410 from a push service deletes that device.
 
 Agent (Bearer agent token): `POST /agent/{tool}`, and the hosted MCP endpoint
@@ -649,6 +656,13 @@ the same setups with a token, which `agent_token_status` returns after the appro
 The Claude Code plugin sends a bare `Bearer` until it has a token; `/mcp` treats that as no token. Its skill saves the token with
 `claude plugin configure hilait@hilait --values-stdin`. Raise `version` in its `plugin.json` with every change, or users keep the old
 copy, and never rename the plugin or the marketplace.
+The plugins in short:
+* Both programs download a plugin from GitHub with Git, and fail without it. Without Git, download and unpack the repository, and give
+  that folder to `claude plugin marketplace add` or `codex plugin marketplace add`; the rest is the same.
+* Claude Code uses a new token only after `/reload-plugins`. "1 userConfig option not yet set" after the installation is the token, and normal.
+* Codex reads its settings only when it starts, so its skill needs two restarts. Its sandbox keeps `~/.codex/config.toml` read-only,
+  so it must be started with `-a on-request`, or it cannot ask to change the file. It hides MCP tools behind its tool search; the skill says so.
+* The package for OpenAI's directory is `plugins/codex` as it is, zipped. Raise `version` in `plugins/codex/.codex-plugin/plugin.json` too.
 Every agent tool has `tool_kind()` annotations; never mark a tool read-only if it can change anything on a machine.
 No endpoint returns the token of an existing agent; `POST /api/agents` returns a new one once and is not used by the page.
 `Runtime.identify_agent()` checks every agent token (`/mcp` and `/agent/*`) and notes the contact: at most once a minute it
@@ -677,6 +691,7 @@ model.
   is the `@media print` block in `app.css`. Phone rules for the report use `@media screen`, because paper is narrow too.
 * **Back from a session log:** `rememberLogs()` notes the list or report behind it with its scroll position and number of rows;
   `backToLogs()` opens that place again.
+* **Design language:** [DESIGN.md](DESIGN.md) has the logo, colors, fonts and words, with their rules. Follow it for every screen.
 * **Design tokens** live in `theme.css`: `--font-sans` (bundled Inter,
   `Hilait Sans`) and `--font-mono` (bundled JetBrains Mono), type scale
   `--text-*`, radii `--radius-*`, control heights `--control`/`--control-sm`
@@ -765,16 +780,24 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   `src/hilait/__init__.py` together on each user-visible change (history
   shows one bump per feature commit). `package.json`'s version is
   independent and unused at runtime.
+* `releases.json` lists only 1.1.0 and later, on purpose, and a test guards it. Older versions can still update, because the installer
+  and the updater need only the entry they install. Releases are installed by commit hash, so never rewrite the history of `main`.
 * CI runs on every push (Ubuntu/Windows/macOS × 3.11/3.12). Its `installer` job runs the real installers on all three
   systems: manual and background installation, Tailscale (with `tests/fake_tailscale.py`), health check, a failed update, repair, and removal. `test_installer` covers the questions.
+* A full run in a browser needs no real passkey: Chrome's virtual authenticator (DevTools `WebAuthn.addVirtualAuthenticator`, with
+  `hasPrf`, `hasResidentKey` and `hasUserVerification`) creates the passkey and opens the vault. After one failed user verification it
+  refuses everything, so test that last. Use `localhost`, not `127.0.0.1`. The real agent programs can be tested against a small local
+  server that plays their model. 1.1.0 was tested this way with Claude Code and Codex. That script is not in this repository.
 
 ### Known issues at time of writing
 * Tests that create directories Hilait will validate must create them with
   `mode=0o700`; otherwise the POSIX privacy check fires first on runners with
-  the usual 022 umask (this broke CI after `d008b57`, fixed in the next commit).
+  the usual 022 umask.
 * A hostile agent can capture the saved sudo password in an account it controls (see §7).
 * Releases are not signed, and the updater installs the newest matching dependencies from PyPI.
 * Deletion markers in the audit log are never removed, and every record is a file of its own.
+* `test_sudo_never_takes_a_secret_for_a_password` fails now and then on Linux in CI (see `OPEN_POINTS.md`).
+* A red CI run is often only a macOS job that GitHub cancelled because it had no free machine. Look at the jobs, not at the colour.
 
 ---
 

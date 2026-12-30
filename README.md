@@ -6,6 +6,8 @@
 
 You sign in with a passkey (fingerprint, face or device PIN), and everything private is encrypted with a key that only your passkeys can release.
 
+Every [security review](docs/security/README.md) is public, with what was found and what is still open.
+
 ## Install and start
 
 **Linux and macOS**, in a terminal:
@@ -220,7 +222,7 @@ For **Codex** there is a plugin too: `codex plugin marketplace add hilait-dev/hi
 
 If the agent cannot reach Hilait, open `https://<your Hilait address>/health` in a browser on the agent's computer. If that fails too, the address is the problem: with Tailscale, that computer needs Tailscale too. Agents that run in the cloud need an address that the internet can reach. Enter it under **My agent cannot reach Hilait** to get the message for that address.
 
-The token works like a password: anyone holding it can *request* access as that agent (each request still needs your approval). Revoke it in Agent Access at any time. A wrong or revoked token gets HTTP 401. The hosted endpoint offers the ten machine tools below.
+The token works like a password: anyone holding it can *request* access as that agent (each request still needs your approval). Revoke it in Agent Access at any time. A wrong or revoked token gets HTTP 401. The hosted endpoint offers the twelve machine tools below.
 
 ### Local bridge with self-enrollment
 
@@ -323,6 +325,10 @@ Set separate **Automatic access revocation** thresholds for safety, purpose alig
 Connections, trusted host keys, authorizations, credentials, agent tokens, API keys, the activity log and reviews are encrypted with a key that only your passkeys can release. Ordinary settings, agent names, notification addresses, passkey public keys and the built-in HTTPS key are not. See [How Hilait protects credentials](docs/CREDENTIAL_SECURITY.md) for details and limits. In particular, root on a running Hilait server can read its memory, and could change its code while it is locked; do not give root or sudo there to people you do not trust.
 
 The browser workspace and API are intended for a trusted local user or a restricted LAN over Hilait's HTTPS mode. An authenticated SSH tunnel is another remote-access option. The server does not expose SSH passwords to agents. Purpose text is an audit commitment, not a semantic sandbox: an approved SSH account retains its normal OS privileges. Use the remote account's permissions to bound its possible effects.
+
+## Security reviews
+
+Each change to Hilait gets a security review before its release. [All of them are public](docs/security/README.md), also those that found nothing: every problem, how serious it was, which versions had it, and whether it is repaired. The description of a problem in a released version appears as soon as its repair is out.
 
 ## Develop and test
 

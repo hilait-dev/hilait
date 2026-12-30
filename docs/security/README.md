@@ -1,0 +1,11 @@
+# Security reviews
+
+Every security review of Hilait is here, also those that found nothing, with every problem that was found: what it was, how serious, which versions had it, and how it was repaired.
+
+A problem in a released version is described here as soon as the repair is out. Until then, this page only says that there is one, so that nobody can use the description against people who cannot update yet. No finding is left out for good.
+
+| Date | Reviewed | Problems found | Still open |
+| --- | --- | --- | --- |
+| [24 December 2026](2026-12-24-version-0.1.71.md) | All of Hilait 0.1.71, before the first public version | 14, and smaller ones | 1, and parts of 3 others. The review says which, and the documentation describes the limits |
+
+How Hilait protects secrets, and what it cannot protect against, is in [CREDENTIAL_SECURITY.md](../CREDENTIAL_SECURITY.md).

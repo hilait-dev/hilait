@@ -245,7 +245,7 @@ def test_updater_never_writes_where_the_service_can_plant_links(tmp_path):
     assert victim.read_text(encoding="utf-8") == "untouched" and victim.stat().st_uid == owner
 
 
-def test_only_1_0_and_later_are_published():
+def test_only_1_1_and_later_are_published():
     releases = json.loads((Path(__file__).resolve().parents[1] / "releases.json").read_text(encoding="utf-8"))["releases"]
-    assert releases and all(int(r["version"].split(".")[0]) >= 1 for r in releases)
+    assert releases and all(tuple(map(int, r["version"].split("."))) >= (1, 1) for r in releases)
     assert releases[0]["version"] == __version__
