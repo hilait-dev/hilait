@@ -68,6 +68,7 @@ class Grant:
     account: str = ""
     used_default: bool = False
     extra_checks: bool = False
+    sudo_available: bool = False
 
     def notification_title(self):
         default = " · Default" if self.used_default else ""
@@ -79,7 +80,8 @@ class Grant:
                 "purpose": self.purpose, "fileAccess": self.file_access, "privilege": self.privilege,
                 "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks,
                 "state": self.state, "session": self.session_id, "localFolder": self.local_folder,
-                "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo}
+                "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo,
+                "sudoAvailable": self.sudo_available and self.state not in ENDED}
 
     def context(self) -> dict:
         return {"grant": self.id, "agentId": self.agent_id, "agent": self.agent,
@@ -116,10 +118,11 @@ class AgentRuntime:
             if privileges:
                 public = self.store.public_profile(profile, agent=True)
                 visible.append({**public, "accounts": [
-                    {"name": a["name"], "description": a["description"], "default": a["id"] == logins.default_id(profile)}
+                    {"name": a["name"], "description": a["description"], "default": a["id"] == logins.default_id(profile),
+                     "sudoAvailable": logins.sudo_available(profile, a)}
                     for a in rows], "privileges": privileges,
                                 "capabilities": [cap for cap in public["capabilities"]
-                                                 if cap != "sudo" or any(tier != "normal" for tier in privileges)]})
+                                                 if cap != "sudo" or any(logins.sudo_available(profile, a) for a in rows)]})
         return visible
 
     @staticmethod
@@ -136,6 +139,26 @@ class AgentRuntime:
             names = ", ".join(a["name"] for a in logins.accounts(profile) if logins.allowed(a, agent["id"]))
             raise PermissionError("This agent may not request that account. Available accounts: " + (names or "none"))
         return profile
+
+    def sudo_login(self, grant: Grant) -> dict:
+        profile = self.store.profile(grant.profile_id)
+        row = logins.account(profile, grant.privilege)
+        if grant.privilege == "normal":
+            raise PermissionError("Hilait sudo requests are disabled for normal access.")
+        if profile.get("platform") == "windows":
+            raise ValueError("Managed sudo is unavailable on Windows SSH connections.")
+        if not logins.sudo_available(profile, row):
+            self.audit.write("sudo_unavailable", grant.context(), {})
+            raise PermissionError("No sudo password is saved for this account. The owner can add one in the connection. "
+                                  "Do not ask for a password in chat or send one to Hilait.")
+        return row
+
+    def sudo_password(self, grant: Grant, original: dict) -> str:
+        # Never keep a decrypted password across a wait or trust a client's decision payload.
+        row = self.sudo_login(grant)
+        if any(row.get(k) != original.get(k) for k in logins.CREDENTIALS | {"extra_checks"}):
+            raise PermissionError("The account changed. Request access again.")
+        return self.store.decrypt(row["sudo_secret"])
 
     def authorizations(self) -> list[dict]:
         return self.store.read("authorizations.json", [])
@@ -284,7 +307,8 @@ class AgentRuntime:
             raise PermissionError("Connection changed. Ask again.")
         row = logins.account(profile, tier)
         grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, scope, tier,
-                      account=row["name"], used_default=omitted, extra_checks=row["extra_checks"])
+                      account=row["name"], used_default=omitted, extra_checks=row["extra_checks"],
+                      sudo_available=logins.sudo_available(profile, row))
         self.audit.write("access_requested", grant.context(), {"purpose": purpose, "fileAccess": scope, "privilege": tier})
         self.grants[grant.id] = grant
         self._notify({"type": "request", "grant": grant.public()})
@@ -326,7 +350,7 @@ class AgentRuntime:
         return grant
 
     async def approve(self, grant_id: str, *, duration_hours: float | None = None,
-                      secret: str | None = None, permanent: bool = False) -> Grant:
+                      permanent: bool = False) -> Grant:
         grant = self.pending(grant_id)
         if not grant or grant.state != "Pending":
             raise ValueError("Pending request not found.")
@@ -346,7 +370,7 @@ class AgentRuntime:
                         if grant.file_access == "LocalTransfers" else None)
         self.approving.add(grant_id)
         try:
-            session = await self.sessions.open(profile, secret=secret, owner=grant.agent,
+            session = await self.sessions.open(profile, owner=grant.agent,
                                                purpose=grant.purpose, grant_id=grant.id)
         finally:
             self.approving.discard(grant_id)

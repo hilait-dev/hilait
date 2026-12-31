@@ -98,6 +98,8 @@ download uses a random cookie that works once, for one minute, and is not readab
 
 ## Sudo passwords
 
+Hilait refuses agent sudo requests and administrator commands with secrets unless the account has a saved sudo password. An agent can still use root or passwordless sudo directly in the terminal if the machine allows it.
+
 Hilait sends a saved sudo password only when `sudo` is certain to read it; with a passwordless rule nothing is sent. It
 is never sent to an agent, the browser or the activity log.
 

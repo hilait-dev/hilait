@@ -287,7 +287,7 @@
     const generated = info?.generated && authMethod(p, elevated) === 'key';
     const generatePanel = generated
       ? `<p class="setting-hint">Hilait's key for this account: ${escaped(info.type)} · ${escaped(info.fingerprint)}. The private key never leaves Hilait.</p><textarea class="public-key" readonly rows="3" aria-label="Public key">${escaped(info.public)}</textarea><div class="key-actions"><button type="button" data-setup-script="${elevated ? 'elevated' : 'login'}">Setup script…</button><button type="button" data-copy-public="${escaped(info.public)}">Copy public key</button></div><label class="toggle setting-row">Replace it with a new key when I save<input type="checkbox" name="${name}generate_key"></label>`
-      : '<p class="setting-hint">Hilait creates an Ed25519 key when you save and gives you a setup script to run on the machine. The script asks whether to use a new or an existing account and whether that account gets sudo. The private key never leaves Hilait.</p>';
+      : '<p class="setting-hint">Hilait creates an Ed25519 key when you save and gives you a setup script to run on the machine. For eligible Unix accounts, generating a key also saves a sudo password if none is set. The setup script asks whether to enable sudo. The private key never leaves Hilait.</p>';
     return `<div class="full key-choice" id="${prefix}-key-path"><label>${elevated ? 'Elevated private key' : 'Private key'}<select name="${name}key_source"><option value="generate">Generate a key for this connection (recommended)</option><option value="upload">Upload a key file</option><option value="path">Use a key file already on the Hilait server</option></select></label>
       <div id="${prefix}-key-generate">${generatePanel}</div>
       <div id="${prefix}-key-upload"><label>${elevated ? 'Elevated private key file' : 'Private key file'}<input type="file" name="${name}private_key_file"></label><p class="setting-hint">${saved || 'OpenSSH or PEM private key (RSA, ECDSA or Ed25519), for example id_ed25519. It is stored encrypted and never shown again.'}</p></div>
@@ -401,7 +401,7 @@
       ${keyChoice('primary',a)}
       ${field('SSH password','secret','','password','autocomplete="new-password"')}
       ${p.platform==='windows'||a.id==='normal'?'':`<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label>
-      ${field('Sudo password (optional)','sudo_secret','','password','autocomplete="new-password"')}`}
+      ${sudoField(a.has_saved_sudo_secret)}`}
       <div><label class="toggle">Require confirmation<input type="checkbox" name="extra_checks" ${a.extra_checks?'checked':''}></label>
       <p class="setting-hint">Ask for confirmation on approval. Passkey and activity review settings apply.</p></div></div>
       ${row?'<p>Leave saved passwords blank to keep them. Changing the login or confirmation setting ends this account’s authorizations.</p>':''}
@@ -411,6 +411,7 @@
       ${row&&p.accounts.length>1&&a.id===p.default_account?'<p>Choose another default before deleting this account.</p>':''}
       <div class="actions">${row&&a.id!==p.default_account?'<button class="danger" type="button" id="delete-account">Delete account</button>':''}<button type="button" id="account-cancel">Cancel</button><button class="primary">${row?'Save account':'Add account'}</button></div></form>`);
     const f=$('#account-editor');
+    setupSudoField(f);
     $('#account-cancel').onclick=()=>profileDialog(p,true);
     if(f.everyone){
       f.everyone.onchange=()=>$('#account-agents').classList.toggle('hidden',f.everyone.checked);
@@ -453,6 +454,15 @@
       });
     };
   }
+  function sudoField(saved) {
+    return `<div class="full">${field(saved?'Sudo password (saved value kept if blank)':'Sudo password (optional)','sudo_secret','','password','autocomplete="new-password" aria-describedby="sudo-hint"')}
+      <p class="setting-hint" id="sudo-hint">Without a saved password, agents can’t request sudo through Hilait. Root or passwordless sudo may still work in the terminal.</p>
+      ${saved?'<label class="toggle">Remove saved sudo password<input type="checkbox" name="clear_sudo_secret"></label><p class="setting-hint">Removal ends this account’s agent sessions and authorizations.</p>':''}</div>`;
+  }
+  function setupSudoField(form) {
+    const clear = form.clear_sudo_secret;
+    if (clear) clear.onchange = () => { form.sudo_secret.disabled = clear.checked; };
+  }
   function profileDialog(profile, access=false) {
     if (!state) return;
     const existing = !!profile; const p = profile || {};
@@ -478,7 +488,7 @@
         <div class="full" id="primary-login-secret">${field('Save SSH password','secret','','password','autocomplete="new-password"')}</div>
         <label class="toggle full">Require confirmation<input type="checkbox" name="extra_checks" ${p.accounts?.[0]?.extra_checks?'checked':''}></label>
         <p class="setting-hint full">Only the machine can limit what this account does.</p>
-        <div class="full" id="single-sudo"><p class="setting-hint">Managed sudo requests use this account's approval policy.</p>${field(`Sudo password (optional${p.has_saved_sudo_secret?', saved value kept if blank':''})`,'sudo_secret','','password','autocomplete="new-password"')}<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label></div>
+        <div class="full" id="single-sudo">${sudoField(p.has_saved_sudo_secret)}<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label></div>
         <h3 class="full">Agent authorization</h3>
         <label id="primary-agent-label">Agents allowed to request this account<select name="agent_access"><option value="all">All agents, including future agents</option><option value="selected">Selected agents only</option></select></label>
         <div class="full" id="agent-choices">${agentChoices(p.allowed_agent_ids)}</div>
@@ -522,6 +532,7 @@
       };
       return;
     }
+    setupSudoField(form);
     form.sudo_policy.value = p.sudo_policy || 'per_request';
     form.auth_method.value = authMethod(p,false);
     form.key_source.value = p.private_key_info?.generated?'generate':p.has_uploaded_key?'upload':p.private_key?'path':'generate';
@@ -1160,9 +1171,9 @@
   function requestModal(grant) {
     if (!grant || grant.state !== 'Pending') return;
     const elevated=grant.extra_checks;
-    openModal(head(`${grant.account} on ${grant.connection}`,grant.usedDefault?'Default · The agent didn’t name an account.':'Connection request')+`<div class="request-row ${elevated?'elevated-request':''}"><strong>${escaped(grant.agent)} → ${escaped(grant.connection)} · ${escaped((grant.account||tierLabel(grant.privilege)))}</strong><p>${escaped(grant.purpose)}</p><small>Requested file access: ${escaped(grant.fileAccess)}</small>${elevated?'<p>You set this account to require confirmation. Review the purpose, file scope, and duration carefully. All activity is recorded.</p>':''}</div><form id="request-form" data-access="${escaped(grant.access)}"><div class="form-grid"><label>Authorization duration<select name="duration_hours">${authorizationDurationOptions(true)}</select></label>${grant.fileAccess==='LocalTransfers'?'<p class="setting-hint full">Hilait will create a transfer folder on this server for this agent, machine, and account. Find its files in Settings → File transfers.</p>':''}${field('SSH password / key passphrase if not saved','secret','','password')}</div>${elevated?'<label class="toggle">I confirm this account for the stated purpose<input name="elevated_confirmed" type="checkbox" required></label>':''}<div class="actions"><button type="button" id="reject-request" class="danger">Reject</button><button type="submit" class="primary">Authorize</button></div></form>`,true);
+    openModal(head(`${grant.account} on ${grant.connection}`,grant.usedDefault?'Default · The agent didn’t name an account.':'Connection request')+`<div class="request-row ${elevated?'elevated-request':''}"><strong>${escaped(grant.agent)} → ${escaped(grant.connection)} · ${escaped((grant.account||tierLabel(grant.privilege)))}</strong><p>${escaped(grant.purpose)}</p><small>Requested file access: ${escaped(grant.fileAccess)}</small><p>Hilait sudo requests ${grant.sudoAvailable?'available':'unavailable'}</p>${elevated?'<p>You set this account to require confirmation. Review the purpose, file scope, and duration carefully. All activity is recorded.</p>':''}</div><form id="request-form" data-access="${escaped(grant.access)}"><div class="form-grid"><label>Authorization duration<select name="duration_hours">${authorizationDurationOptions(true)}</select></label>${grant.fileAccess==='LocalTransfers'?'<p class="setting-hint full">Hilait will create a transfer folder on this server for this agent, machine, and account. Find its files in Settings → File transfers.</p>':''}</div>${elevated?'<label class="toggle">I confirm this account for the stated purpose<input name="elevated_confirmed" type="checkbox" required></label>':''}<div class="actions"><button type="button" id="reject-request" class="danger">Reject</button><button type="submit" class="primary">Authorize</button></div></form>`,true);
     $('#reject-request').onclick=()=>action(async()=>{await api(`/api/grants/${grant.access}/reject`,'POST',{});closeModal();});
-    $('#request-form').onsubmit=e=>{e.preventDefault();const data=formData(e.target);if(data.duration_hours==='permanent'){data.permanent=true;delete data.duration_hours;}else if(data.duration_hours)data.duration_hours=Number(data.duration_hours);else delete data.duration_hours;if(elevated)data.elevated_confirmed=e.target.elevated_confirmed.checked;if(!data.secret)delete data.secret;action(async()=>{const approved=await api(`/api/grants/${grant.access}/approve`,'POST',data);selectedProfile=approved.profile;selectedSession=approved.session;closeModal();});};
+    $('#request-form').onsubmit=e=>{e.preventDefault();const data=formData(e.target);if(data.duration_hours==='permanent'){data.permanent=true;delete data.duration_hours;}else if(data.duration_hours)data.duration_hours=Number(data.duration_hours);else delete data.duration_hours;if(elevated)data.elevated_confirmed=e.target.elevated_confirmed.checked;action(async()=>{const approved=await api(`/api/grants/${grant.access}/approve`,'POST',data);selectedProfile=approved.profile;selectedSession=approved.session;closeModal();});};
   }
   function secretModal(request){
     const how={file:'in a private temporary file, deleted afterwards',stdin:'on the command’s input',env:'in a variable'}[request.delivery],many=request.secrets.length>1;
@@ -1172,17 +1183,16 @@
       <p class="setting-hint">Hilait gives the command the value ${how}. ${escaped(request.agent)} gets only the result. If the command runs a script, you approve whatever the script contains at that moment.</p>
       ${request.exposed.length?`<p class="secret-warning" role="note">This command puts ${escaped(request.exposed.join(', '))} into a program's arguments. Other users of the machine could read it there while the program runs.</p>`:''}
       <form id="secret-use-form" data-request="${escaped(request.id)}"><label>Approve for<select name="scope"><option value="once">One time</option><option value="connection">This connection only: the same command again until it closes</option></select></label>
-      ${request.askPassword?field('Sudo password, if this account needs one','password','','password','autocomplete="off"'):''}
       <div class="actions"><button type="button" id="secret-reject" class="danger">Reject</button><button type="submit" class="primary">Approve</button></div></form>`,true);
     const answer=payload=>action(async()=>{await api(`/api/secret-requests/${request.id}/decide`,'POST',payload);if($(`#modal [data-request="${request.id}"]`))closeModal();});
     $('#secret-reject').onclick=()=>answer({approved:false});
-    $('#secret-use-form').onsubmit=event=>{event.preventDefault();answer({approved:true,scope:event.target.scope.value,password:event.target.password?.value||''});};
+    $('#secret-use-form').onsubmit=event=>{event.preventDefault();answer({approved:true,scope:event.target.scope.value});};
   }
   function secretApprovals(approvals){
     openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${escaped(item.command)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
     for(const row of document.querySelectorAll('[data-approval]'))row.querySelector('button').onclick=()=>action(()=>api(`/api/secret-approvals/${row.dataset.approval}/revoke`,'POST',{}),()=>{const left=state.secretApprovals.filter(item=>item.session===selectedSession);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');});
   }
-  function sudoModal(request){openModal(head('Agent requests sudo',`${request.agent} · ${request.account} on ${request.connection}`)+`<p>${escaped(request.reason)}</p><div class="code">${escaped(request.command)}</div><form id="sudo-form" data-request="${escaped(request.id)}">${request.hasSavedPassword?'<p>Approve use of the saved sudo password.</p>':field('Sudo password','password','','password','required')}<div class="actions"><button type="button" id="sudo-deny" class="danger">Deny</button><button class="primary">Approve sudo</button></div></form>`,true);selectedProfile=state.sessions.find(s=>s.id===request.session)?.profile||selectedProfile;selectedSession=request.session;render();$('#sudo-deny').onclick=()=>action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:false});closeModal();});$('#sudo-form').onsubmit=e=>{e.preventDefault();action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:true,password:e.target.password?.value||''});closeModal();});};}
+  function sudoModal(request){openModal(head('Agent requests sudo',`${request.agent} · ${request.account} on ${request.connection}`)+`<p>${escaped(request.reason)}</p><div class="code">${escaped(request.command)}</div><form id="sudo-form" data-request="${escaped(request.id)}"><p>Approve use of the saved sudo password.</p><div class="actions"><button type="button" id="sudo-deny" class="danger">Deny</button><button class="primary">Approve sudo</button></div></form>`,true);selectedProfile=state.sessions.find(s=>s.id===request.session)?.profile||selectedProfile;selectedSession=request.session;render();$('#sudo-deny').onclick=()=>action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:false});closeModal();});$('#sudo-form').onsubmit=e=>{e.preventDefault();action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:true});closeModal();});};}
 
   // ---- Live reviews: "Review all pending" runs on the server and reports each step to every open page ----
   let reviewJob=null,reviewDetail='',reviewTimer=null;

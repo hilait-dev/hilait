@@ -43,6 +43,20 @@ def account(profile, key=None):
     raise ValueError("Choose an available account for this machine.")
 
 
+def sudo_available(profile, row):
+    return profile.get("platform") != "windows" and row["id"] != "normal" and bool(row.get("sudo_secret"))
+
+
+def only_removed_sudo(old, new, key):
+    """Allow removal during access, but keep the active-session lock on other login changes."""
+    if any(old.get(k) != new.get(k) for k in ("host", "port", "platform")):
+        return False
+    before = account(old, key)
+    after = next((a for a in accounts(new) if a["id"] == key), None)
+    return (after is not None and bool(before.get("sudo_secret")) and not after.get("sudo_secret")
+            and all(before.get(k) == after.get(k) for k in (CREDENTIALS - {"sudo_secret"}) | {"extra_checks"}))
+
+
 def allowed(item, agent_id):
     ids = item.get("allowed_agent_ids", [])
     return ids is None or agent_id in ids

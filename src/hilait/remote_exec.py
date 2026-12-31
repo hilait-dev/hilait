@@ -82,6 +82,8 @@ def sudo(transport, command: str, password: str) -> tuple[int, bytes, bool]:
     random mark printed before the command shows whether it ran.
     """
     mark = "hilait-" + secrets.token_hex(16)
+    if not password:
+        raise PermissionError("No sudo password is saved for this account.")
     marked = f"printf %s {mark}\n{command}"
     code, output, truncated = run(transport, "/usr/bin/sudo -k -n /bin/sh -lc " + shlex.quote(marked))
     if mark.encode() in output:
@@ -104,10 +106,10 @@ def with_secrets(transport, hiding: Hiding, command: str, values: list[tuple[str
         if not started:
             raise ValueError("The machine did not start the command, so the secret was not sent: " + _tail(result[1]))
         return _clean(hiding, *result)
+    if not password:
+        raise PermissionError("No sudo password is saved for this account.")
     started, *result = _handshake(transport, "/usr/bin/sudo -k -n " + shell, mark.encode(), lines)
     if not started:
-        if not password:
-            raise ValueError("This account needs a sudo password, and none was given. The secret was not sent.")
         started, *result = _handshake(transport, "/usr/bin/sudo -k -S -p '' " + shell, mark.encode(), lines, password)
         if not started:
             raise ValueError("Sudo did not accept the password, so the command was not run and the secret was not sent.")

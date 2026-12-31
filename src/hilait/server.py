@@ -122,6 +122,7 @@ class Runtime:
     def access_ended(self, grant) -> None:
         """Access ended while a sudo or secret request was waiting: nobody can approve it any more."""
         self.secret_use.end(grant)
+        self.sudo_consents.discard(grant.id)
         for item, future in list(self.sudo_requests.values()):
             if item["grant"] == grant.id and not future.done():
                 future.set_result({"approved": False})
@@ -168,8 +169,10 @@ class Runtime:
         return agent
 
     def state(self) -> dict:
+        profiles = self.store.profiles()
+        saved_sudo = {(p["id"], a["id"]) for p in profiles for a in logins.accounts(p) if logins.sudo_available(p, a)}
         return {
-            "profiles": [self.store.public_profile(profile) for profile in self.store.profiles()],
+            "profiles": [self.store.public_profile(profile) for profile in profiles],
             "groups": self.groups.all(),
             "sessions": [{"id": session.id, "profile": session.profile["id"],
                           "connection": session.profile["name"], "owner": session.owner,
@@ -178,7 +181,8 @@ class Runtime:
                           "account": session.profile.get("account"), "privilege": session.profile.get("privilege", "legacy"),
                           # Your own session whose account has a saved sudo password: Hilait can type it for you.
                           "sudoPassword": session.grant_id is None and session.owner == "You"
-                                          and bool(session.profile.get("sudo_secret"))}
+                                          and bool(session.profile.get("sudo_secret"))
+                                          and (session.profile["id"], session.profile.get("privilege", "legacy")) in saved_sudo}
                          for session in self.sessions.sessions.values()],
             "agents": [{**{k: v for k, v in agent.items() if k not in {"token", "token_hash"}},
                         "lastSeenUtc": self.agents_seen.get(agent["id"])}
@@ -187,7 +191,7 @@ class Runtime:
             "grants": [grant.public() for grant in self.agents.grants.values()],
             "authorizations": self.agents.active_authorizations(),
             "reviewSettings": self.reviewer.public_settings(),
-            "sudoRequests": [data for data, _ in self.sudo_requests.values()],
+            "sudoRequests": [data for data, future in self.sudo_requests.values() if not future.done()],
             "secrets": self.secrets.public(),
             "secretRequests": self.secret_use.pending(),
             "secretApprovals": self.secret_use.approved(),
@@ -676,6 +680,10 @@ def create_app(root: Path | None = None) -> FastAPI:
         if session.grant_id is not None or session.owner != "You":
             raise PermissionError("Hilait types the sudo password only in your own sessions. Agents use request_sudo.")
         secret = session.profile.get("sudo_secret")
+        if secret:
+            current = runtime.store.profile(session.profile["id"])
+            if login_profile(current, session.profile.get("privilege", "legacy")).get("sudo_secret") != secret:
+                secret = None
         if not secret:
             raise ValueError("No sudo password is saved for this account.")
         return session, secret
@@ -823,6 +831,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         return empty
 
 
+    def sessions_block_edit(old, new, changed):
+        for active in runtime.sessions.sessions.values():
+            key = active.profile.get("privilege", "legacy")
+            if active.profile["id"] == old["id"] and key in changed and not logins.only_removed_sudo(old, new, key):
+                return True
+        return False
+
     def guard_accounts(session, payload, profiles, old, new):
         """Compare saved identities immediately before writing, after any asynchronous key work."""
         def identities(profile):
@@ -861,8 +876,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     async def commit_accounts(old, profile, changed, event, session, payload):
         mid = old["id"]
-        if any(x.profile["id"] == mid and x.profile.get("privilege", "legacy") in changed
-               for x in runtime.sessions.sessions.values()):
+        if sessions_block_edit(old, profile, changed):
             raise ValueError("Close the affected SSH sessions before changing this login.")
         profiles = runtime.store.profiles()
         if old != next((p for p in profiles if p["id"] == mid), None):
@@ -1087,8 +1101,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                 if (old_elevated_auth_method != elevated_auth_method or
                         any(old.get(key) != profile.get(key) for key in ("elevated_username", "elevated_private_key", "elevated_private_key_data", "elevated_secret", "elevated_sudo_secret", "elevated_sudo_policy"))):
                     changed_tiers.add("elevated")
-            if changed_tiers and any(session.profile["id"] == profile_id and session.profile.get("privilege", "legacy") in changed_tiers
-                                     for session in runtime.sessions.sessions.values()):
+            if sessions_block_edit(old, profile, changed_tiers):
                 raise ValueError("Close this machine's affected SSH sessions before changing access credentials or tiers.")
             for tier in changed_tiers:
                 revisions[tier] = revisions.get(tier, 0) + 1
@@ -1121,11 +1134,14 @@ def create_app(root: Path | None = None) -> FastAPI:
                 if authorization["profile_id"] == profile_id and not authorization["revoked"] and invalid(authorization["agent_id"], tier):
                     authorization["revoked"] = True
             runtime.store.write("authorizations.json", authorizations)
+            closing = []
             for grant in list(runtime.agents.grants.values()):
                 if grant.profile_id == profile_id and grant.state not in ENDED and invalid(grant.agent_id, grant.privilege):
                     runtime.agents.change(grant, "Revoked", "Connection tier, credential, or permission changed")
                     if grant.session_id and grant.session_id in runtime.sessions.sessions:
-                        await runtime.sessions.close(grant.session_id, "Connection access changed")
+                        closing.append(grant.session_id)
+            for sid in closing:
+                await runtime.sessions.close(sid, "Connection access changed")
         runtime.agents._notify({"type": "profiles"})
         return runtime.store.public_profile(profile)
 
@@ -1426,7 +1442,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                 raise ValueError("Confirm this account before approving the connection.")
             require_passkey(session, "grant_approve", grant_id, payload)
             return (await runtime.agents.approve(grant_id, duration_hours=payload.get("duration_hours"),
-                        secret=payload.get("secret"), permanent=payload.get("permanent") is True)).public()
+                        permanent=payload.get("permanent") is True)).public()
         if action == "reject":
             if grant.state != "Pending" or grant.id in runtime.agents.approving:
                 raise ValueError("Pending request not found.")
@@ -1763,13 +1779,13 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.post("/api/sudo/{request_id}/decide")
     async def sudo_decide(request_id: str, payload: dict, session: str = Depends(admin_session)):
         pending = runtime.sudo_requests.get(request_id)
-        if not pending:
+        if not pending or pending[1].done():
             raise KeyError("Sudo request not found.")
         if payload.get("approved"):
             require_passkey(session, "sudo_approve", request_id, payload)
         _, future = pending
         if not future.done():
-            future.set_result({"approved": bool(payload.get("approved")), "password": payload.get("password", "")})
+            future.set_result({"approved": bool(payload.get("approved"))})
         return {"decided": request_id}
 
     @app.post("/agent/{tool}")
@@ -1967,11 +1983,7 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
 
 
 async def _sudo(runtime: Runtime, grant, command: str, reason: str) -> dict:
-    if grant.privilege == "normal":
-        raise PermissionError("Managed sudo is disabled for normal access. Request a separate elevated session.")
-    profile = login_profile(runtime.store.profile(grant.profile_id), grant.privilege)
-    if profile.get("platform") == "windows":
-        raise ValueError("Managed sudo is unavailable on Windows SSH connections.")
+    profile = runtime.agents.sudo_login(grant)
     if not command.strip() or not reason.strip():
         raise ValueError("State the command and reason for sudo.")
     # Kept apart from Paused: finishing a sudo request must never undo a pause or takeover by the owner.
@@ -1987,17 +1999,15 @@ async def _sudo(runtime: Runtime, grant, command: str, reason: str) -> dict:
 
 async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason: str) -> dict:
     policy = profile.get("sudo_policy", "per_request")
-    saved = runtime.store.decrypt(profile.get("sudo_secret"))
     authorization = runtime.agents.active_authorization(grant.agent_id, grant.profile_id, grant.privilege)
     consent_key = grant.id if policy == "per_connection" else authorization["id"] if policy == "per_authorization" and authorization else grant.id
-    ask = not saved or policy == "per_request" or policy != "never" and consent_key not in runtime.sudo_consents
-    password = saved
+    ask = policy == "per_request" or policy != "never" and consent_key not in runtime.sudo_consents
     if ask:
         request_id = str(uuid.uuid4())
         future = asyncio.get_running_loop().create_future()
         item = {"id": request_id, "grant": grant.id, "session": grant.session_id,
                 "agent": grant.agent, "connection": grant.connection, "account": grant.account,
-                "command": runtime.hiding.text(command), "reason": reason, "hasSavedPassword": bool(saved)}
+                "command": runtime.hiding.text(command), "reason": reason}
         runtime.sudo_requests[request_id] = (item, future)
         runtime.agents._notify({"type": "sudo_request", "request": item})
         asyncio.create_task(runtime.push.notify_sudo(item))
@@ -2009,13 +2019,11 @@ async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason
             runtime.sudo_requests.pop(request_id, None)
         if not decision["approved"]:
             return {"cancelled": True, "exitCode": None, "output": ""}
-        password = saved or decision["password"]
-        if not password:
-            raise ValueError("Sudo password is required.")
-        if saved and policy != "per_request":
-            runtime.sudo_consents.add(consent_key)
     if grant.state != "Approved":
         raise PermissionError(f"Access is {grant.state}; the sudo command was not run.")
+    password = runtime.agents.sudo_password(grant, profile)
+    if ask and policy != "per_request":
+        runtime.sudo_consents.add(consent_key)
     runtime.audit.write("sudo_requested", grant.context(), {"command": command, "reason": reason})
     session = runtime.sessions.get(grant.session_id)
     exit_code, output, truncated = await asyncio.to_thread(remote_exec.sudo, session.client.get_transport(), command, password)
