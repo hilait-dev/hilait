@@ -412,6 +412,8 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     def step_up_target(action: str, target: str) -> tuple[str, bool]:
         """Return the canonical target and whether the action is elevated."""
+        if action == "account_change":
+            return target, True
         if action == "grant_approve":
             return target, runtime.agents.pending(target).extra_checks
         if action == "sudo_approve":
@@ -821,7 +823,43 @@ def create_app(root: Path | None = None) -> FastAPI:
         return empty
 
 
-    async def commit_accounts(old, profile, changed, event):
+    def guard_accounts(session, payload, profiles, old, new):
+        """Compare saved identities immediately before writing, after any asynchronous key work."""
+        def identities(profile):
+            if not profile:
+                return {}
+            host = profile["host"].strip().lower().rstrip(".")
+            return {a["id"]: (host, int(profile.get("port", 22)), a["username"], bool(a["extra_checks"]))
+                    for a in logins.accounts(profile)}
+
+        before, after = identities(old), identities(new)
+        removed = any(login[-1] and after.get(key) != login for key, login in before.items())
+        # A second connection can point at a login already protected elsewhere.
+        added = {login[:3] for key, login in after.items() if not login[-1] and before.get(key) != login}
+        duplicate = added and any(login[-1] and login[:3] in added
+                                  for p in profiles for login in identities(p).values())
+        moved = old and new and (old["host"], old.get("port", 22)) != (new["host"], new.get("port", 22))
+        address = moved and any(a.get("secret") or a.get("sudo_secret") for a in logins.accounts(old))
+        if moved and "accounts" not in old:
+            address = address or old.get("elevated_secret") or old.get("elevated_sudo_secret")
+        if not (removed or duplicate or address):
+            return
+        action = "connection_address" if address else "account_change"
+        if not runtime.passkeys.required(action, elevated=True):
+            return
+        target = old.get("id", "new")
+        if removed or duplicate:
+            # Bind the assertion to this transition without logging usernames or login material.
+            # A newly added row gets a fresh UUID on each attempt.
+            proposed = {k if k in before or k in logins.RESERVED else "new": v for k, v in after.items()}
+            scope = [target, old.get("credential_revisions"), before, proposed]
+            target = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+        if "passkey" not in payload:
+            raise HTTPException(403, detail={"message": "Verify with your passkey (fingerprint) to confirm this.",
+                                             "step": {"action": action, "target": target}})
+        require_passkey(session, action, target, payload)
+
+    async def commit_accounts(old, profile, changed, event, session, payload):
         mid = old["id"]
         if any(x.profile["id"] == mid and x.profile.get("privilege", "legacy") in changed
                for x in runtime.sessions.sessions.values()):
@@ -829,6 +867,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         profiles = runtime.store.profiles()
         if old != next((p for p in profiles if p["id"] == mid), None):
             raise ValueError("Connection changed. Reopen it and try again.")
+        guard_accounts(session, payload, profiles, old, profile)
         revisions = profile.setdefault("credential_revisions", {})
         for key in changed:
             revisions[key] = revisions.get(key, 0 if key == "legacy" else 1) + 1
@@ -880,12 +919,10 @@ def create_app(root: Path | None = None) -> FastAPI:
             if not name or not host or not 1 <= port <= 65535:
                 raise ValueError("Enter a name, host and valid port.")
             if (host, port) != (old["host"], old.get("port", 22)):
-                if any(a.get("secret") or a.get("sudo_secret") for a in rows):
-                    require_passkey(session, "connection_address", profile_id, payload)
                 changed.update(a["id"] for a in rows)
             profile.update(name=name, host=host, port=port, group_id=runtime.groups.known(data.get("group_id")),
                            agent_idle_timeout_minutes=int(data.get("agent_idle_timeout_minutes", 10)))
-            return await commit_accounts(old, profile, changed, {"fields": ["connection"]})
+            return await commit_accounts(old, profile, changed, {"fields": ["connection"]}, session, payload)
         else:
             if payload.get("id"):
                 row = logins.account(profile, payload["id"])
@@ -932,7 +969,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             if event == "edited" and any(row.get(k) != before.get(k) for k in logins.CREDENTIALS | {"extra_checks"}):
                 changed.add(row["id"])
         logins.validate(rows)
-        return await commit_accounts(old, profile, changed, {"account": row["name"], "id": row["id"], "action": event})
+        return await commit_accounts(old, profile, changed, {"account": row["name"], "id": row["id"], "action": event},
+                                     session, payload)
 
     @app.post("/api/profiles")
     async def save_profile(payload: dict, session: str = Depends(admin_session)):
@@ -947,10 +985,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         old = next((profile for profile in profiles if profile["id"] == profile_id), {})
         if "accounts" in old:
             raise ValueError("Reopen the connection to edit named accounts.")
-        if old and (old["host"], int(old.get("port", 22))) != (host, port) and any(
-                old.get(key) for key in ("secret", "sudo_secret", "elevated_secret", "elevated_sudo_secret")):
-            # The saved passwords would be sent to the new address: a stolen browser session must not do that.
-            require_passkey(session, "connection_address", profile_id, payload)
         if payload.get("group_name"):  # a new group, added together with this connection
             group_name, group_id = runtime.groups.check_name(payload["group_name"]), None
         elif "group_id" in payload:
@@ -1061,6 +1095,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         profile["credential_revisions"] = revisions
         if profiles != runtime.store.profiles():
             raise ValueError("Connections changed. Reopen and try again.")
+        guard_accounts(session, payload, profiles, old, profile)
         if group_name:
             group = runtime.groups.save(group_name)
             profile["group_id"] = group["id"]
@@ -1143,14 +1178,16 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.agents._notify({"type": "profiles"})
         return {"deleted": group_id}
 
-    @app.delete("/api/profiles/{profile_id}", dependencies=[Depends(admin)])
-    async def delete_profile(profile_id: str):
+    @app.delete("/api/profiles/{profile_id}")
+    async def delete_profile(profile_id: str, payload: dict | None = None, session: str = Depends(admin_session)):
         if any(session.profile["id"] == profile_id for session in runtime.sessions.sessions.values()):
             raise ValueError("Close this machine's active sessions before deleting it.")
         profiles = runtime.store.profiles()
         if not any(p["id"] == profile_id for p in profiles):
             raise KeyError("Connection not found.")
-        name = next(p["name"] for p in profiles if p["id"] == profile_id)
+        old = next(p for p in profiles if p["id"] == profile_id)
+        guard_accounts(session, payload or {}, profiles, old, {})
+        name = old["name"]
         runtime.store.save_profiles([p for p in profiles if p["id"] != profile_id])
         runtime.audit.write("connection_deleted", {"profile": profile_id, "connection": name}, {})
         authorizations = runtime.agents.authorizations()

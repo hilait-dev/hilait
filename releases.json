@@ -6,7 +6,7 @@
       "date": "2026-12-31",
       "commit": "",
       "notes": [
-        "Maintenance update."
+        "Update now. Hilait 1.3.0 could let someone with your signed-in browser session turn off Require confirmation and grant permanent access without your passkey. Check your accounts and revoke any authorizations you do not recognize."
       ]
     },
     {

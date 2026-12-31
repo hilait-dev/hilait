@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from soft_authenticator import confirmed
 
 from hilait.agents import login_profile
 from hilait.server import create_app
@@ -132,5 +133,13 @@ async def test_confirmation_uses_policy_even_when_default(tmp_path, unlock):
         assert standing.status_code == 403
         assert not rt.agents.active_authorizations()
         changing = await client.post(path, json=dict(id=row["id"], extra_checks=False))
+        assert changing.status_code == 403
+        assert grant.state == "Pending"
+        standing = await client.post("/api/authorizations", json=dict(agent_id=uid, profile_id="studio",
+                                     elevated_confirmed=True, permanent=True))
+        assert standing.status_code == 403
+        assert not rt.agents.active_authorizations()
+        proof = await confirmed(client, headers, rt.authenticator, **changing.json()["detail"]["step"])
+        changing = await client.post(path, json=dict(id=row["id"], extra_checks=False, **proof))
         assert changing.status_code == 200
         assert grant.state == "Revoked"

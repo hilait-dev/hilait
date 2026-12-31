@@ -279,6 +279,8 @@ On the agent side, `hilait mcp` keeps its token/pending claim in
 
 POST /api/profiles/{profile_id}/accounts adds a row, edits by id, or takes default_account, delete or connection. Agent permissions can supply accounts keyed by machine ID. MCP request_access takes account by name or the old privilege. The confirmation switch selects the elevated passkey and review policies independently of the account name.
 
+Before saving or deleting a profile, guard_accounts compares the persisted protected logins with the proposed identities. Removing protection, replacing or deleting a protected login, or introducing an unchecked copy at the same host, port and SSH username uses the elevated approval policy. Saved-password moves still require a passkey under every policy. A 403 with detail.step gives the browser the action and target for a single authenticated retry, including a JSON body on DELETE. The server recalculates both before writing.
+
 ### Legacy format and compatibility routes
 
 A profile (in `connections.json`) contains: `id, name, group_id, host, port, username,
@@ -839,7 +841,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
     server.py (grant approve, sudo approve, authorization create/extend,
     file-access widening). So do the `ALWAYS` actions, which include agent token approval. The browser side is
     automatic: `api()` in app.js/approve.js routes through
-    `HilaitPasskey.attach()`, whose `stepFor()` must list every such
+    `HilaitPasskey.attach()`, whose `stepFor()` or server-supplied step must cover every such
     endpoint. Narrowing actions (reject, pause, revoke) never require one.
 13. Every HTTP response passes through `SecurityMiddleware`; JSON bodies over
     2 MiB are refused (only `/api/transfers/file` and `/api/backup/restore` stream). The page CSPs stay
