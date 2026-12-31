@@ -7,6 +7,8 @@ until someone signs in. Ordinary settings (folders, retention, review thresholds
 
 from __future__ import annotations
 
+from .accounts import accounts, default_id
+
 import base64
 import hashlib
 import json
@@ -197,7 +199,14 @@ class Store:
                 "platform": profile.get("platform", "unix"),
                 "capabilities": ["terminal", "files"] + ([] if profile.get("platform") == "windows" else ["sudo", "chmod", "symlink"]),
             }
-        hidden = {*SECRET_FIELDS, "setup_password_hash", "elevated_setup_password_hash"}
+        result = self._public_login(profile)
+        result["accounts"] = [self._public_login(row) for row in accounts(profile)]
+        result["default_account"] = default_id(profile)
+        return result
+
+    @staticmethod
+    def _public_login(profile):
+        hidden = {"accounts", *SECRET_FIELDS, "setup_password_hash", "elevated_setup_password_hash"}
         return {**{k: v for k, v in profile.items() if k not in hidden},
                 "has_saved_secret": bool(profile.get("secret")),
                 "has_uploaded_key": bool(profile.get("private_key_data")),
@@ -237,7 +246,7 @@ def _missing(what: str) -> Any:
 
 
 ABOUT_SESSIONS = {"activity_reviewed", "review_access_revoked"}
-INDEX_VERSION = 3  # raise it when _summarize changes; summaries are then made again from a few records each
+INDEX_VERSION = 4  # raise it when _summarize changes; summaries are then made again from a few records each
 
 # What an agent does in a session. Without any of these there is nothing to review.
 AGENT_ACTIONS = {"terminal_input_sent", "sudo_requested", "secret_used", "file_request", "copy_completed"}
@@ -686,8 +695,8 @@ class Audit:
         summary = summaries.setdefault(grant, {
             "grant": grant, "agent": None, "agentId": None, "connection": None, "purpose": None, "privilege": None,
             "lastUtc": None, "lastSequence": 0, "notedUtc": None})
-        for name in ("agent", "agentId", "connection", "purpose", "privilege"):
-            if summary[name] is None:
+        for name in ("agent", "agentId", "connection", "purpose", "privilege", "account", "extra_checks"):
+            if summary.get(name) is None:
                 summary[name] = context.get(name)
         # Reviews and notifications are recorded about a session later. They are not its activity.
         if record["kind"] in ABOUT_SESSIONS or record["kind"].startswith("notification_"):
@@ -790,6 +799,7 @@ class Audit:
         """The sessions known so far. While older records are being read, the newest sessions are already here."""
         with self.lock:
             return [{name: summary.get(name) for name in ("grant", "agent", "agentId", "connection", "purpose")}
+                    | ({"account": summary["account"]} if summary.get("account") else {})
                     | {"privilege": summary.get("privilege") or "legacy", "lastUtc": self._last_activity(summary)}
                     for summary in self._summaries.values() if not self._gaps or summary.get("lastUtc")]
 

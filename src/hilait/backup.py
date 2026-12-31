@@ -83,6 +83,16 @@ def _swap(item: dict, names: tuple[str, ...], change) -> dict:
     return {**item, **{name: change(item[name]) for name in names if item.get(name)}}
 
 
+def _connection(item, transform):
+    result = _swap(item, SECRET_FIELDS, transform)
+    if "accounts" in item:
+        from .accounts import account, validate
+        validate(item["accounts"])
+        account(item)
+        result["accounts"] = [_swap(row, SECRET_FIELDS, transform) for row in item["accounts"]]
+    return result
+
+
 def create(store: Store, audit: Audit, passphrase: str, saved_secrets: Secrets) -> bytes:
     """Collect everything except the activity log and return the encrypted file."""
     check_passphrase(passphrase)
@@ -90,8 +100,8 @@ def create(store: Store, audit: Audit, passphrase: str, saved_secrets: Secrets) 
     values = saved_secrets.export()
     content = {
         # Hilait 1.0 would leave the secrets out without a word, so it must refuse such a file.
-        "format": 2 if values else 1, "secrets": values, "version": __version__, "created_utc": utc_now(),
-        "connections": [_swap(item, SECRET_FIELDS, store.decrypt) for item in store.profiles()],
+        "format": 3 if any("accounts" in p for p in store.profiles()) else 2 if values else 1, "secrets": values, "version": __version__, "created_utc": utc_now(),
+        "connections": [_connection(item, store.decrypt) for item in store.profiles()],
         "agents": [_swap(item, ("token",), store.decrypt) for item in store.agents()],
         "review": _swap(review, ("api_key",), store.decrypt),
         "push": store.read("push.json", {}),
@@ -113,11 +123,11 @@ def restore(store: Store, audit: Audit, blob: bytes, passphrase: str, saved_secr
     if not is_fresh(store):
         raise ValueError("A backup can be restored only on a new installation, before any connection, agent or secret is added.")
     content = unseal(blob, passphrase)
-    if content.get("format") not in (1, 2):
+    if content.get("format") not in (1, 2, 3):
         raise ValueError("This backup was made by a newer Hilait. Update Hilait first.")
     # Read everything before writing anything, so an unusable file changes nothing.
     try:
-        connections = [_swap(item, SECRET_FIELDS, store.encrypt) for item in content["connections"]]
+        connections = [_connection(item, store.encrypt) for item in content["connections"]]
         agents = [_swap(item, ("token",), store.encrypt) for item in content["agents"]]
         review = _swap(content["review"], ("api_key",), store.encrypt)
         values = [{**item, "id": str(item["id"]), "name": str(item["name"]), "value": str(item["value"]),

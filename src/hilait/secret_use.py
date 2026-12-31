@@ -187,7 +187,7 @@ class SecretUse:
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         item = {"id": request_id, "covers": covers, "grant": grant.id, "session": grant.session_id, "agent": grant.agent,
-                "connection": grant.connection, "privilege": grant.privilege, "requestedUtc": utc_now(),
+                "connection": grant.connection, "account": grant.account, "privilege": grant.privilege, "requestedUtc": utc_now(),
                 "command": runtime.hiding.text(record["command"]), "purpose": record["purpose"], "delivery": record["delivery"],
                 "sudo": record["sudo"], "askPassword": record["sudo"] and not saved_password,
                 "secrets": [{key: entry[key] for key in ("id", "name", "description", "service", "account", "once")} for entry in chosen],

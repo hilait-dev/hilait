@@ -164,3 +164,30 @@ def test_file_write_overwrite_creates_replaces_and_continues(tmp_path):
     with pytest.raises(ValueError, match="overwrite to true"):
         run("/new2.txt", base64=b"x", offset=3)
     assert run("/plain.txt", base64=b"new")["created"] is True
+
+
+async def test_named_login_over_ssh(tmp_path, fixture_server, unlock):
+    app = create_app(tmp_path / "named")
+    runtime = app.state.runtime
+    headers = {"Authorization": "Bearer " + unlock(runtime)}
+    agent, _ = runtime.store.create_agent("Frame Finch")
+    runtime.store.save_profiles([dict(id="studio", name="Studio", host="127.0.0.1", port=fixture_server,
+                                      username="viewer", allowed_agent_ids=[])])
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers) as client:
+        response = await client.post("/api/profiles/studio/accounts", json=dict(
+            name="videos", description="Render clips", username="harbor-test",
+            secret="loopback-fixture-only", allowed_agent_ids=[agent["id"]]))
+        assert response.status_code == 200
+        request = await run_agent_tool(runtime, agent, "request_access", dict(
+            connection="studio", account="videos",
+            purpose="Render the trailer for Moon Orchard and save the finished clip in the project folder."))
+        assert request["account"] == "videos" and not request["usedDefault"]
+        with pytest.raises(HostKeyApprovalNeeded) as warning:
+            await runtime.agents.approve(request["access"])
+        runtime.store.write("known-hosts.json", {warning.value.host: warning.value.fingerprint})
+        grant = await runtime.agents.approve(request["access"], duration_hours=1)
+        assert runtime.sessions.get(grant.session_id).profile["username"] == "harbor-test"
+        assert runtime.audit.log_summaries()[0]["account"] == "videos"
+        approval = runtime.agents.active_authorizations()[0]
+        await client.post(f"/api/authorizations/{approval['id']}/revoke")
+        assert grant.state == "Revoked" and grant.session_id not in runtime.sessions.sessions

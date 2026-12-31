@@ -53,3 +53,20 @@ a { color: var(--accent); }
   .actions button { width: 100%; }
 }
 @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+
+.card h1, .card button { overflow-wrap:anywhere; }
+.card label, .card .hint, .card dt, .card .eyebrow { font-size:13px; }
+.card dl {grid-template-columns:repeat(2,minmax(0,1fr));}
+.card dl div {display:block;}
+#default-note {color:var(--accent);}
+@media(max-width:480px){.card .actions {flex-direction:row;} .card .actions button {min-width:0;padding-inline:8px;}}
+
+@media(max-width:480px){
+  .page {padding:16px;}
+  header {margin-bottom:16px;}
+  .card h1 {font-size:26px;margin:8px 0 12px;}
+  .card h2 {margin-top:12px;}
+  .card .purpose {margin-bottom:12px;}
+  .card .elevated-warning {margin:12px 0;padding:12px;font-weight:500;}
+  .card .actions {margin-top:16px;}
+}

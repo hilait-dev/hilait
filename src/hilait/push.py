@@ -213,9 +213,8 @@ class WebPush:
                 return
 
     async def notify_pending(self, grant) -> None:
-        tier = "Single account" if grant.privilege == "legacy" else grant.privilege.capitalize()
         preview = grant.purpose[:180].strip() + ("…" if len(grant.purpose) > 180 else "")
-        await self.notify("access_request", grant.context(), title=f"{grant.agent} requests {grant.connection} ({tier})",
+        await self.notify("access_request", grant.context(), title=grant.notification_title(),
                           body=f"{preview}\nFiles: {grant.file_access}", url=f"/approve/{grant.id}", tag=f"request-{grant.id}")
 
     async def notify_agent_token(self, request: dict) -> None:
@@ -229,7 +228,7 @@ class WebPush:
         command = item.get("command", "")
         await self.notify("sudo_request", {"grant": item.get("access"), "agent": item.get("agent"),
                                            "connection": item.get("connection")},
-                          title=f"Sudo approval: {item.get('agent', 'Agent')} on {item.get('connection', 'machine')}",
+                          title=f"Sudo approval: {item.get('agent', 'Agent')} · {item.get('account', '')} on {item.get('connection', 'machine')}",
                           body=(command[:200] + ("…" if len(command) > 200 else "")) + (f"\n{item['reason'][:160]}" if item.get("reason") else ""),
                           url="/", tag=f"sudo-{item.get('id')}")
 
@@ -237,7 +236,7 @@ class WebPush:
         await self.notify("secret_request", {"grant": item.get("grant"), "agent": item.get("agent"),
                                              "connection": item.get("connection")},
                           title=f"{item['agent']} asks to use {', '.join(entry['name'] for entry in item['secrets'])}",
-                          body=f"On {item['connection']}\n{item['purpose'][:200]}", url="/", tag=f"secret-{item['id']}")
+                          body=f"{item.get('account', '')} on {item['connection']}\n{item['purpose'][:200]}", url="/", tag=f"secret-{item['id']}")
 
     async def notify_review(self, grant_id: str, result: dict, thresholds: dict, context: dict) -> None:
         data = self._data()
@@ -249,7 +248,7 @@ class WebPush:
         if not matched or not data.get("subscriptions"):
             return
         scores = ", ".join(f"{axis.replace('_', ' ')} {score}/10" for axis, score in matched.items())
-        outcome = await self.notify("review", context, title=f"Review: {context.get('agent', 'Agent')} · {context.get('connection', 'machine')}",
+        outcome = await self.notify("review", context, title=f"Review: {context.get('agent', 'Agent')} · {context.get('account', context.get('privilege', ''))} on {context.get('connection', 'machine')}",
                                     body=f"{scores}\n{result.get('summary', '')[:240]}", url="/", tag=f"review-{grant_id}",
                                     urgency="normal", ttl=86400)
         if "ok" in outcome.values():

@@ -27,6 +27,7 @@ from starlette.routing import Route
 from . import __version__, backup, log_export
 from . import remote_exec
 from .clients import setup_messages
+from . import accounts as logins
 from .agents import AGENT_WARNING, ELEVATED_WARNING, ENDED, AgentRuntime, login_profile
 from .admin_auth import AdminAuth
 from .enrollment import AgentEnrollment
@@ -174,7 +175,7 @@ class Runtime:
                           "connection": session.profile["name"], "owner": session.owner,
                           "purpose": session.purpose, "createdUtc": session.created_utc,
                           "state": session.state, "grant": session.grant_id,
-                          "privilege": session.profile.get("privilege", "legacy"),
+                          "account": session.profile.get("account"), "privilege": session.profile.get("privilege", "legacy"),
                           # Your own session whose account has a saved sudo password: Hilait can type it for you.
                           "sudoPassword": session.grant_id is None and session.owner == "You"
                                           and bool(session.profile.get("sudo_secret"))}
@@ -351,7 +352,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                             if record.get("context", {}).get("agentId") and record.get("context", {}).get("profile")), {})
             tier = grant.privilege if grant else context.get("privilege", "legacy")
             settings = runtime.reviewer.settings()
-            thresholds = (settings["elevated_revoke_thresholds"] if tier == "elevated"
+            thresholds = (settings["elevated_revoke_thresholds"] if (grant.extra_checks if grant else context.get("extra_checks", tier == "elevated"))
                           else settings["revoke_thresholds"])
             triggered = {axis: {"score": result.get(axis), "threshold": limit}
                          for axis, limit in thresholds.items()
@@ -412,7 +413,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     def step_up_target(action: str, target: str) -> tuple[str, bool]:
         """Return the canonical target and whether the action is elevated."""
         if action == "grant_approve":
-            return target, runtime.agents.pending(target).privilege == "elevated"
+            return target, runtime.agents.pending(target).extra_checks
         if action == "sudo_approve":
             if target not in runtime.sudo_requests:
                 raise KeyError("Sudo request not found.")
@@ -421,13 +422,14 @@ def create_app(root: Path | None = None) -> FastAPI:
             item = next((a for a in runtime.agents.authorizations() if a["id"] == target), None)
             if item is None:
                 raise KeyError("Authorization not found.")
-            return target, item.get("privilege") == "elevated"
+            return target, logins.account(runtime.store.profile(item["profile_id"]), item.get("privilege", "legacy"))["extra_checks"]
         if action == "authorization_create":
             agent_id, _, rest = target.partition("/")
             profile_id, _, privilege = rest.partition("/")
             if not agent_id or not profile_id:
                 raise ValueError("Choose the agent and machine first.")
-            return f"{agent_id}/{profile_id}/{privilege}", privilege == "elevated"
+            selected = logins.account(runtime.store.profile(profile_id), privilege or None)
+            return f"{agent_id}/{profile_id}/{selected['id']}", selected["extra_checks"]
         if action == "sudo_password":
             runtime.sessions.get(target)
             return target, True  # types a root-capable password
@@ -636,10 +638,16 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.get("/api/profiles/{profile_id}/setup-script", dependencies=[Depends(admin)])
     async def setup_script(profile_id: str, account: str = "login"):
         """Script that installs a Hilait-generated key on the machine (asks new/existing account and sudo)."""
-        if account not in {"login", "elevated"}:
-            raise ValueError("Choose the login or the elevated account.")
         profile = runtime.store.profile(profile_id)
-        prefix = "elevated_" if account == "elevated" else ""
+        if "accounts" in profile:
+            row = logins.account(profile, None if account == "login" else account)
+            profile = {**profile, **{k: row.get(k) for k in logins.LOGIN}}
+            profile["access_mode"] = "tiered" if row["id"] == "normal" else "legacy"
+            prefix = ""
+        else:
+            if account not in {"login", "elevated", "legacy", "normal"}:
+                raise ValueError("Choose an available account.")
+            prefix = "elevated_" if account == "elevated" else ""
         info = profile.get(f"{prefix}private_key_info") or {}
         if profile.get(f"{prefix}auth_method") != "key" or not info.get("generated") or not info.get("public"):
             raise ValueError("This account does not use a key generated by Hilait.")
@@ -772,6 +780,160 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.agents._notify({"type": "agent_token_denied"})
         return result
 
+    async def key_settings(old, payload, name, prefix: str, method: str, old_method: str, needed: bool) -> dict:
+        """Key path or uploaded key for one account; an upload replaces the saved passphrase unless re-entered."""
+        label = "An elevated" if prefix else "A"
+        empty = {"path": "", "data": None, "info": None, "drop_secret": False}
+        if method != "key":
+            return empty
+        old_info = old.get(f"{prefix}private_key_info") or {}
+        source = payload.get(f"{prefix}key_source", "generate" if old_info.get("generated") else
+                             "upload" if old.get(f"{prefix}private_key_data") else "path")
+        if source not in {"path", "upload", "generate"}:
+            raise ValueError("Choose a key generated by Hilait, a key file upload or a key path on the Hilait server.")
+        if source == "generate":
+            # Keep the generated key unless a new one is asked for; the private key never leaves Hilait.
+            if (old.get(f"{prefix}private_key_data") and old_method == "key" and old_info.get("generated")
+                    and payload.get(f"{prefix}generate_key") is not True):
+                return {**empty, "data": old[f"{prefix}private_key_data"], "info": old_info}
+            private, info = await asyncio.to_thread(generate_keypair, name)
+            return {**empty, "data": runtime.store.encrypt(private), "info": info, "drop_secret": True, "generated": True}
+        if source == "path":
+            path = str(payload.get(f"{prefix}private_key", old.get(f"{prefix}private_key", ""))).strip()
+            if needed and not path:
+                raise ValueError(f"{label} server-side private key path is required for key authentication.")
+            return {**empty, "path": path}
+        new_secret = payload.get(f"{prefix}secret") or None
+        upload = payload.get(f"{prefix}private_key_upload")
+        if upload is not None and not isinstance(upload, str):
+            raise ValueError("The uploaded private key must be text.")
+        if upload:
+            return {**empty, "data": runtime.store.encrypt(upload.strip() + "\n"),
+                    "info": await asyncio.to_thread(describe_private_key, upload, new_secret), "drop_secret": True}
+        if old.get(f"{prefix}private_key_data") and old_method == "key":
+            info = old.get(f"{prefix}private_key_info")
+            if new_secret:  # a newly typed passphrase must unlock the saved key
+                info = await asyncio.to_thread(describe_private_key, runtime.store.decrypt(old[f"{prefix}private_key_data"]),
+                                               new_secret)
+            return {**empty, "data": old[f"{prefix}private_key_data"], "info": info}
+        if needed:
+            raise ValueError(f"Choose {'an elevated' if prefix else 'a'} private key file to upload.")
+        return empty
+
+
+    async def commit_accounts(old, profile, changed, event):
+        mid = old["id"]
+        if any(x.profile["id"] == mid and x.profile.get("privilege", "legacy") in changed
+               for x in runtime.sessions.sessions.values()):
+            raise ValueError("Close the affected SSH sessions before changing this login.")
+        profiles = runtime.store.profiles()
+        if old != next((p for p in profiles if p["id"] == mid), None):
+            raise ValueError("Connection changed. Reopen it and try again.")
+        revisions = profile.setdefault("credential_revisions", {})
+        for key in changed:
+            revisions[key] = revisions.get(key, 0 if key == "legacy" else 1) + 1
+        rows = {a["id"]: a for a in profile["accounts"]}
+
+        def invalid(uid, key):
+            return key in changed or key not in rows or not logins.allowed(rows[key], uid)
+
+        records = runtime.agents.authorizations()
+        for item in records:
+            if item["profile_id"] == mid and invalid(item["agent_id"], item.get("privilege", "legacy")):
+                item["revoked"] = True
+        runtime.store.write("authorizations.json", records)
+        runtime.store.save_profiles([profile if p["id"] == mid else p for p in profiles])
+        runtime.audit.write("connection_changed", {"profile": mid, "connection": profile["name"]}, event)
+        closing = []
+        for grant in list(runtime.agents.grants.values()):
+            if grant.profile_id == mid and grant.state not in ENDED and invalid(grant.agent_id, grant.privilege):
+                runtime.agents.change(grant, "Revoked", "Account or permission changed")
+                if grant.session_id in runtime.sessions.sessions:
+                    closing.append(grant.session_id)
+        runtime.agents._notify({"type": "profiles"})
+        for sid in closing:
+            await runtime.sessions.close(sid, "Account access changed")
+        return runtime.store.public_profile(profile)
+
+    @app.post("/api/profiles/{profile_id}/accounts")
+    async def save_account(profile_id: str, payload: dict, session: str = Depends(admin_session)):
+        from copy import deepcopy
+        old = runtime.store.profile(profile_id)
+        profile = logins.named(deepcopy(old))
+        rows = profile["accounts"]
+        changed = set()
+        if "default_account" in payload:
+            row = logins.account(profile, payload["default_account"])
+            profile["default_account"] = row["id"]
+            event = "default"
+        elif "delete" in payload:
+            row = logins.account(profile, payload["delete"])
+            if row["id"] == profile["default_account"]:
+                raise ValueError("Choose another default first, or delete the connection for the last account.")
+            rows.remove(row)
+            changed.add(row["id"])
+            event = "deleted"
+        elif "connection" in payload:
+            data = payload["connection"]
+            host, port = str(data["host"]).strip(), int(data["port"])
+            name = str(data["name"]).strip()
+            if not name or not host or not 1 <= port <= 65535:
+                raise ValueError("Enter a name, host and valid port.")
+            if (host, port) != (old["host"], old.get("port", 22)):
+                if any(a.get("secret") or a.get("sudo_secret") for a in rows):
+                    require_passkey(session, "connection_address", profile_id, payload)
+                changed.update(a["id"] for a in rows)
+            profile.update(name=name, host=host, port=port, group_id=runtime.groups.known(data.get("group_id")),
+                           agent_idle_timeout_minutes=int(data.get("agent_idle_timeout_minutes", 10)))
+            return await commit_accounts(old, profile, changed, {"fields": ["connection"]})
+        else:
+            if payload.get("id"):
+                row = logins.account(profile, payload["id"])
+                event = "edited"
+            else:
+                if len(rows) == 1 and "current_name" in payload:
+                    rows[0].update(name=str(payload["current_name"]).strip(),
+                                   description=str(payload.get("current_description", "")).strip())
+                row = dict(id=str(uuid.uuid4()), name="", description="", allowed_agent_ids=[], extra_checks=False)
+                rows.append(row)
+                event = "added"
+            before = row.copy()
+            for k in ("name", "description", "username"):
+                row[k] = str(payload.get(k, row.get(k, ""))).strip()
+            row["description"] = " ".join(row["description"].split())
+            if "allowed_agent_ids" in payload:
+                ids = payload["allowed_agent_ids"]
+                if not isinstance(ids, list) or not set(ids) <= {a["id"] for a in runtime.store.agents() if a["active"]}:
+                    raise ValueError("Select registered agents.")
+                row["allowed_agent_ids"] = ids
+            checks = payload.get("extra_checks", row["extra_checks"])
+            method = payload.get("auth_method", row.get("auth_method", "password"))
+            policy = payload.get("sudo_policy", row.get("sudo_policy", "per_request"))
+            if type(checks) is not bool or method not in ("password", "key") or policy not in (
+                    "per_request", "per_connection", "per_authorization", "never"):
+                raise ValueError("Check the authentication and approval settings.")
+            key = await key_settings(before, payload, profile["name"], "", method, before.get("auth_method"), True)
+            row.update(extra_checks=checks, auth_method=method, sudo_policy=policy, private_key=key["path"],
+                       private_key_data=key["data"], private_key_info=key["info"])
+            if key["drop_secret"] or method != before.get("auth_method"):
+                row.pop("secret", None)
+            for k in ("secret", "sudo_secret"):
+                if payload.get(k):
+                    row[k] = runtime.store.encrypt(payload[k])
+                if payload.get("clear_" + k):
+                    row.pop(k, None)
+            if row.get("sudo_secret") != before.get("sudo_secret") or not (key["info"] or {}).get("generated"):
+                row.pop("setup_password_hash", None)
+            if (key.get("generated") and row["id"] != "normal" and profile.get("platform") != "windows"
+                    and not row.get("sudo_secret") and not payload.get("clear_sudo_secret")):
+                password = random_password()
+                row["sudo_secret"] = runtime.store.encrypt(password)
+                row["setup_password_hash"] = await asyncio.to_thread(sha512_crypt, password)
+            if event == "edited" and any(row.get(k) != before.get(k) for k in logins.CREDENTIALS | {"extra_checks"}):
+                changed.add(row["id"])
+        logins.validate(rows)
+        return await commit_accounts(old, profile, changed, {"account": row["name"], "id": row["id"], "action": event})
+
     @app.post("/api/profiles")
     async def save_profile(payload: dict, session: str = Depends(admin_session)):
         name = str(payload.get("name", "")).strip()
@@ -783,6 +945,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         profile_id = payload.get("id") or str(uuid.uuid4())
         profiles = runtime.store.profiles()
         old = next((profile for profile in profiles if profile["id"] == profile_id), {})
+        if "accounts" in old:
+            raise ValueError("Reopen the connection to edit named accounts.")
         if old and (old["host"], int(old.get("port", 22))) != (host, port) and any(
                 old.get(key) for key in ("secret", "sudo_secret", "elevated_secret", "elevated_sudo_secret")):
             # The saved passwords would be sent to the new address: a stolen browser session must not do that.
@@ -813,48 +977,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         if auth_method not in {"password", "key"} or elevated_auth_method not in {"password", "key"}:
             raise ValueError("Choose password or private key authentication for each account.")
 
-        async def key_settings(prefix: str, method: str, old_method: str, needed: bool) -> dict:
-            """Key path or uploaded key for one account; an upload replaces the saved passphrase unless re-entered."""
-            label = "An elevated" if prefix else "A"
-            empty = {"path": "", "data": None, "info": None, "drop_secret": False}
-            if method != "key":
-                return empty
-            old_info = old.get(f"{prefix}private_key_info") or {}
-            source = payload.get(f"{prefix}key_source", "generate" if old_info.get("generated") else
-                                 "upload" if old.get(f"{prefix}private_key_data") else "path")
-            if source not in {"path", "upload", "generate"}:
-                raise ValueError("Choose a key generated by Hilait, a key file upload or a key path on the Hilait server.")
-            if source == "generate":
-                # Keep the generated key unless a new one is asked for; the private key never leaves Hilait.
-                if (old.get(f"{prefix}private_key_data") and old_method == "key" and old_info.get("generated")
-                        and payload.get(f"{prefix}generate_key") is not True):
-                    return {**empty, "data": old[f"{prefix}private_key_data"], "info": old_info}
-                private, info = await asyncio.to_thread(generate_keypair, name)
-                return {**empty, "data": runtime.store.encrypt(private), "info": info, "drop_secret": True, "generated": True}
-            if source == "path":
-                path = str(payload.get(f"{prefix}private_key", old.get(f"{prefix}private_key", ""))).strip()
-                if needed and not path:
-                    raise ValueError(f"{label} server-side private key path is required for key authentication.")
-                return {**empty, "path": path}
-            new_secret = payload.get(f"{prefix}secret") or None
-            upload = payload.get(f"{prefix}private_key_upload")
-            if upload is not None and not isinstance(upload, str):
-                raise ValueError("The uploaded private key must be text.")
-            if upload:
-                return {**empty, "data": runtime.store.encrypt(upload.strip() + "\n"),
-                        "info": await asyncio.to_thread(describe_private_key, upload, new_secret), "drop_secret": True}
-            if old.get(f"{prefix}private_key_data") and old_method == "key":
-                info = old.get(f"{prefix}private_key_info")
-                if new_secret:  # a newly typed passphrase must unlock the saved key
-                    info = await asyncio.to_thread(describe_private_key, runtime.store.decrypt(old[f"{prefix}private_key_data"]),
-                                                   new_secret)
-                return {**empty, "data": old[f"{prefix}private_key_data"], "info": info}
-            if needed:
-                raise ValueError(f"Choose {'an elevated' if prefix else 'a'} private key file to upload.")
-            return empty
-
-        primary_key = await key_settings("", auth_method, old_auth_method, True)
-        elevated_key = await key_settings("elevated_", elevated_auth_method, old_elevated_auth_method, bool(elevated_username))
+        primary_key = await key_settings(old, payload, name, "", auth_method, old_auth_method, True)
+        elevated_key = await key_settings(old, payload, name, "elevated_", elevated_auth_method, old_elevated_auth_method, bool(elevated_username))
         private_key, elevated_private_key = primary_key["path"], elevated_key["path"]
         confirmed = payload.get("normal_unprivileged_confirmed", old.get("normal_unprivileged_confirmed", False)) is True
         if (mode == "tiered" and old and old.get("username") != username
@@ -869,6 +993,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                    "auth_method": auth_method, "private_key": private_key,
                    "private_key_data": primary_key["data"], "private_key_info": primary_key["info"],
                    "group_id": group_id, "allowed_agent_ids": allowed,
+                   "extra_checks": payload.get("extra_checks", old.get("extra_checks")) is True,
                    "access_mode": mode, "normal_unprivileged_confirmed": confirmed,
                    "elevated_username": elevated_username,
                    "elevated_auth_method": elevated_auth_method, "elevated_private_key": elevated_private_key,
@@ -922,7 +1047,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             if old.get("access_mode", "legacy") != mode or any(old.get(key) != profile.get(key) for key in ("host", "port", "platform")):
                 changed_tiers = {"legacy", "normal", "elevated"}
             else:
-                if (old_auth_method != auth_method or
+                if (old.get("extra_checks", False) != profile["extra_checks"] or old_auth_method != auth_method or
                         any(old.get(key) != profile.get(key) for key in ("username", "private_key", "private_key_data", "secret", "sudo_secret", "sudo_policy"))):
                     changed_tiers.update({"legacy", "normal"})
                 if (old_elevated_auth_method != elevated_auth_method or
@@ -934,6 +1059,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             for tier in changed_tiers:
                 revisions[tier] = revisions.get(tier, 0) + 1
         profile["credential_revisions"] = revisions
+        if profiles != runtime.store.profiles():
+            raise ValueError("Connections changed. Reopen and try again.")
         if group_name:
             group = runtime.groups.save(group_name)
             profile["group_id"] = group["id"]
@@ -1100,7 +1227,39 @@ def create_app(root: Path | None = None) -> FastAPI:
             p["id"] for p in profiles if agent_id in p.get("elevated_allowed_agent_ids", [])}
         if not elevated <= {p["id"] for p in profiles if p.get("access_mode") == "tiered" and p.get("elevated_username")}:
             raise ValueError("Unknown or unconfigured elevated connection in permissions.")
+        permitted = set()
+        active = {a["id"] for a in runtime.store.agents() if a["active"]}
         for profile in profiles:
+            mid = profile["id"]
+            if "accounts" in payload and "accounts" not in profile and profile.get("access_mode", "legacy") == "legacy":
+                if "legacy" in payload["accounts"].get(mid, []):
+                    selected.add(mid)
+                else:
+                    selected.discard(mid)
+            elif "accounts" in profile or "accounts" in payload:
+                if "accounts" not in profile:
+                    converted = logins.named(profile)
+                    profile.clear()
+                    profile.update(converted)
+                for row in profile["accounts"]:
+                    key = row["id"]
+                    if "accounts" in payload:
+                        enabled = key in payload["accounts"].get(mid, [])
+                    else:
+                        enabled = mid in selected and key == logins.default_id(profile)
+                    if enabled:
+                        permitted.add((mid, key))
+                    ids = row["allowed_agent_ids"]
+                    if ids is None and enabled:
+                        continue
+                    chosen = set(ids) if ids is not None else active.copy()
+                    (chosen.add if enabled else chosen.discard)(agent_id)
+                    row["allowed_agent_ids"] = sorted(chosen)
+                continue
+            if mid in selected:
+                permitted.add((mid, logins.default_id(profile)))
+            if mid in elevated:
+                permitted.add((mid, "elevated"))
             allowed = profile.get("allowed_agent_ids")
             if profile["id"] in selected:
                 if allowed is not None and agent_id not in allowed:
@@ -1120,17 +1279,19 @@ def create_app(root: Path | None = None) -> FastAPI:
         for authorization in authorizations:
             tier = authorization.get("privilege", "legacy")
             if (authorization["agent_id"] == agent_id and
-                    (authorization["profile_id"] not in (elevated if tier == "elevated" else selected))):
+                    (authorization["profile_id"], tier) not in permitted):
                 authorization["revoked"] = True
         runtime.store.write("authorizations.json", authorizations)
+        closing = []
         for grant in list(runtime.agents.grants.values()):
-            if (grant.agent_id == agent_id and grant.profile_id not in
-                    (elevated if grant.privilege == "elevated" else selected) and grant.state not in ENDED):
+            if (grant.agent_id == agent_id and (grant.profile_id, grant.privilege) not in permitted and grant.state not in ENDED):
                 runtime.agents.change(grant, "Revoked", "Agent connection permission removed")
                 if grant.session_id and grant.session_id in runtime.sessions.sessions:
-                    await runtime.sessions.close(grant.session_id, "Agent connection permission removed")
+                    closing.append(grant.session_id)
+        for sid in closing:
+            await runtime.sessions.close(sid, "Agent connection permission removed")
         runtime.audit.write("agent_permissions_changed", {"agentId": agent_id},
-                            {"connections": sorted(selected), "elevated_connections": sorted(elevated)})
+                            {"accounts": sorted(permitted), "connections": sorted(selected), "elevated_connections": sorted(elevated)})
         return {"connection_ids": sorted(selected), "elevated_connection_ids": sorted(elevated)}
 
     @app.post("/api/agents/{agent_id}/revoke", dependencies=[Depends(admin)])
@@ -1156,6 +1317,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.store.write("authorizations.json", [a for a in runtime.agents.authorizations() if a["agent_id"] != agent_id])
         profiles = runtime.store.profiles()
         for profile in profiles:
+            if "accounts" in profile:
+                for a in profile["accounts"]:
+                    if a["allowed_agent_ids"] is not None:
+                        a["allowed_agent_ids"] = [v for v in a["allowed_agent_ids"] if v != agent_id]
+                continue
             if profile.get("allowed_agent_ids") is not None:
                 profile["allowed_agent_ids"] = [value for value in profile["allowed_agent_ids"] if value != agent_id]
             profile["elevated_allowed_agent_ids"] = [value for value in profile.get("elevated_allowed_agent_ids", []) if value != agent_id]
@@ -1165,8 +1331,9 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/authorizations")
     async def create_authorization(payload: dict, session: str = Depends(admin_session)):
-        if payload.get("privilege") == "elevated" and payload.get("elevated_confirmed") is not True:
-            raise ValueError("Explicitly confirm elevated standing authorization.")
+        row = logins.account(runtime.store.profile(payload["profile_id"]), payload.get("privilege"))
+        if row["extra_checks"] and payload.get("elevated_confirmed") is not True:
+            raise ValueError("Confirm this account before creating the authorization.")
         require_passkey(session, "authorization_create",
                         f"{payload.get('agent_id', '')}/{payload.get('profile_id', '')}/{payload.get('privilege') or ''}",
                         payload)
@@ -1218,8 +1385,8 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def grant_action(grant_id: str, action: str, payload: dict, session: str = Depends(admin_session)):
         grant = runtime.agents.pending(grant_id)
         if action == "approve":
-            if grant.privilege == "elevated" and payload.get("elevated_confirmed") is not True:
-                raise ValueError("Explicitly confirm this elevated SSH connection.")
+            if grant.extra_checks and payload.get("elevated_confirmed") is not True:
+                raise ValueError("Confirm this account before approving the connection.")
             require_passkey(session, "grant_approve", grant_id, payload)
             return (await runtime.agents.approve(grant_id, duration_hours=payload.get("duration_hours"),
                         secret=payload.get("secret"), permanent=payload.get("permanent") is True)).public()
@@ -1707,10 +1874,10 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
     def access_view(grant) -> dict:
         # Agents are told the idle timeout so a long-running command is polled rather than left unattended.
         return {**grant.public(), "idleTimeoutMinutes": agents.idle_timeout_minutes(grant.profile_id),
-                "warning": ELEVATED_WARNING if grant.privilege == "elevated" else AGENT_WARNING}
+                "warning": ELEVATED_WARNING if grant.extra_checks else AGENT_WARNING}
     if tool == "request_access":
         grant = await agents.request(identity, payload["connection"], runtime.hiding.text(payload["purpose"]),
-                                     payload.get("fileAccess", "None"), payload.get("privilege"))
+                                     payload.get("fileAccess", "None"), payload.get("privilege"), payload.get("account"))
         return access_view(grant)
     if tool == "access_status":
         return access_view(agents.owned(identity, payload["access"]))
@@ -1792,7 +1959,7 @@ async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason
         request_id = str(uuid.uuid4())
         future = asyncio.get_running_loop().create_future()
         item = {"id": request_id, "grant": grant.id, "session": grant.session_id,
-                "agent": grant.agent, "connection": grant.connection,
+                "agent": grant.agent, "connection": grant.connection, "account": grant.account,
                 "command": runtime.hiding.text(command), "reason": reason, "hasSavedPassword": bool(saved)}
         runtime.sudo_requests[request_id] = (item, future)
         runtime.agents._notify({"type": "sudo_request", "request": item})

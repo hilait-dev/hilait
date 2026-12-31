@@ -2,6 +2,16 @@
   "repo": "hilait-dev/Hilait",
   "releases": [
     {
+      "version": "1.3.0",
+      "date": "2026-12-31",
+      "commit": "",
+      "notes": [
+        "Give each job its own named SSH account on a machine. Choose which agents can ask for each account and which account to use when none is named.",
+        "Requests, notifications and activity show the account. Set Require confirmation, approve for a limited time or until revoked, and revoke one account independently.",
+        "Existing logins, permissions and authorizations carry over. Normal stays the default in an existing pair and Elevated keeps its confirmation setting."
+      ]
+    },
+    {
       "version": "1.2.0",
       "date": "2026-12-30",
       "commit": "06382a108aa42701c949dc9fd26682b0ba090b11",

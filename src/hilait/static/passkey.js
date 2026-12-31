@@ -16,6 +16,7 @@
     if (path === '/api/passkeys/invite') return {action: 'passkey_add', target: ''};
     if ((match = path.match(/^\/api\/passkeys\/([^/]+)\/delete$/))) return {action: 'passkey_delete', target: id(match[1])};
     // Moving a machine to another address would send its saved passwords there.
+    if (body?.address_changed && path.startsWith('/api/profiles/') && path.endsWith('/accounts')) return {action:'connection_address',target:path.split('/')[3]};
     if (path === '/api/profiles') return body?.address_changed ? {action: 'connection_address', target: String(body.id)} : null;
     if ((match = path.match(/^\/api\/grants\/([^/]+)\/approve$/))) return {action: 'grant_approve', target: id(match[1])};
     if ((match = path.match(/^\/api\/sudo\/([^/]+)\/decide$/))) return body?.approved ? {action: 'sudo_approve', target: id(match[1])} : null;

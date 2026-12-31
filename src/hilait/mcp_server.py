@@ -135,10 +135,13 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
     async def connections() -> list[dict]:
         return await call("connections", {})
 
-    @mcp.tool(description="Request a fresh SSH session for a detailed stated purpose (80–8000 characters). Include desired fileAccess: None, Remote, or LocalTransfers (Remote plus copies through a Hilait-managed transfer folder on the server). Request privilege=normal or elevated on machines with separate accounts; omit it for single-account machines. Elevated requires separate approval and stronger review. NO SHENANIGANS: activity is logged and reviewed; obfuscation or suspicious behavior may revoke access. Hilait first checks that the machine's SSH service answers; if it does not, the call fails at once with the reason and no request is created. The session closes after idleTimeoutMinutes (in the result; 0 = never) without any tool call from this agent, so poll terminal_read while a long command runs. When done, call release_access.",
+    @mcp.tool(description="Request a fresh SSH session for a detailed stated purpose (80–8000 characters). Include desired fileAccess: None, Remote, or LocalTransfers (Remote plus copies through a Hilait-managed transfer folder on the server). Choose account by name from connections. Omit account to request the default only. The old privilege parameter still accepts normal or elevated. NO SHENANIGANS: activity is logged and reviewed; obfuscation or suspicious behavior may revoke access. Hilait first checks that the machine's SSH service answers; if it does not, the call fails at once with the reason and no request is created. The session closes after idleTimeoutMinutes (in the result; 0 = never) without any tool call from this agent, so poll terminal_read while a long command runs. When done, call release_access.",
               annotations=tool_kind("Request access to a machine", read_only=False, destructive=False, idempotent=False))
-    async def request_access(connection: str, purpose: str, fileAccess: str = "None", privilege: str | None = None) -> dict:
-        return await call("request_access", locals())
+    async def request_access(connection: str, purpose: str, fileAccess: str = "None", privilege: str | None = None, account: str | None = None) -> dict:
+        payload = locals()
+        if account is None:
+            payload.pop("account")
+        return await call("request_access", payload)
 
     @mcp.tool(description="Check Pending, Approved, Paused, Denied, Revoked, Expired, or Closed state. Only Approved permits operations.",
               annotations=tool_kind("Check an access request", read_only=True, destructive=False, idempotent=True))
@@ -178,7 +181,7 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
              destinationAccess: str | None = None) -> dict:
         return await call("copy", locals())
 
-    @mcp.tool(description="Ask the human to approve a Unix sudo command on a single-account or elevated grant. Normal grants cannot use managed sudo. Never supply or ask for a password via MCP. The command runs on a separate SSH exec channel and does not inherit the visible shell's cwd.",
+    @mcp.tool(description="Ask the human to approve a Unix sudo command on the approved account. Migrated normal accounts cannot use managed sudo. Never supply or ask for a password via MCP. The command runs on a separate SSH exec channel and does not inherit the visible shell's cwd.",
               annotations=tool_kind("Ask to run a sudo command", read_only=False, destructive=True, idempotent=False))
     async def request_sudo(access: str, command: str, reason: str) -> dict:
         return await call("request_sudo", locals())
