@@ -53,7 +53,7 @@
   const sessionsFor = profileId => state.sessions.filter(s => s.profile === profileId).sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
   const sessionTime = session => new Date(session.createdUtc).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
   // "Your session · 3fa2c1": the short id matches the terminal title, so two sessions on one machine differ.
-  const sessionLabel = session => `${session.owner === 'You' ? 'Your session' : session.owner}${state.profiles.find(p => p.id === session.profile)?.access_mode === 'tiered' ? ` · ${tierLabel(session.privilege)}` : ''} · ${session.id.slice(0, 6)}`;
+  const sessionLabel = session => `${session.owner === 'You' ? 'Your session' : session.owner}${state.profiles.find(p => p.id === session.profile)?.accounts.length > 1 ? ` · ${(session.account || tierLabel(session.privilege))}` : ''} · ${session.id.slice(0, 6)}`;
   function openSession(session) { selectedProfile = session.profile; selectedSession = session.id; closeModal(); render(); }
   function selectedMachine() { return state?.profiles.find(p => p.id === selectedProfile); }
   function selectedConnection() { return state?.sessions.find(s => s.id === selectedSession); }
@@ -150,7 +150,7 @@
   function machineRow(profile, list) {
       const row = document.createElement('div'); row.className = 'machine' + (selectedProfile === profile.id ? ' selected' : ''); row.draggable = true; row.dataset.id = profile.id; row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label',`Connection ${profile.name}`);
       const open = sessionsFor(profile.id).length;
-      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}${open ? `<span class="session-count" title="${open} open session${open === 1 ? '' : 's'}">${open}</span>` : ''}</strong><small>${escaped(profile.username)}@${escaped(profile.host)}:${profile.port} · ${profile.access_mode==='tiered'?'Separate accounts':'Single account'}</small>`;
+      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}${open ? `<span class="session-count" title="${open} open session${open === 1 ? '' : 's'}">${open}</span>` : ''}</strong><small>${profile.accounts.length===1?escaped(profile.accounts[0].username)+'@':''}${escaped(profile.host)}:${profile.port}${profile.accounts.length>1?' · '+profile.accounts.length+' accounts':''}</small>`;
       // Touch: a machine with no session connects; one with sessions opens a sheet to pick a session or start a new one.
       row.onclick = () => { if (touch()) { if (open) machineSheet(profile); else connect(profile.id); return; } selectedProfile = profile.id; selectedSession = state.sessions.filter(s => s.profile === profile.id).at(-1)?.id || null; list.querySelectorAll('.machine').forEach(item => item.classList.toggle('selected', item === row)); renderSessions(); renderSelected(); };
       row.ondblclick = () => connect(profile.id);
@@ -185,9 +185,9 @@
   // so pending ones stay listed here and the oldest unseen one opens once when no dialog is open.
   const shownRequests = new Set();
   function waitingRequests() {
-    const access = state.grants.filter(grant => grant.state === 'Pending').map(grant => ({id: grant.access, since: grant.requestedUtc || '', what: `${grant.agent} → ${grant.connection}`, open: () => requestModal(grant)}));
+    const access = state.grants.filter(grant => grant.state === 'Pending').map(grant => ({id: grant.access, since: grant.requestedUtc || '', what: `${grant.agent} → ${grant.account} on ${grant.connection}`, open: () => requestModal(grant)}));
     const secrets = state.secretRequests.map(request => ({id: request.id, since: request.requestedUtc, what: `${request.agent} → ${request.secrets.map(item => item.name).join(', ')}`, open: () => secretModal(request)}));
-    const sudo = state.sudoRequests.map(request => ({id: request.id, since: request.requestedUtc || '', what: `${request.agent} → sudo on ${request.connection}`, open: () => sudoModal(request)}));
+    const sudo = state.sudoRequests.map(request => ({id: request.id, since: request.requestedUtc || '', what: `${request.agent} → sudo · ${request.account} on ${request.connection}`, open: () => sudoModal(request)}));
     return [...access, ...secrets, ...sudo].sort((a, b) => a.since.localeCompare(b.since));
   }
   function renderPendingRequests() {
@@ -213,14 +213,14 @@
   function authorizationRemains(grant) {
     const {id, permanent, expires_utc: expires} = grant.authorization;
     const lasts = permanent ? 'has no end date' : `lasts until ${new Date(expires).toLocaleString()}`;
-    confirmDialog('Session revoked', `${grant.agent} can still open new sessions on ${grant.connection} (${tierLabel(grant.privilege)}) without asking you. Its authorization ${lasts}. Revoking it also ends any other sessions it allows.`,
+    confirmDialog('Session revoked', `${grant.agent} can still open new sessions on ${grant.connection} (${(grant.account||tierLabel(grant.privilege))}) without asking you. Its authorization ${lasts}. Revoking it also ends any other sessions it allows.`,
       'Revoke authorization', () => api(`/api/authorizations/${id}/revoke`, 'POST', {}), () => toast('Authorization revoked'), true, 'Keep authorization');
   }
   function renderSelected() {
     const session = selectedConnection();
     $('#welcome').classList.toggle('hidden', !!session); $('#session-view').classList.toggle('hidden', !session);
     if (!session) { if (terminalSocket) { terminalSocket.close(); terminalSocket = null; } if (terminal) { terminal.dispose(); terminal = null; } return; }
-    $('#terminal-title').textContent = session.connection + ' · ' + tierLabel(session.privilege) + ' · ' + session.id.slice(0,6);
+    $('#terminal-title').textContent = session.connection + ' · ' + (session.account || tierLabel(session.privilege)) + ' · ' + session.id.slice(0,6);
     $('#terminal-subtitle').textContent = session.owner + ' · ' + session.purpose;
     const grant = state.grants.find(g => g.session === session.id);
     const strip = $('#agent-strip'); strip.classList.toggle('hidden', !grant);
@@ -286,11 +286,12 @@
       <div id="${prefix}-key-server">${field(elevated ? 'Elevated private key path on Hilait server' : 'Private key path on Hilait server', name + 'private_key', (elevated ? p.elevated_private_key : p.private_key) || '')}<p class="setting-hint">Enter a path readable by the Hilait service account.</p></div></div>`;
   }
   async function setupDialog(profile, account) {
-    const elevated = account === 'elevated';
-    const info = elevated ? profile.elevated_private_key_info : profile.private_key_info;
-    const username = elevated ? profile.elevated_username : profile.username;
+    const row = profile.accounts.find(a=>a.id===account) || profile.accounts[0];
+    const elevated = false;
+    const info = row.private_key_info;
+    const username = row.username;
     const windows = profile.platform === 'windows';
-    const role = elevated ? 'elevated' : profile.access_mode === 'tiered' ? 'normal' : 'single';
+    const role = row.id === 'normal' ? 'normal' : 'single';
     let script = '', filename = 'hilait-setup';
     try {
       const response = await fetch(`/api/profiles/${encodeURIComponent(profile.id)}/setup-script?account=${account}`, {headers: {Authorization: 'Bearer ' + token}});
@@ -313,20 +314,21 @@
   }
   function connect(profileId) {
     const profile = state.profiles.find(p => p.id === profileId); if (!profile) return;
-    const tiered = profile.access_mode === 'tiered';
+    const selected = () => profile.accounts.find(a => a.id === (form.privilege?.value || profile.default_account));
     openModal(head('Connect to ' + profile.name, `${profile.host}:${profile.port}`) + `<form id="connect-form" class="connect-form">
-      ${tiered ? `<label>Access level<select name="privilege"><option value="normal">Normal · ${escaped(profile.username)}</option>${profile.elevated_username ? `<option value="elevated">Elevated · ${escaped(profile.elevated_username)}</option>` : ''}</select></label>` : `<p class="connect-account">SSH account <strong>${escaped(profile.username)}</strong></p>`}
+      ${profile.accounts.length > 1 ? `<label>Account<select name="privilege">${profile.accounts.map(a=>`<option value="${escaped(a.id)}" ${a.id===profile.default_account?'selected':''}>${escaped(a.name)} · ${escaped(a.username)}</option>`).join('')}</select></label>` : `<p>SSH account <strong>${escaped(profile.accounts[0].username)}</strong></p>`}
       <label id="connect-secret-label" class="hidden"><span></span><input name="secret" type="password" autocomplete="off"></label>
       <p id="connect-secret-hint" class="setting-hint hidden"></p>
-      <label id="connect-elevated" class="check elevated-confirm hidden"><input name="elevated_confirmed" type="checkbox">I understand this opens a privileged SSH account. Activity is recorded and reviewed.</label>
+      <label id="connect-elevated" class="check elevated-confirm hidden"><input name="elevated_confirmed" type="checkbox">I confirm that I want to open this account. Activity is recorded and reviewed.</label>
       <p id="connect-error" class="form-error hidden" role="alert"></p>
       <div class="actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Connect</button></div>
     </form>`, true);
     const form = $('#connect-form');
     const update = () => {
-      const elevated = form.privilege?.value === 'elevated';
-      const method = authMethod(profile, elevated);
-      const saved = secretKnown(profile, elevated);
+      const elevated = selected().extra_checks;
+      form.secret.value=''; form.elevated_confirmed.checked=false;
+      const method = authMethod(selected(), false);
+      const saved = secretKnown(selected(), false);
       $('#connect-secret-label').classList.toggle('hidden', saved);
       $('#connect-secret-label span').textContent = method === 'key' ? 'Private-key passphrase' : 'SSH password';
       $('#connect-secret-hint').classList.toggle('hidden', saved || method !== 'key');
@@ -338,15 +340,15 @@
     if (form.privilege) form.privilege.onchange = update;
     update();
     const openSession = async (retrying = false) => {
-      const privilege = form.privilege?.value || 'legacy';
-      const saved = secretKnown(profile, privilege === 'elevated');
+      const privilege = selected().id;
+      const saved = secretKnown(selected(), false);
       const button = form.querySelector('[type="submit"]'); button.disabled = true;
       // After "Trust key and connect" this runs again with the connect dialog already replaced.
       $('#connect-error')?.classList.add('hidden');
       try {
         const result = await api('/api/sessions', 'POST', {profile: profileId, privilege, ...(!saved ? {secret: form.secret.value} : {})});
         selectedProfile = profileId; selectedSession = result.session;
-        closeModal(); await refresh(); status(`Connected · ${profile.name} · ${tierLabel(privilege)}`);
+        closeModal(); await refresh(); status(`Connected · ${profile.name} · ${selected().name}`);
       } catch (error) {
         if (error.details?.fingerprint) showHostKey(error.details, () => openSession(true));
         else if (retrying) throw error;
@@ -359,11 +361,95 @@
   function deleteProfile(profile) { confirmDialog('Delete ' + profile.name, 'Saved credentials and permissions for this machine will be removed.', 'Delete connection', () => api(`/api/profiles/${profile.id}`, 'DELETE')); }
   function showHostKey(details, retry) { openModal(head('Verify server identity', `Compare this fingerprint with a trusted source before connecting to ${details.host}.`) + `<div class="setting-row"><strong>Presented SHA-256 fingerprint</strong><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p class="error">This server key changed. Previously trusted: ${escaped(details.previous)}</p>` : '<p>This server has not been trusted before.</p>'}</div><div class="actions"><button data-close>Cancel</button><button id="trust-host" class="primary">Trust key and connect</button></div>`, true); $('#trust-host').onclick = () => action(async () => { await api('/api/hosts/trust', 'POST', {host:details.host, fingerprint:details.fingerprint}); closeModal(); await retry(); }); }
 
-  function profileDialog(profile) {
+  function accountList(p) {
+    const rows = p.accounts.map(a=>{
+      const names = state.agents.filter(x=>x.active && (!a.allowed_agent_ids || a.allowed_agent_ids.includes(x.id))).map(x=>x.name);
+      const first = p.default_account===a.id;
+      return `<div class="setting-row account-row">
+        <div><strong>${escaped(a.name)} ${first?'<span class="account-default">Default</span>':''}</strong>
+        <p>${escaped(a.description)}</p>${a.extra_checks?'<p>Confirmation required</p>':''}</div>
+        <div>May request access<strong>${escaped(a.allowed_agent_ids===null?'All agents, including future agents':names.join(', ')||'No agents')}</strong></div>
+        <button type="button" data-edit="${a.id}">Edit</button>
+        ${first?'':`<button type="button" data-default="${a.id}">Make default</button>`}</div>`;
+    }).join('');
+    const current=p.accounts.find(a=>a.id===p.default_account);
+    return `<div class="full"><div class="modal-header"><h2>SSH accounts</h2><button class="primary" type="button" id="add-account">Add account</button></div>
+      <p>Requests without an account name use <strong>${escaped(current.name)}</strong>. Only you can change the default.</p>${rows}</div>`;
+  }
+  function saveAccount(p, data, after) {
+    return action(()=>api(`/api/profiles/${p.id}/accounts`,'POST',data), saved=>after ? after(saved) : profileDialog(saved,true));
+  }
+  function accountEditor(p, row) {
+    const a=row||{}, first=p.accounts[0], second=!row&&p.accounts.length===1;
+    openModal(head(`${row?'Edit':'Add'} account · ${p.name}`)+`<form id="account-editor">
+      ${second?`<h3>Current account · default</h3><div class="form-grid">${field('Account name','current_name',first.name,'text','required maxlength="48"') }${field('Short description','current_description',first.description,'text','maxlength="200"')}</div>`:''}
+      <p>Only the machine can limit what this account does.</p>
+      <h3>What agents see</h3><div class="form-grid">
+      ${field('Account name','name',a.name||'','text','required maxlength="48"')}
+      ${field('Short description','description',a.description||'','text','maxlength="200"')}</div>
+      <h3>SSH account</h3><div class="form-grid">
+      ${field('SSH username','username',a.username||'','text','required')}
+      <label>Authentication<select name="auth_method"><option value="password">Username and password</option><option value="key">Username and private key</option></select></label>
+      ${keyChoice('primary',a)}
+      ${field('SSH password','secret','','password','autocomplete="new-password"')}
+      ${p.platform==='windows'||a.id==='normal'?'':`<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label>
+      ${field('Sudo password (optional)','sudo_secret','','password','autocomplete="new-password"')}`}
+      <div><label class="toggle">Require confirmation<input type="checkbox" name="extra_checks" ${a.extra_checks?'checked':''}></label>
+      <p class="setting-hint">Ask for confirmation on approval. Passkey and activity review settings apply.</p></div></div>
+      ${row?'<p>Leave saved passwords blank to keep them. Changing the login or confirmation setting ends this account’s authorizations.</p>':''}
+      <h3>Who can ask for access?</h3>${row?'':'<p>No agents are selected. You can allow them now or later.</p>'}
+      ${a.allowed_agent_ids===null?'<label class="toggle">All agents, including future agents<input type="checkbox" name="everyone" checked></label>':''}
+      <div class="form-grid" id="account-agents">${state.agents.filter(x=>x.active).map(x=>`<label class="toggle setting-row">${escaped(x.name)}<input type="checkbox" data-allow="${x.id}" ${row&&(!a.allowed_agent_ids||a.allowed_agent_ids.includes(x.id))?'checked':''}></label>`).join('')||'No agents registered yet.'}</div>
+      ${row&&p.accounts.length>1&&a.id===p.default_account?'<p>Choose another default before deleting this account.</p>':''}
+      <div class="actions">${row&&a.id!==p.default_account?'<button class="danger" type="button" id="delete-account">Delete account</button>':''}<button type="button" id="account-cancel">Cancel</button><button class="primary">${row?'Save account':'Add account'}</button></div></form>`);
+    const f=$('#account-editor');
+    $('#account-cancel').onclick=()=>profileDialog(p,true);
+    if(f.everyone){
+      f.everyone.onchange=()=>$('#account-agents').classList.toggle('hidden',f.everyone.checked);
+      f.everyone.onchange();
+    }
+    if($('#delete-account')) $('#delete-account').onclick=()=>confirmDialog(`Delete ${a.name} on ${p.name}?`,'This removes its login from Hilait and ends its authorizations.','Delete account',()=>api(`/api/profiles/${p.id}/accounts`,'POST',{delete:a.id}),()=>profileDialog(state.profiles.find(x=>x.id===p.id),true),true);
+    f.auth_method.value=a.auth_method||'password';
+    if(f.sudo_policy) f.sudo_policy.value=a.sudo_policy||'per_request';
+    f.key_source.value=a.private_key_info?.generated?'generate':a.has_uploaded_key?'upload':a.private_key?'path':'generate';
+    const sync=()=>{
+      const key=f.auth_method.value==='key';
+      $('#primary-key-path').classList.toggle('hidden',!key);
+      for(const part of ['upload','server','generate']) {
+        const el=$('#primary-key-'+part);
+        if(el) el.classList.toggle('hidden',f.key_source.value!==(part==='server'?'path':part));
+      }
+      f.secret.parentElement.closest('label').firstChild.textContent=key?'Private-key passphrase':'SSH password';
+    };
+    f.auth_method.onchange=()=>{f.secret.value='';sync();}; f.key_source.onchange=sync;sync();
+    f.querySelectorAll('[data-setup-script]').forEach(b=>b.onclick=()=>setupDialog(p,a.id));
+    f.querySelectorAll('[data-copy-public]').forEach(b=>b.onclick=()=>navigator.clipboard.writeText(b.dataset.copyPublic));
+    f.onsubmit=async e=>{
+      e.preventDefault();
+      const data=formData(f);
+      data.id=a.id;
+      data.extra_checks=f.extra_checks.checked;
+      if(f.everyone?.checked) delete data.allowed_agent_ids;
+      else data.allowed_agent_ids=[...f.querySelectorAll('[data-allow]:checked')].map(x=>x.dataset.allow);
+      delete data.private_key_file;
+      if(f.generate_key) data.generate_key=f.generate_key.checked;
+      const file=f.private_key_file.files[0];
+      if(data.auth_method==='key'&&data.key_source==='upload'&&file){
+        if(file.size>32768)return toast('That file is too large to be an SSH private key.',true);
+        data.private_key_upload=await file.text();
+      }
+      saveAccount(p,data,saved=>{
+        const updated=saved.accounts.find(x=>x.name===data.name.trim());
+        if(updated?.private_key_info?.generated&&updated.private_key_info.fingerprint!==a.private_key_info?.fingerprint)setupDialog(saved,updated.id);
+        else profileDialog(saved,true);
+      });
+    };
+  }
+  function profileDialog(profile, access=false) {
     if (!state) return;
     const existing = !!profile; const p = profile || {};
     const agentChoices=(ids)=>state.agents.filter(a=>a.active).map(a=>`<label class="toggle setting-row">${escaped(a.name)}<input type="checkbox" value="${escaped(a.id)}" ${ids?.includes(a.id) ? 'checked' : ''}></label>`).join('') || '<small>No agents registered yet.</small>';
-    openModal(head(existing ? 'Edit connection' : 'New connection') + `<form id="profile-form" novalidate>
+    openModal(head(existing ? `Edit connection · ${p.name}` : 'New connection') + `<form id="profile-form" novalidate>
       <nav class="modal-tabs" role="tablist" aria-label="Connection settings">
         <button type="button" id="connection-tab-details" role="tab" data-connection-tab="details" aria-controls="connection-details">Connection</button>
         <button type="button" id="connection-tab-access" role="tab" data-connection-tab="access" aria-controls="connection-access">Authentication &amp; access</button>
@@ -382,17 +468,12 @@
         <label>Authentication<select name="auth_method"><option value="password">Username and password</option><option value="key">Username and private key</option></select></label>
         ${keyChoice('primary', p)}
         <div class="full" id="primary-login-secret">${field('Save SSH password','secret','','password','autocomplete="new-password"')}</div>
-        <label id="account-setup">Account setup<select name="access_mode"><option value="legacy">Single SSH account</option><option value="tiered">Separate normal and elevated accounts</option></select></label>
-        <label class="toggle full" id="normal-confirm">I confirm the normal SSH account cannot elevate itself on the host<input name="normal_unprivileged_confirmed" type="checkbox" ${p.normal_unprivileged_confirmed?'checked':''}></label>
+        <label class="toggle full">Require confirmation<input type="checkbox" name="extra_checks" ${p.accounts?.[0]?.extra_checks?'checked':''}></label>
+        <p class="setting-hint full">Only the machine can limit what this account does.</p>
         <div class="full" id="single-sudo"><p class="setting-hint">Managed sudo requests use this account's approval policy.</p>${field(`Sudo password (optional${p.has_saved_sudo_secret?', saved value kept if blank':''})`,'sudo_secret','','password','autocomplete="new-password"')}<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label></div>
         <h3 class="full">Agent authorization</h3>
         <label id="primary-agent-label">Agents allowed to request this account<select name="agent_access"><option value="all">All agents, including future agents</option><option value="selected">Selected agents only</option></select></label>
         <div class="full" id="agent-choices">${agentChoices(p.allowed_agent_ids)}</div>
-        <div class="full" id="elevated-fields"><h3>Elevated SSH account</h3><p class="setting-hint">Optional separate Unix account. Agents are denied by default; grant them elevated eligibility below. Normal sessions cannot use managed sudo, and the normal host account must lack sudo/admin rights.</p>
-          <div class="form-grid">${field('Elevated username','elevated_username',p.elevated_username||'')}<label>Elevated authentication<select name="elevated_auth_method"><option value="password">Username and password</option><option value="key">Username and private key</option></select></label>${keyChoice('elevated', p)}<div class="full" id="elevated-login-secret">${field('Save elevated SSH password','elevated_secret','','password','autocomplete="new-password"')}</div>${field(`Elevated sudo password (optional${p.has_saved_elevated_sudo_secret?', saved value kept if blank':''})`,'elevated_sudo_secret','','password','autocomplete="new-password"')}
-          <label>Elevated sudo approval<select name="elevated_sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label></div>
-          <strong>Agents eligible to request elevated access</strong><div id="elevated-agent-choices">${agentChoices(p.elevated_allowed_agent_ids)}</div>
-        </div>
       </div>
       <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Save connection</button></div>
     </form>`);
@@ -410,41 +491,95 @@
     };
     form.querySelector('.modal-tabs').onclick=event=>{const button=event.target.closest('[data-connection-tab]');if(button)showTab(button.dataset.connectionTab);};
     form.querySelector('.modal-tabs').onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const tabs=[...form.querySelectorAll('[data-connection-tab]')];const current=tabs.indexOf(document.activeElement);const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(current+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;showTab(tabs[next].dataset.connectionTab);tabs[next].focus();};
-    showTab('details');
-    form.sudo_policy.value = p.sudo_policy || 'per_request'; form.elevated_sudo_policy.value = p.elevated_sudo_policy || 'per_request';
-    form.access_mode.value = p.access_mode || 'legacy';
-    form.auth_method.value = authMethod(p, false);
-    form.elevated_auth_method.value = authMethod(p, true);
-    const keySource = (info, uploaded, path) => info?.generated ? 'generate' : uploaded ? 'upload' : path ? 'path' : 'generate';
-    form.key_source.value = keySource(p.private_key_info, p.has_uploaded_key, p.private_key);
-    form.elevated_key_source.value = keySource(p.elevated_private_key_info, p.has_uploaded_elevated_key, p.elevated_private_key);
+    showTab(access?'access':'details');
+    if(existing && (p.access_mode==='named' || p.access_mode==='tiered')){
+      $('#connection-access').innerHTML=accountList(p);
+      const footer=form.querySelector(':scope > .actions');
+      const syncFooter=()=>footer.classList.toggle('hidden',!$('#connection-access').classList.contains('hidden'));
+      syncFooter();
+      new MutationObserver(syncFooter).observe($('#connection-access'),{attributes:true,attributeFilter:['class']});
+      form.platform.disabled=true;
+      form.group_id.querySelector('[value="new"]').remove();
+      $('#add-account').onclick=()=>accountEditor(p);
+      form.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>accountEditor(p,p.accounts.find(a=>a.id===b.dataset.edit)));
+      form.querySelectorAll('[data-default]').forEach(b=>b.onclick=()=>{
+        const a=p.accounts.find(x=>x.id===b.dataset.default);
+        confirmDialog(`Make ${a.name} the default on ${p.name}?`,'New requests without an account name will use this account. Pending requests and existing authorizations stay with their original accounts.','Make default',()=>api(`/api/profiles/${p.id}/accounts`,'POST',{default_account:a.id}),()=>profileDialog(state.profiles.find(x=>x.id===p.id),true));
+      });
+      form.onsubmit=e=>{
+        e.preventDefault();
+        if(!form.reportValidity())return;
+        const connection=formData(form);
+        const address_changed=connection.host.trim()!==p.host||Number(connection.port)!==p.port;
+        saveAccount(p,{connection,address_changed:address_changed&&p.accounts.some(a=>a.has_saved_secret||a.has_saved_sudo_secret)},closeModal);
+      };
+      return;
+    }
+    form.sudo_policy.value = p.sudo_policy || 'per_request';
+    form.auth_method.value = authMethod(p,false);
+    form.key_source.value = p.private_key_info?.generated?'generate':p.has_uploaded_key?'upload':p.private_key?'path':'generate';
     form.querySelectorAll('[data-copy-public]').forEach(button => button.onclick = () => action(async () => { await navigator.clipboard.writeText(button.dataset.copyPublic); toast('Public key copied'); }));
     form.querySelectorAll('[data-setup-script]').forEach(button => button.onclick = () => setupDialog(p, button.dataset.setupScript));
-    const updateAuth = () => { for (const [prefix, name] of [['primary',''],['elevated','elevated_']]) {
-      const elevated=prefix==='elevated'; const method=form[name+'auth_method'].value; const key=method==='key';
-      const needed=!elevated || (form.access_mode.value==='tiered' && !!form.elevated_username.value.trim());
-      const original=authMethod(p, elevated); const source=form[name+'key_source'].value; const upload=source==='upload'; const generate=source==='generate';
-      const fileInput=form[name+'private_key_file']; const replacing=key && upload && fileInput.files.length>0;
-      const uploadedBefore=(elevated?p.has_uploaded_elevated_key:p.has_uploaded_key) && original==='key';
-      $(`#${prefix}-key-path`).classList.toggle('hidden',!key);
-      $(`#${prefix}-key-upload`).classList.toggle('hidden',!upload); $(`#${prefix}-key-server`).classList.toggle('hidden',source!=='path'); $(`#${prefix}-key-generate`).classList.toggle('hidden',!generate);
-      $(`#${prefix}-login-secret`).classList.toggle('hidden',key && generate);  // generated keys have no passphrase
-      form[name+'private_key'].required=key && source==='path' && needed;
-      fileInput.required=key && upload && needed && !uploadedBefore;
-      const saved=(elevated?p.has_saved_elevated_secret:p.has_saved_secret) && original===method && !replacing;
-      $(`#${prefix}-login-secret label`).firstChild.textContent=`${elevated?(key?'Elevated private-key passphrase':'Elevated SSH password'):(key?'Private-key passphrase':'SSH password')} (optional${saved?', saved value kept if blank':replacing?', the previous passphrase is not kept':''})`;
-    } };
-    for (const name of ['','elevated_']) { form[name+'key_source'].onchange=updateAuth; form[name+'private_key_file'].onchange=updateAuth; }
-    form.auth_method.onchange=()=>{form.secret.value='';updateAuth();}; form.elevated_auth_method.onchange=()=>{form.elevated_secret.value='';updateAuth();}; form.elevated_username.oninput=updateAuth;
+    const updateAuth = () => {
+      const key=form.auth_method.value==='key', source=form.key_source.value;
+      const upload=source==='upload', replacing=key&&upload&&form.private_key_file.files.length>0;
+      $('#primary-key-path').classList.toggle('hidden',!key);
+      $('#primary-key-upload').classList.toggle('hidden',!upload);
+      $('#primary-key-server').classList.toggle('hidden',source!=='path');
+      $('#primary-key-generate').classList.toggle('hidden',source!=='generate');
+      $('#primary-login-secret').classList.toggle('hidden',key&&source==='generate');
+      form.private_key.required=key&&source==='path';
+      form.private_key_file.required=key&&upload&&!p.has_uploaded_key;
+      const saved=p.has_saved_secret&&authMethod(p,false)===form.auth_method.value&&!replacing;
+      $('#primary-login-secret label').firstChild.textContent=`${key?'Private-key passphrase':'SSH password'} (optional${saved?', saved value kept if blank':replacing?', the previous passphrase is not kept':''})`;
+    };
+    form.key_source.onchange=form.private_key_file.onchange=updateAuth;
+    form.auth_method.onchange=()=>{form.secret.value='';updateAuth();};
+    updateAuth();
     form.agent_access.value = p.allowed_agent_ids === null || p.allowed_agent_ids === undefined ? 'all' : 'selected';
     const updateChoices = () => $('#agent-choices').classList.toggle('hidden', form.agent_access.value === 'all'); form.agent_access.onchange = updateChoices; updateChoices();
-    const updateTier = () => { const windows=form.platform.value==='windows'; if(windows) form.access_mode.value='legacy'; $('#account-setup').classList.toggle('hidden',windows); const tiered=form.access_mode.value==='tiered'; $('#primary-account-heading').textContent=tiered?'Normal SSH account':'SSH account'; $('#primary-agent-label').firstChild.textContent=tiered?'Agents allowed to request normal access':'Agents allowed to request this account'; $('#normal-confirm').classList.toggle('hidden',!tiered); $('#single-sudo').classList.toggle('hidden',tiered||windows); $('#elevated-fields').classList.toggle('hidden',!tiered); form.normal_unprivileged_confirmed.required=tiered; updateAuth(); };
-    form.access_mode.onchange=updateTier; form.platform.onchange=updateTier; updateTier();
-    form.username.oninput=()=>{if(p.username&&form.username.value!==p.username)form.normal_unprivileged_confirmed.checked=false;};
-    form.onsubmit = event => { event.preventDefault(); const invalid=[...form.elements].find(input=>input.willValidate&&!input.checkValidity()); if(invalid){showTab(invalid.closest('[data-connection-panel]')?.dataset.connectionPanel||'details');invalid.reportValidity();return;} const data = formData(form); data.id = p.id; data.port = Number(data.port); if (data.group_id !== 'new') delete data.group_name; else delete data.group_id; data.address_changed = existing && (data.host.trim() !== p.host || data.port !== (p.port || 22)) && (p.has_saved_secret || p.has_saved_sudo_secret || p.has_saved_elevated_secret || p.has_saved_elevated_sudo_secret); data.agent_idle_timeout_minutes = Number(data.agent_idle_timeout_minutes); data.allowed_agent_ids = data.agent_access === 'all' ? null : [...$('#agent-choices').querySelectorAll('input:checked')].map(el => el.value); data.elevated_allowed_agent_ids=[...$('#elevated-agent-choices').querySelectorAll('input:checked')].map(el=>el.value); data.normal_unprivileged_confirmed=form.normal_unprivileged_confirmed.checked; delete data.agent_access; for(const key of ['secret','sudo_secret','elevated_secret','elevated_sudo_secret'])if(!data[key])delete data[key]; action(async () => { for (const name of ['','elevated_']) { delete data[name+'private_key_file']; const file=form[name+'private_key_file'].files[0]; if (data[name+'auth_method']==='key' && data[name+'key_source']==='upload' && file) { if (file.size>32768) throw new Error('That file is too large to be an SSH private key.'); data[name+'private_key_upload']=await file.text(); } if (data[name+'generate_key']) data[name+'generate_key']=true; else delete data[name+'generate_key']; } const saved = await api('/api/profiles', 'POST', data); selectedProfile = saved.id; closeModal();
-      // A key Hilait just generated still has to be installed on the machine: show how right away.
-      for (const [account, before, after] of [['login', p.private_key_info, saved.private_key_info], ['elevated', p.elevated_private_key_info, saved.elevated_private_key_info]]) { if (after?.generated && after.fingerprint !== before?.fingerprint) { setupDialog(saved, account); break; } } }); };
-    requestAnimationFrame(()=>form.querySelector('[name="name"]')?.focus());
+    const updatePlatform=()=>{
+      const windows=form.platform.value==='windows';
+      $('#single-sudo').classList.toggle('hidden',windows);
+    };
+    form.platform.onchange=updatePlatform;
+    updatePlatform();
+    if(existing){
+      $('#primary-account-heading').insertAdjacentHTML('beforeend','<button type="button" id="add-account">Add another account</button>');
+      $('#add-account').onclick=()=>accountEditor(p);
+    }else{
+      form.agent_access.value='selected';
+      $('#agent-choices').classList.remove('hidden');
+    }
+    form.onsubmit = event => {
+      event.preventDefault();
+      const invalid=[...form.elements].find(input=>input.willValidate&&!input.checkValidity());
+      if(invalid){showTab(invalid.closest('[data-connection-panel]')?.dataset.connectionPanel||'details');invalid.reportValidity();return;}
+      const data=formData(form);
+      data.id=p.id;
+      data.extra_checks=form.extra_checks.checked;
+      data.port=Number(data.port);
+      if(data.group_id!=='new')delete data.group_name;else delete data.group_id;
+      data.address_changed=existing&&(data.host.trim()!==p.host||data.port!==(p.port||22))&&(p.has_saved_secret||p.has_saved_sudo_secret);
+      data.agent_idle_timeout_minutes=Number(data.agent_idle_timeout_minutes);
+      data.allowed_agent_ids=data.agent_access==='all'?null:[...$('#agent-choices').querySelectorAll('input:checked')].map(el=>el.value);
+      delete data.agent_access;
+      delete data.private_key_file;
+      action(async()=>{
+        const file=form.private_key_file.files[0];
+        if(data.auth_method==='key'&&data.key_source==='upload'&&file){
+          if(file.size>32768)throw new Error('That file is too large to be an SSH private key.');
+          data.private_key_upload=await file.text();
+        }
+        data.generate_key=!!form.generate_key?.checked;
+        const saved=await api('/api/profiles','POST',data);
+        selectedProfile=saved.id;
+        closeModal();
+        return saved;
+      },saved=>{
+        if(saved.private_key_info?.generated&&saved.private_key_info.fingerprint!==p.private_key_info?.fingerprint)setupDialog(saved,'login');
+      });
+    };
   }
 
   function showFiles() { if (!selectedSession) return; $('#files-pane').classList.remove('hidden'); loadFiles(); }
@@ -521,7 +656,7 @@
     const requests=state.tokenRequests||[];
     // Another request arriving redraws this list; keep what is already typed and chosen.
     const kept=[...box.querySelectorAll('[data-token-request]')].map(row=>({id:row.dataset.tokenRequest,code:row.querySelector('[data-token-code]').value,focused:row.contains(document.activeElement)&&document.activeElement.matches('[data-token-code]'),machines:[...row.querySelectorAll('.token-machine-choices input:checked')].map(input=>input.value)}));
-    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${escaped(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${escaped(request.reason)}</p><div class="token-machine-choices"><strong>Allowed machines</strong><small>None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
+    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${escaped(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${escaped(request.reason)}</p><div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the default account on each selected machine can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped(profile.accounts.find(a=>a.id===profile.default_account).name):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
       <div class="setting-row connect-agent"><strong>Connect an agent</strong><p>Send this message to your agent. It connects itself and tells you a six-digit code. Its request appears here, and you type the code to approve it.</p>
         <label>Your agent<select id="agent-message-client"></select></label>
         <div class="code config-snippet" id="agent-message-text">Loading…</div>
@@ -557,16 +692,16 @@
       if(!agents.some(agent=>agent.id===authorizationFilters.agent))authorizationFilters.agent='';
       if(!machines.some(machine=>machine.id===authorizationFilters.machine))authorizationFilters.machine='';
       box.innerHTML=`<div class="actions"><button id="add-authorization" class="primary">＋ New authorization</button><button id="show-revocation-settings">Automatic revocation settings</button></div>
-        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped(tierLabel(a.privilege))}</strong><small>${a.permanent?'Permanent until revoked':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><small>File tools: ${escaped(fileAccessDescription(a.file_access))}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button data-file-access="${escaped(a.id)}">Change file access</button><button data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No authorizations match these filters.</p>`:'<p class="empty-message">No active authorizations.</p>'}`;
+        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Permanent until revoked':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><small>File tools: ${escaped(fileAccessDescription(a.file_access))}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button data-file-access="${escaped(a.id)}">Change file access</button><button class="danger" data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No authorizations match these filters.</p>`:'<p class="empty-message">No active authorizations.</p>'}`;
       $('#add-authorization').onclick=authorizationDialog;
       $('#show-revocation-settings').onclick=()=>{settingsTab('review');$('#review-revocation-heading').scrollIntoView({block:'start'});};
       if(authorizations.length){
         const agentFilter=$('#authorization-agent-filter'),machineFilter=$('#authorization-machine-filter');
         agentFilter.value=authorizationFilters.agent;machineFilter.value=authorizationFilters.machine;
-        const applyFilters=()=>{authorizationFilters.agent=agentFilter.value;authorizationFilters.machine=machineFilter.value;let visible=0;box.querySelectorAll('.authorization-row').forEach(row=>{const match=(!authorizationFilters.agent||row.dataset.agentId===authorizationFilters.agent)&&(!authorizationFilters.machine||row.dataset.machineId===authorizationFilters.machine);row.classList.toggle('hidden',!match);if(match)visible++;});$('#authorization-filter-count').textContent=`Showing ${visible} of ${authorizations.length} active authorizations`;$('#authorization-filter-empty').classList.toggle('hidden',visible!==0);};
-        agentFilter.onchange=applyFilters;machineFilter.onchange=applyFilters;applyFilters();
+        const applyFilters=()=>{authorizationFilters.agent=agentFilter.value;authorizationFilters.machine=machineFilter.value;let visible=0;box.querySelectorAll('.authorization-row').forEach(row=>{const match=(!$('#account-filter').value||row.dataset.account===$('#account-filter').value)&&(!authorizationFilters.agent||row.dataset.agentId===authorizationFilters.agent)&&(!authorizationFilters.machine||row.dataset.machineId===authorizationFilters.machine);row.classList.toggle('hidden',!match);if(match)visible++;});$('#authorization-filter-count').textContent=`Showing ${visible} of ${authorizations.length} active authorizations`;$('#authorization-filter-empty').classList.toggle('hidden',visible!==0);};
+        $('#account-filter').onchange=applyFilters;agentFilter.onchange=applyFilters;machineFilter.onchange=applyFilters;applyFilters();
       }
-      box.onclick=e=>{const button=e.target.closest('[data-extend],[data-file-access],[data-revoke]');if(!button)return;const id=button.dataset.extend||button.dataset.fileAccess||button.dataset.revoke;if(button.dataset.extend)extendAuthorizationDialog(id);else if(button.dataset.fileAccess)changeAuthorizationFileAccessDialog(id);else confirmDialog('Revoke authorization','This also ends the agent’s active access.', 'Revoke access',()=>api(`/api/authorizations/${id}/revoke`,'POST',{}),()=>settings('authorizations'));};
+      box.onclick=e=>{const button=e.target.closest('[data-extend],[data-file-access],[data-revoke]');if(!button)return;const id=button.dataset.extend||button.dataset.fileAccess||button.dataset.revoke;if(button.dataset.extend)extendAuthorizationDialog(id);else if(button.dataset.fileAccess)changeAuthorizationFileAccessDialog(id);else {const a=authorizations.find(x=>x.id===id);confirmDialog(`Revoke access to ${a.account} on ${a.connection}?`,`This ends ${state.agents.find(x=>x.id===a.agent_id)?.name}’s authorization and active access to ${a.account}. Other accounts keep their authorizations.`, 'Revoke access',()=>api(`/api/authorizations/${id}/revoke`,'POST',{}),()=>settings('authorizations'));}};
     }
     else if(tab==='secrets'){secretSettings(box);}
     else if(tab==='passkeys'){passkeySettings();}
@@ -734,7 +869,7 @@
     if(!active()||ticket!==transferTicket)return;
     const crumbs=['',...(listing?.path?listing.path.split('/').map((_,i,parts)=>parts.slice(0,i+1).join('/')):[])];
     const rows=(listing?.entries||[]).map(entry=>`<div class="file-row" data-path="${escaped(entry.path)}" data-directory="${entry.directory?'1':''}"><button class="file-name-button" type="button" aria-label="${entry.directory?'Folder':'File'} ${escaped(entry.name)}">${entry.directory?'▣':entry.symlink?'↗':'▤'} ${escaped(entry.name)}</button><small>${entry.directory?'':escaped(sizeLabel(entry.size))}</small><span class="transfer-actions">${entry.directory||entry.symlink?'':`<button type="button" class="transfer-link" data-download>Download</button>`}<button type="button" class="transfer-link" data-delete>Delete</button></span></div>`).join('');
-    box.innerHTML=`<h3 class="settings-heading">File transfers</h3><p class="setting-hint">Agents approved for <strong>LocalTransfers</strong> copy files between a remote machine and a folder Hilait creates on this server: one per agent, machine, and access tier. Stage files for an agent here, and collect what it downloads. Nothing on the agent’s own computer is involved.</p>
+    box.innerHTML=`<h3 class="settings-heading">File transfers</h3><p class="setting-hint">Agents approved for <strong>LocalTransfers</strong> copy files between a remote machine and a folder Hilait creates on this server: one per agent, machine, and account. Stage files for an agent here, and collect what it downloads. Nothing on the agent’s own computer is involved.</p>
       <div class="transfer-browser"><div class="transfer-path">${crumbs.map((crumb,i)=>`<button type="button" class="transfer-link" data-crumb="${escaped(crumb)}">${i?escaped(crumb.split('/').pop()):'Transfer folder'}</button>`).join(' / ')}</div>
       ${listError?`<p class="error">${escaped(listError)}</p>`:rows||'<p class="empty-message">No files yet. Folders appear when an agent is approved for LocalTransfers.</p>'}
       ${listing&&listing.path?`<div class="actions"><label class="transfer-link transfer-upload">Upload file here<input id="transfer-upload" type="file" class="sr-only"></label></div>`:''}${listing?.truncated?'<p class="setting-hint">Only the first 1,000 items are shown.</p>':''}</div>
@@ -776,12 +911,12 @@
       <p class="setting-hint">Send an ntfy alert when a score meets a threshold. Configure the server and topic in Notifications. Alerts include a brief model summary.</p>
       <div class="form-grid">${alertRow('safety','Safety')}${alertRow('purpose_alignment','Purpose alignment')}${alertRow('correctness','Correctness')}</div>
       <h3 id="review-revocation-heading">Automatic access revocation</h3>
-      <p class="setting-hint">A completed review at or below any enabled score immediately revokes the agent's current access and standing authorization for that machine. Set Frequency to Automatic for ongoing checks. On demand reviews also apply these thresholds. Correctness requires Deep review.</p>
+      <p class="setting-hint">A completed review at or below any enabled score immediately revokes the agent's current access and standing authorization for that account. Set Frequency to Automatic for ongoing checks. On demand reviews also apply these thresholds. Correctness requires Deep review.</p>
       <div class="form-grid">${revokeRow('safety','Safety')}${revokeRow('purpose_alignment','Purpose alignment')}${revokeRow('correctness','Correctness')}</div>
-      <h3>Elevated access revocation</h3>
-      <p class="setting-hint">Set separate score limits for elevated sessions. A low score revokes elevated access to this machine. All elevated limits are Off until configured.</p>
+      <h3>Accounts requiring confirmation</h3>
+      <p class="setting-hint">Set separate score limits for accounts with Require confirmation on. A low score revokes access to that account. These limits start off.</p>
       <div class="form-grid">${elevatedRevokeRow('safety','Safety')}${elevatedRevokeRow('purpose_alignment','Purpose alignment')}${elevatedRevokeRow('correctness','Correctness')}</div>
-      <label class="toggle">If a safety score triggers revocation, also revoke the agent's other access tier on this machine<input name="revoke_all_tiers_on_safety" type="checkbox"></label>
+      <label class="toggle">If a safety score triggers revocation, also revoke the agent's other accounts on this machine<input name="revoke_all_tiers_on_safety" type="checkbox"></label>
       <div class="actions"><button type="submit" class="primary">Save settings</button></div>
     </form>`;
     const form=$('#review-form');
@@ -943,7 +1078,7 @@
     const box=$('#settings-content');box.innerHTML='<p>Loading passkeys…</p>';
     let current;try{current=await api('/api/passkeys');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
     if(!box.isConnected||!$('#modal .settings-nav button[data-tab="passkeys"]')?.classList.contains('active'))return;
-    const policies={off:'Never',elevated:'Elevated access and sudo',all:'Every approval'},only=current.passkeys.length===1;
+    const policies={off:'Never',elevated:'Accounts requiring confirmation and sudo',all:'Every approval'},only=current.passkeys.length===1;
     box.innerHTML=`<h3 class="settings-heading">Passkeys</h3><p class="setting-hint">Your passkeys are the only way into Hilait, and your saved data can be opened only with one of them. There is no recovery: if you lose them all, you set up Hilait again from scratch.</p>
       ${only?'<p class="review-status" role="alert"><strong>You have only one passkey.</strong> Add a second one on another device or a security key now.</p>':''}
       <div class="setting-list">${current.passkeys.map(item=>`<div class="setting-row"><div><strong>${escaped(item.name)}</strong><small>${escaped(item.origin)} · added ${escaped(new Date(item.created_utc).toLocaleString())}${item.last_used_utc?` · last used ${escaped(new Date(item.last_used_utc).toLocaleString())}`:''}</small></div>${only?'':`<div class="actions"><button class="danger" data-remove-passkey="${escaped(item.id)}" data-name="${escaped(item.name)}">Remove</button></div>`}</div>`).join('')}</div>
@@ -967,11 +1102,24 @@
     box.querySelectorAll('[data-remove-passkey]').forEach(button=>button.onclick=()=>confirmDialog('Remove '+button.dataset.name,'It can no longer open Hilait, and every other browser is signed out. Confirm with a passkey you are keeping.','Remove passkey',()=>api(`/api/passkeys/${encodeURIComponent(button.dataset.removePasskey)}/delete`,'POST',{}),()=>settings('passkeys')));
   }
   /** What to copy for one agent, and whether it has made contact. With `chosen`, that client's setup is shown first. */
-  function showPermissions(agentId){const agent=state.agents.find(a=>a.id===agentId);openModal(head(`Allowed connections · ${agent.name}`,'Normal and elevated eligibility are separate. Every connection still requires approval.')+`<form id="permissions-form">${state.profiles.map(p=>`<div class="setting-row"><strong>${escaped(p.name)}</strong><label class="toggle">${p.access_mode==='tiered'?'Normal':'Single-account'} access<input class="normal-permission" type="checkbox" value="${escaped(p.id)}" ${(p.allowed_agent_ids===null||p.allowed_agent_ids?.includes(agentId))?'checked':''}></label>${p.access_mode==='tiered'&&p.elevated_username?`<label class="toggle">Elevated access<input class="elevated-permission" type="checkbox" value="${escaped(p.id)}" ${p.elevated_allowed_agent_ids?.includes(agentId)?'checked':''}></label>`:''}</div>`).join('')}<div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save permissions</button></div></form>`,true);$('#permissions-form').onsubmit=e=>{e.preventDefault();action(()=>api(`/api/agents/${agentId}/permissions`,'POST',{connection_ids:[...$('#permissions-form').querySelectorAll('.normal-permission:checked')].map(i=>i.value),elevated_connection_ids:[...$('#permissions-form').querySelectorAll('.elevated-permission:checked')].map(i=>i.value)}),()=>settings('agents'));};}
+  function showPermissions(agentId) {
+    const agent=state.agents.find(a=>a.id===agentId);
+    openModal(head(`Allowed connections · ${agent.name}`,'Choose which accounts this agent may request. Each needs its own approval.')+
+      `<form id="permissions-form">${state.profiles.map(p=>`<div class="setting-row"><strong>${escaped(p.name)}</strong>
+        ${p.accounts.map(a=>`<label class="toggle">${escaped(a.name)}${a.id===p.default_account&&p.accounts.length>1?' · Default':''}
+          <input type="checkbox" data-machine="${escaped(p.id)}" value="${escaped(a.id)}" ${!a.allowed_agent_ids||a.allowed_agent_ids.includes(agentId)?'checked':''}></label>`).join('')}</div>`).join('')}
+        <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save permissions</button></div></form>`,true);
+    $('#permissions-form').onsubmit=e=>{
+      e.preventDefault();
+      const accounts=Object.fromEntries(state.profiles.map(p=>[p.id,[]]));
+      e.target.querySelectorAll('input:checked').forEach(el=>accounts[el.dataset.machine].push(el.value));
+      action(()=>api(`/api/agents/${agentId}/permissions`,'POST',{accounts}),()=>settings('agents'));
+    };
+  }
   function authorizationDurationOptions(includeRequestOnly=false, selected='', includePermanent=true) { const choices=[['0.083333','5 minutes'],['0.25','15 minutes'],['0.5','30 minutes'],['1','1 hour'],['2','2 hours'],['4','4 hours'],['8','8 hours'],['24','24 hours']]; if(includePermanent)choices.push(['permanent','Permanent until revoked']); if(includeRequestOnly)choices.unshift(['','This request only']); return choices.map(([value,label])=>`<option value="${value}" ${value===selected?'selected':''}>${label}</option>`).join(''); }
   function extendAuthorizationDialog(id) {
-    const authorization=state.authorizations.find(item=>item.id===id),elevated=authorization?.privilege==='elevated';
-    openModal(head('Extend authorization','Add time to the current expiry or keep access until revoked.') + `<form id="extend-authorization-form"><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label>${elevated?'<label class="toggle hidden" id="extend-elevated-confirm">I authorize permanent ELEVATED SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label>':''}<div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Extend authorization</button></div></form>`,true);
+    const authorization=state.authorizations.find(item=>item.id===id),elevated=authorization?.extra_checks;
+    openModal(head('Extend authorization','Add time to the current expiry or keep access until revoked.') + `<form id="extend-authorization-form"><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label>${elevated?'<label class="toggle hidden" id="extend-elevated-confirm">I authorize permanent SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label>':''}<div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Extend authorization</button></div></form>`,true);
     const form=$('#extend-authorization-form'),duration=form.elements.namedItem('hours'),confirmation=form.elements.namedItem('elevated_confirmed');
     const updateButton=()=>{const permanent=duration.value==='permanent';form.querySelector('.primary').textContent=permanent?'Make permanent':'Extend authorization';if(confirmation){$('#extend-elevated-confirm').classList.toggle('hidden',!permanent);confirmation.required=permanent;if(!permanent)confirmation.checked=false;}};
     duration.onchange=updateButton;updateButton();
@@ -986,18 +1134,33 @@
     scope.onchange=updateScope;updateScope();
     form.onsubmit=e=>{e.preventDefault();action(()=>api(`/api/authorizations/${id}/file-access`,'POST',{file_access:scope.value}),()=>settings('authorizations'));};
   }
-  function authorizationDialog(){openModal(head('New authorization','Future requests are approved only for this agent, machine, tier, and file scope.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>a.active).map(a=>`<option value="${escaped(a.id)}">${escaped(a.name)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Privilege tier<select name="privilege"></select></label><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><label>File access<select name="file_access">${fileAccessOptions('None')}</select></label><p class="setting-hint full">File access controls Hilait file tools. SSH commands can still read or change files.</p><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I authorize standing ELEVATED SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create authorization</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{const p=state.profiles.find(p=>p.id===form.profile_id.value);const options=p?.access_mode==='tiered'?['normal',...(p.elevated_username?['elevated']:[])]:['legacy'];form.privilege.innerHTML=options.map(t=>`<option value="${t}">${tierLabel(t)}</option>`).join('');$('#authorization-tier-hint').textContent=p?.access_mode==='tiered'?'Elevated access uses separate SSH credentials and requires explicit elevated eligibility.':'Single-account access uses the configured SSH account and its host privileges.';updateConfirmation();};const updateConfirmation=()=>{const elevated=form.privilege.value==='elevated';$('#authorization-elevated-confirm').classList.toggle('hidden',!elevated);form.elevated_confirmed.required=elevated;if(!elevated)form.elevated_confirmed.checked=false;};form.profile_id.onchange=updateTier;form.privilege.onchange=updateConfirmation;updateTier();form.onsubmit=e=>{e.preventDefault();const data=formData(form);data.permanent=data.hours==='permanent';data.elevated_confirmed=form.elevated_confirmed.checked;if(data.permanent)delete data.hours;else data.hours=Number(data.hours);action(()=>api('/api/authorizations','POST',data),()=>settings('authorizations'));};}
+  function authorizationDialog(){openModal(head('New authorization','Future requests are approved only for this agent, machine, account, and file scope.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>a.active).map(a=>`<option value="${escaped(a.id)}">${escaped(a.name)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Account<select name="privilege"></select></label><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><label>File access<select name="file_access">${fileAccessOptions('None')}</select></label><p class="setting-hint full">File access controls Hilait file tools. SSH commands can still read or change files.</p><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I authorize standing SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create authorization</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{
+      const p=state.profiles.find(p=>p.id===form.profile_id.value);
+      const available=(p?.accounts||[]).filter(a=>!a.allowed_agent_ids||a.allowed_agent_ids.includes(form.agent_id.value));
+      form.privilege.innerHTML=available.map(a=>`<option value="${escaped(a.id)}" ${a.id===p.default_account?'selected':''}>${escaped(a.name)}${a.id===p.default_account?' · Default':''}</option>`).join('');
+      form.querySelector('.primary').disabled=!available.length;
+      $('#authorization-tier-hint').textContent=available.length?'':'This agent cannot request any account on this machine.';
+      updateConfirmation();
+    };
+    const updateConfirmation=()=>{
+      const p=state.profiles.find(p=>p.id===form.profile_id.value);
+      const required=!!p?.accounts.find(a=>a.id===form.privilege.value)?.extra_checks;
+      $('#authorization-elevated-confirm').classList.toggle('hidden',!required);
+      form.elevated_confirmed.required=required;
+      form.elevated_confirmed.checked=false;
+    };
+    form.agent_id.onchange=form.profile_id.onchange=updateTier;form.privilege.onchange=updateConfirmation;updateTier();form.onsubmit=e=>{e.preventDefault();const data=formData(form);data.permanent=data.hours==='permanent';data.elevated_confirmed=form.elevated_confirmed.checked;if(data.permanent)delete data.hours;else data.hours=Number(data.hours);action(()=>api('/api/authorizations','POST',data),()=>settings('authorizations'));};}
 
   function requestModal(grant) {
     if (!grant || grant.state !== 'Pending') return;
-    const elevated=grant.privilege==='elevated';
-    openModal(head(elevated?'ELEVATED SSH access request':'Connection request')+`<div class="request-row ${elevated?'elevated-request':''}"><strong>${escaped(grant.agent)} → ${escaped(grant.connection)} · ${escaped(tierLabel(grant.privilege))}</strong><p>${escaped(grant.purpose)}</p><small>Requested file access: ${escaped(grant.fileAccess)}</small>${elevated?'<p>This opens a separate privileged SSH account. Review the purpose, file scope, and duration carefully. All activity is recorded.</p>':''}</div><form id="request-form" data-access="${escaped(grant.access)}"><div class="form-grid"><label>Authorization duration<select name="duration_hours">${authorizationDurationOptions(true)}</select></label>${grant.fileAccess==='LocalTransfers'?'<p class="setting-hint full">Hilait will create a transfer folder on this server for this agent, machine, and tier. Find its files in Settings → File transfers.</p>':''}${field('SSH password / key passphrase if not saved','secret','','password')}</div>${elevated?'<label class="toggle">I approve an elevated SSH session for this stated purpose<input name="elevated_confirmed" type="checkbox" required></label>':''}<div class="actions"><button type="button" id="reject-request" class="danger">Reject</button><button type="submit" class="primary">Authorize</button></div></form>`,true);
+    const elevated=grant.extra_checks;
+    openModal(head(`${grant.account} on ${grant.connection}`,grant.usedDefault?'Default · The agent didn’t name an account.':'Connection request')+`<div class="request-row ${elevated?'elevated-request':''}"><strong>${escaped(grant.agent)} → ${escaped(grant.connection)} · ${escaped((grant.account||tierLabel(grant.privilege)))}</strong><p>${escaped(grant.purpose)}</p><small>Requested file access: ${escaped(grant.fileAccess)}</small>${elevated?'<p>You set this account to require confirmation. Review the purpose, file scope, and duration carefully. All activity is recorded.</p>':''}</div><form id="request-form" data-access="${escaped(grant.access)}"><div class="form-grid"><label>Authorization duration<select name="duration_hours">${authorizationDurationOptions(true)}</select></label>${grant.fileAccess==='LocalTransfers'?'<p class="setting-hint full">Hilait will create a transfer folder on this server for this agent, machine, and account. Find its files in Settings → File transfers.</p>':''}${field('SSH password / key passphrase if not saved','secret','','password')}</div>${elevated?'<label class="toggle">I confirm this account for the stated purpose<input name="elevated_confirmed" type="checkbox" required></label>':''}<div class="actions"><button type="button" id="reject-request" class="danger">Reject</button><button type="submit" class="primary">Authorize</button></div></form>`,true);
     $('#reject-request').onclick=()=>action(async()=>{await api(`/api/grants/${grant.access}/reject`,'POST',{});closeModal();});
     $('#request-form').onsubmit=e=>{e.preventDefault();const data=formData(e.target);if(data.duration_hours==='permanent'){data.permanent=true;delete data.duration_hours;}else if(data.duration_hours)data.duration_hours=Number(data.duration_hours);else delete data.duration_hours;if(elevated)data.elevated_confirmed=e.target.elevated_confirmed.checked;if(!data.secret)delete data.secret;action(async()=>{const approved=await api(`/api/grants/${grant.access}/approve`,'POST',data);selectedProfile=approved.profile;selectedSession=approved.session;closeModal();});};
   }
   function secretModal(request){
     const how={file:'in a private temporary file, deleted afterwards',stdin:'on the command’s input',env:'in a variable'}[request.delivery],many=request.secrets.length>1;
-    openModal(head(many?'Agent asks to use secrets':'Agent asks to use a secret',`${request.agent} · ${request.connection}${request.privilege==='legacy'?'':` · ${tierLabel(request.privilege)}`}`)+`
+    openModal(head(many?'Agent asks to use secrets':'Agent asks to use a secret',`${request.agent} · ${request.account||tierLabel(request.privilege)} on ${request.connection}`)+`
       ${request.secrets.map(item=>`<div class="request-row"><strong class="secret-name">${escaped(item.name)}</strong><p>${escaped(item.service)}${item.account?` · ${escaped(item.account)}`:''}</p>${item.description?`<small>${escaped(item.description)}</small>`:''}${item.once?'<small>Deleted from Hilait after the command has worked.</small>':''}</div>`).join('')}
       <p>${escaped(request.purpose)}</p><p class="eyebrow">Command${request.sudo?' · runs as root with sudo':''}</p><div class="code">${escaped(request.command)}</div>
       <p class="setting-hint">Hilait gives the command the value ${how}. ${escaped(request.agent)} gets only the result. If the command runs a script, you approve whatever the script contains at that moment.</p>
@@ -1013,7 +1176,7 @@
     openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${escaped(item.command)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
     for(const row of document.querySelectorAll('[data-approval]'))row.querySelector('button').onclick=()=>action(()=>api(`/api/secret-approvals/${row.dataset.approval}/revoke`,'POST',{}),()=>{const left=state.secretApprovals.filter(item=>item.session===selectedSession);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');});
   }
-  function sudoModal(request){openModal(head('Agent requests sudo',`${request.agent} · ${request.connection}`)+`<p>${escaped(request.reason)}</p><div class="code">${escaped(request.command)}</div><form id="sudo-form" data-request="${escaped(request.id)}">${request.hasSavedPassword?'<p>Approve use of the saved sudo password.</p>':field('Sudo password','password','','password','required')}<div class="actions"><button type="button" id="sudo-deny" class="danger">Deny</button><button class="primary">Approve sudo</button></div></form>`,true);selectedProfile=state.sessions.find(s=>s.id===request.session)?.profile||selectedProfile;selectedSession=request.session;render();$('#sudo-deny').onclick=()=>action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:false});closeModal();});$('#sudo-form').onsubmit=e=>{e.preventDefault();action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:true,password:e.target.password?.value||''});closeModal();});};}
+  function sudoModal(request){openModal(head('Agent requests sudo',`${request.agent} · ${request.account} on ${request.connection}`)+`<p>${escaped(request.reason)}</p><div class="code">${escaped(request.command)}</div><form id="sudo-form" data-request="${escaped(request.id)}">${request.hasSavedPassword?'<p>Approve use of the saved sudo password.</p>':field('Sudo password','password','','password','required')}<div class="actions"><button type="button" id="sudo-deny" class="danger">Deny</button><button class="primary">Approve sudo</button></div></form>`,true);selectedProfile=state.sessions.find(s=>s.id===request.session)?.profile||selectedProfile;selectedSession=request.session;render();$('#sudo-deny').onclick=()=>action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:false});closeModal();});$('#sudo-form').onsubmit=e=>{e.preventDefault();action(async()=>{await api(`/api/sudo/${request.id}/decide`,'POST',{approved:true,password:e.target.password?.value||''});closeModal();});};}
 
   // ---- Live reviews: "Review all pending" runs on the server and reports each step to every open page ----
   let reviewJob=null,reviewDetail='',reviewTimer=null;
@@ -1122,7 +1285,7 @@
     const add=log=>{
       if(logRow(log.grant))return;
       const row=document.createElement('div');row.className='log-row';row.tabIndex=0;row.setAttribute('role','button');row.dataset.log=log.grant;
-      row.innerHTML=`<strong>${escaped(log.agent||'Agent')} · ${escaped(log.connection||'Connection')} · ${escaped(tierLabel(log.privilege))}</strong><small>${escaped(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
+      row.innerHTML=`<strong>${escaped(log.agent||'Agent')} · ${escaped(log.connection||'Connection')} · ${escaped((log.account||tierLabel(log.privilege)))}</strong><small>${escaped(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
       row.onclick=()=>action(()=>showLogDetail(log.grant));
       row.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click();}};
       row.oncontextmenu=e=>{e.preventDefault();menu([...(log.needsReview||log.review?.schema_version!==3?[[`${log.review?'Update':'Run'} ${state.reviewSettings.review_level||'deep'} review`,()=>reviewSession(log.grant)]]:[]),["Export for analysis",()=>exportLog(log.grant)],["Delete log",()=>deleteLog(log.grant)]],e.clientX,e.clientY);};
@@ -1302,7 +1465,8 @@
     if(!detail.events.length)throw new Error('This session log no longer exists.');
     logsAddress('#session='+grantId,'Agent session');
     const back=logsPlace.view==='report'?'Report':'Sessions';
-    openModal(head('Agent session').replace('<div class="modal-header">',`<div class="modal-header"><button type="button" id="log-back" aria-label="Back to ${back.toLowerCase()}">← ${back}</button>`)+
+    const context=detail.events.find(e=>e.context?.account)?.context;
+    openModal(head('Agent session',context?`${context.account} on ${context.connection}`:'').replace('<div class="modal-header">',`<div class="modal-header"><button type="button" id="log-back" aria-label="Back to ${back.toLowerCase()}">← ${back}</button>`)+
       `<nav class="modal-tabs" aria-label="Session sections"><button type="button" data-tab="activity">Activity</button>${detail.review?'<button type="button" data-tab="review">Review</button>':''}<button type="button" data-tab="details">Details</button></nav><div id="log-detail"></div>`, false, 'tall');
     $('#log-back').onclick=()=>action(backToLogs);
     const paint=which=>{

@@ -671,3 +671,13 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .secret-warning { padding: 9px 12px; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: var(--radius); }
 #secret-use-form { display: grid; gap: 14px; margin-top: 14px; }
 #modal > .eyebrow { padding: 0; }
+
+.account-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,220px) auto; align-items:center; gap:16px; overflow-wrap:anywhere; }
+.account-row button { justify-self:start; }
+.account-row strong { font-size:15px; }
+.account-default { color:var(--accent); background:var(--accent-soft); font-size:13px; padding:4px 8px; border-radius:var(--radius-sm); }
+@media(max-width:700px){ .account-row {grid-template-columns:1fr;} }
+
+#primary-account-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+#modal-title,.authorization-row,.request-row,.log-row {overflow-wrap:anywhere;}
+#account-editor .toggle input {flex-shrink:0;}

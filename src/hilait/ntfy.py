@@ -83,10 +83,9 @@ class NtfyNotifier:
             return
         address = config["hilait_url"] + "/approve/" + quote(grant.id, safe="")
         preview = grant.purpose[:180].strip() + ("…" if len(grant.purpose) > 180 else "")
-        tier_label = "Single account" if grant.privilege == "legacy" else grant.privilege.capitalize()
-        payload = {"topic": config["topic"], "title": f"Hilait: {grant.agent} requests {grant.connection} ({tier_label})",
-                   "message": f"{preview}\nTier: {tier_label} · Files: {grant.file_access}",
-                   "priority": 5 if grant.privilege == "elevated" else 4,
+        payload = {"topic": config["topic"], "title": grant.notification_title(),
+                   "message": f"{preview}\nFiles: {grant.file_access}",
+                   "priority": 5 if grant.extra_checks else 4,
                    "actions": [{"action": "view", "label": "Review and approve",
                                 "url": address + "?choice=approve"},
                                {"action": "view", "label": "Review and deny",
@@ -133,7 +132,7 @@ class NtfyNotifier:
             self.audit.write("notification_failed", context, {"channel": "ntfy", "kind": "review", "reason": "not_configured"})
             return False
         scores = ", ".join(f"{axis.replace('_', ' ')} {score}/10" for axis, score in matched.items())
-        payload = {"topic": config["topic"], "title": f"Hilait review: {context.get('agent', 'Agent')} · {context.get('connection', 'Machine')}",
+        payload = {"topic": config["topic"], "title": f"Hilait review: {context.get('agent', 'Agent')} · {context.get('account', context.get('privilege', ''))} on {context.get('connection', 'Machine')}",
                    "message": f"{scores}\n{result['summary'][:300]}", "priority": 4,
                    "actions": [{"action": "view", "label": "Open Hilait", "url": config["hilait_url"] + "/"}]}
         try:

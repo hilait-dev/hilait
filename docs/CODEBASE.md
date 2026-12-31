@@ -273,7 +273,13 @@ On the agent side, `hilait mcp` keeps its token/pending claim in
 
 ---
 
-## 6. Machine profiles and access tiers
+## 6. Machine profiles and named accounts
+
+`accounts.py` reads older profiles as one or two accounts. On conversion, `access_mode: named` stores an ordered `accounts` array and an explicit `default_account` in encrypted connections.json. Each row stores its own login fields, encrypted secrets, allowed agent IDs, description, name, confirmation flag and immutable ID. Legacy IDs remain legacy, normal and elevated. New IDs are UUIDs. The internal privilege field on grants, revisions, transfers and standing approvals is that ID. Only omitted requests resolve the default. Grant context snapshots the name and confirmation policy. Backup format 3 rewraps every nested login. Formats 1 and 2 remain readable.
+
+POST /api/profiles/{profile_id}/accounts adds a row, edits by id, or takes default_account, delete or connection. Agent permissions can supply accounts keyed by machine ID. MCP request_access takes account by name or the old privilege. The confirmation switch selects the elevated passkey and review policies independently of the account name.
+
+### Legacy format and compatibility routes
 
 A profile (in `connections.json`) contains: `id, name, group_id, host, port, username,
 platform (unix|windows),
@@ -811,8 +817,8 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 2. Credentials are sent over SSH only after the host-key fingerprint matches
    a human-trusted value.
 3. Each approval opens a fresh SSH session bound to one grant; grants are
-   never widened (scope, tier, or machine) after approval.
-4. Authorization is per agent × machine × tier and invalidated by credential
+   never widened (scope, account identity, or machine) after approval.
+4. Authorization is per agent × machine × account identity and invalidated by credential
    revision changes.
 5. Human keystrokes are never stored verbatim; secrets never enter audit
    records deliberately.
@@ -827,7 +833,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
    export, which the owner must choose and confirm with a passkey.
 10. The browser UI loads nothing from third-party origins.
 11. Server-side transfer locations are chosen by Hilait, never by an agent
-    or a typed approval field, and are separate per agent × machine × tier
+    or a typed approval field, and are separate per agent × machine × account identity
     (so they cannot bridge tiers that `copy` keeps apart).
 12. Actions that grant or widen access go through `require_passkey()` in
     server.py (grant approve, sudo approve, authorization create/extend,

@@ -35,9 +35,10 @@ def test_responsive_shell_and_bundled_fonts():
 def test_connection_form_hides_unix_only_fields_for_windows():
     from pathlib import Path
     app = (Path(__file__).parents[1] / "src/hilait/static/app.js").read_text(encoding="utf-8")
-    assert "$('#single-sudo').classList.toggle('hidden',tiered||windows)" in app
-    assert "$('#account-setup').classList.toggle('hidden',windows)" in app
-    assert "form.platform.onchange=updateTier" in app
+    assert "$('#single-sudo').classList.toggle('hidden',windows)" in app
+    assert 'id="account-setup"' not in app
+    assert "p.platform==='windows'||a.id==='normal'" in app
+    assert "form.platform.onchange=updatePlatform" in app
 
 
 def test_passkey_link_has_a_qr_code_drawn_in_the_browser():

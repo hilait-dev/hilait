@@ -55,10 +55,14 @@
     show('request');
     $('#request-title').textContent = grant.state === 'Pending' ? 'Review access request' : 'Request ' + grant.state.toLowerCase();
     $('#request-agent').textContent = grant.agent;
-    $('#request-machine').textContent = grant.connection;
-    $('#request-tier').textContent = grant.privilege === 'elevated' ? 'Elevated' : grant.privilege === 'normal' ? 'Normal' : 'Single account';
-    const elevated = grant.privilege === 'elevated';
-    $('#request-title').textContent = elevated && grant.state === 'Pending' ? 'Review ELEVATED access request' : $('#request-title').textContent;
+    $('#request-title').textContent = `${grant.account} on ${grant.connection}`;
+    $('#default-note').classList.toggle('hidden', !grant.usedDefault);
+    $('#approve-account').textContent = `Approve ${grant.account}`;
+    const elevated = grant.extra_checks;
+    const check = $('#decision-form').elements.elevated_confirmed;
+    check.checked = false;
+    check.onchange = () => { $('#approve-account').disabled = elevated && !check.checked; };
+    check.onchange();
     $('#elevated-warning').classList.toggle('hidden', !elevated);
     $('#elevated-confirm-field').classList.toggle('hidden', !elevated);
     $('#decision-form').elements.elevated_confirmed.required = elevated;
@@ -69,8 +73,12 @@
     $('#request-state').classList.toggle('hidden', active);
     if (!active) $('#request-state').textContent = `This request is ${grant.state.toLowerCase()}. No further decision is needed.`;
     $('#folder-field').classList.toggle('hidden', grant.fileAccess !== 'LocalTransfers');
+    const duration = $('#decision-form').elements.duration_hours;
+    duration.onchange = () => duration.closest('label').nextElementSibling.classList.toggle('hidden',!duration.value);
+    duration.onchange();
     const choice = new URLSearchParams(location.search).get('choice');
-    $('#decision-hint').textContent = choice === 'reject' ? 'Review the request, then choose Deny request to confirm.' : 'Review the request and its file scope before approving.';
+    $('#decision-hint').textContent = choice === 'reject' ? 'Review the request, then choose Deny request to confirm.' : '';
+    $('#decision-hint').classList.toggle('hidden',choice !== 'reject');
     if (choice === 'reject') $('#deny').focus();
   }
 

@@ -135,7 +135,7 @@ async def test_pending_access_request_is_pushed(tmp_path, unlock):
             break
         await asyncio.sleep(0.02)
     message = json.loads(browser.decrypt(service.requests[-1].content))
-    assert message["title"] == "Claude requests backup-01 (Single account)"
+    assert message["title"] == "main on backup-01 · Default · Claude"
     assert message["url"] == f"/approve/{grant.id}" and "Files: None" in message["body"]
     assert service.requests[-1].headers["Urgency"] == "high"
     for _ in range(100):  # recorded just after the push service has answered

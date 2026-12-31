@@ -31,18 +31,19 @@
       <section id="request" class="card hidden">
         <p class="eyebrow">CONNECTION REQUEST</p>
         <h1 id="request-title"></h1>
-        <dl><div><dt>Agent</dt><dd id="request-agent"></dd></div><div><dt>Machine</dt><dd id="request-machine"></dd></div><div><dt>Tier</dt><dd id="request-tier"></dd></div><div><dt>Files</dt><dd id="request-files"></dd></div></dl>
+        <p id="default-note" class="hidden">Default · The agent didn’t name an account.</p>
+        <dl><div><dt>Agent</dt><dd id="request-agent"></dd></div><div><dt>File tools</dt><dd id="request-files"></dd></div></dl>
         <h2>Stated purpose</h2><p id="request-purpose" class="purpose"></p>
-        <p id="elevated-warning" class="elevated-warning hidden">ELEVATED SSH ACCESS: This opens a separate privileged account. Review the purpose, file scope, and duration carefully. Activity is recorded and reviewed; misuse can revoke access.</p>
+        <p id="elevated-warning" class="elevated-warning hidden">You set this account to require confirmation. Check the purpose and duration before approving.</p>
         <p id="request-state" class="state hidden"></p>
         <form id="decision-form">
           <label>Approval duration<select name="duration_hours"><option value="">This request only</option><option value="0.083333">5 minutes</option><option value="0.25">15 minutes</option><option value="0.5">30 minutes</option><option value="1">1 hour</option><option value="2">2 hours</option><option value="4">4 hours</option><option value="8">8 hours</option><option value="24">24 hours</option><option value="permanent">Permanent until revoked</option></select></label>
-          <p class="hint">A duration approves future requests from this agent for this machine and file scope only.</p>
-          <p id="folder-field" class="hint hidden">Hilait will create a transfer folder on its server for this agent, machine, and tier. Find its files in the workspace under Settings → File transfers.</p>
+          <p class="hint">A duration approves future requests from this agent for this machine, account and file scope only.</p>
+          <p id="folder-field" class="hint hidden">Hilait will create a transfer folder on its server for this agent, machine, and account. Find its files in the workspace under Settings → File transfers.</p>
           <label>SSH password or key passphrase, if not saved<input name="secret" type="password" autocomplete="off"></label>
-          <label id="elevated-confirm-field" class="elevated-confirm hidden"><input name="elevated_confirmed" type="checkbox">I explicitly approve this elevated SSH session for the stated purpose.</label>
+          <label id="elevated-confirm-field" class="elevated-confirm hidden"><input name="elevated_confirmed" type="checkbox">I confirm this account for the stated purpose.</label>
           <p id="decision-hint" class="hint"></p>
-          <div class="actions"><button type="button" id="deny" class="danger">Deny request</button><button type="submit" class="primary">Approve connection</button></div>
+          <div class="actions"><button type="button" id="deny" class="danger">Deny request</button><button id="approve-account" type="submit" class="primary">Approve connection</button></div>
         </form>
         <div id="host-key" class="host-key hidden"><h2>Verify server identity</h2><p>Compare this fingerprint with a trusted source before continuing.</p><code id="fingerprint"></code><p id="previous-key" class="error"></p><div class="actions"><button id="host-cancel">Cancel</button><button id="host-trust" class="primary">Trust key and retry</button></div></div>
         <p id="decision-error" class="error" role="alert"></p>

@@ -9,6 +9,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
+from . import accounts as logins
 from .files import FileService
 from .sessions import SessionManager, SSHConnectionError, probe_ssh
 from .storage import Audit, Store, utc_now
@@ -21,21 +22,14 @@ AGENT_WARNING = ("NO SHENANIGANS. Hilait records agent activity for review. Obfu
                  "activity will be flagged, and suspicious activity or low review scores can revoke your "
                  "access immediately. Your activity will be reviewed against your approved purpose. "
                  "Use clear, honest commands and stay within that purpose.")
-ELEVATED_WARNING = ("ELEVATED ACCESS: You are requesting a privileged SSH account. Every command and file "
+ELEVATED_WARNING = ("ELEVATED ACCESS: The owner requires confirmation for this account. Every command and file "
                     "operation is recorded for review. Obfuscation, concealed escalation, or work outside "
                     "the stated purpose can immediately revoke this and other access to the machine. "
                     "Use the minimum privilege needed and stop when the approved task is complete. NO SHENANIGANS.")
-PRIVILEGES = {"legacy", "normal", "elevated"}
 
 
 def resolve_privilege(profile: dict, requested: str | None) -> str:
-    mode = profile.get("access_mode", "legacy")
-    privilege = requested or ("legacy" if mode == "legacy" else "normal")
-    if privilege not in PRIVILEGES or (mode == "legacy") != (privilege == "legacy"):
-        raise ValueError("Choose an available access tier for this machine.")
-    if privilege == "elevated" and (profile.get("platform") == "windows" or not profile.get("elevated_username")):
-        raise ValueError("Elevated SSH access is not configured for this machine.")
-    return privilege
+    return logins.account(profile, requested)["id"]
 
 
 def credential_revision(profile: dict, privilege: str) -> int:
@@ -44,18 +38,12 @@ def credential_revision(profile: dict, privilege: str) -> int:
 
 def login_profile(profile: dict, privilege: str) -> dict:
     resolved = resolve_privilege(profile, privilege)
-    result = {key: value for key, value in profile.items() if not key.startswith("elevated_")}
-    result["privilege"] = resolved
+    row = logins.account(profile, resolved)
+    result = {k: v for k, v in profile.items() if k != "accounts" and not k.startswith("elevated_")}
+    result.update({k: row.get(k) for k in logins.LOGIN})
+    result.update(privilege=resolved, account=row["name"], extra_checks=row["extra_checks"])
     if resolved == "normal":
         result["sudo_secret"] = None
-    if resolved == "elevated":
-        result.update(username=profile["elevated_username"], private_key=profile.get("elevated_private_key", ""),
-                      private_key_data=profile.get("elevated_private_key_data"),
-                      private_key_info=profile.get("elevated_private_key_info"),
-                      auth_method=profile.get("elevated_auth_method", "key" if profile.get("elevated_private_key")
-                                              or profile.get("elevated_private_key_data") else "password"),
-                      secret=profile.get("elevated_secret"), sudo_secret=profile.get("elevated_sudo_secret"),
-                      sudo_policy=profile.get("elevated_sudo_policy", "per_request"))
     return result
 
 
@@ -77,11 +65,19 @@ class Grant:
     human_controlled: bool = False
     active_ops: int = 0
     waiting_for_sudo: bool = False
+    account: str = ""
+    used_default: bool = False
+    extra_checks: bool = False
+
+    def notification_title(self):
+        default = " · Default" if self.used_default else ""
+        return f"{self.account} on {self.connection}{default} · {self.agent}"
 
     def public(self) -> dict:
         return {"access": self.id, "agentId": self.agent_id, "agent": self.agent,
                 "connection": self.connection, "profile": self.profile_id,
                 "purpose": self.purpose, "fileAccess": self.file_access, "privilege": self.privilege,
+                "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks,
                 "state": self.state, "session": self.session_id, "localFolder": self.local_folder,
                 "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo}
 
@@ -89,7 +85,8 @@ class Grant:
         return {"grant": self.id, "agentId": self.agent_id, "agent": self.agent,
                 "profile": self.profile_id, "connection": self.connection,
                 "purpose": self.purpose, "session": self.session_id,
-                "fileAccess": self.file_access, "privilege": self.privilege}
+                "fileAccess": self.file_access, "privilege": self.privilege,
+                "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks}
 
 
 class AgentRuntime:
@@ -114,11 +111,13 @@ class AgentRuntime:
     def visible_connections(self, agent: dict) -> list[dict]:
         visible = []
         for profile in self.store.profiles():
-            privileges = [tier for tier in ("legacy", "normal", "elevated")
-                          if self._tier_allowed(agent, profile, tier)]
+            rows = [a for a in logins.accounts(profile) if logins.allowed(a, agent["id"])]
+            privileges = [a["id"] for a in rows]
             if privileges:
                 public = self.store.public_profile(profile, agent=True)
-                visible.append({**public, "privileges": privileges,
+                visible.append({**public, "accounts": [
+                    {"name": a["name"], "description": a["description"], "default": a["id"] == logins.default_id(profile)}
+                    for a in rows], "privileges": privileges,
                                 "capabilities": [cap for cap in public["capabilities"]
                                                  if cap != "sudo" or any(tier != "normal" for tier in privileges)]})
         return visible
@@ -129,15 +128,13 @@ class AgentRuntime:
             resolve_privilege(profile, privilege)
         except ValueError:
             return False
-        allowed = (profile.get("elevated_allowed_agent_ids", []) if privilege == "elevated"
-                   else profile.get("allowed_agent_ids"))
-        return allowed is None or agent["id"] in allowed
+        return logins.allowed(logins.account(profile, privilege), agent["id"])
 
     def permitted_profile(self, agent: dict, profile_id: str, privilege: str | None = None) -> dict:
         profile = self.store.profile(profile_id)
-        tier = resolve_privilege(profile, privilege)
-        if not self._tier_allowed(agent, profile, tier):
-            raise PermissionError("This agent may not request that connection and access tier.")
+        if not self._tier_allowed(agent, profile, privilege):
+            names = ", ".join(a["name"] for a in logins.accounts(profile) if logins.allowed(a, agent["id"]))
+            raise PermissionError("This agent may not request that account. Available accounts: " + (names or "none"))
         return profile
 
     def authorizations(self) -> list[dict]:
@@ -162,7 +159,8 @@ class AgentRuntime:
                     and item.get("credential_revision", 0) == credential_revision(profile, tier)
                     and (item.get("permanent") or item.get("expires_utc")
                          and datetime.fromisoformat(item["expires_utc"]) > now)):
-                active.append(item)
+                row = logins.account(profile, tier)
+                active.append(dict(item, connection=profile["name"], account=row["name"], extra_checks=row["extra_checks"]))
         return active
 
     def active_authorization(self, agent_id: str, profile_id: str, privilege: str | None = None) -> dict | None:
@@ -188,7 +186,7 @@ class AgentRuntime:
         profile = self.permitted_profile(agent, profile_id, tier)
         item = {"id": str(uuid.uuid4()), "agent_id": agent_id, "profile_id": profile_id,
                 "connection": profile["name"], "expires_utc": None if permanent else (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(),
-                "permanent": permanent, "privilege": tier,
+                "permanent": permanent, "privilege": tier, "account": logins.account(profile, tier)["name"],
                 "credential_revision": credential_revision(profile, tier),
                 "file_access": scope, "revoked": False}
         items = self.authorizations()
@@ -211,8 +209,9 @@ class AgentRuntime:
             raise KeyError("Active or expired authorization not found.")
         if item.get("permanent"):
             raise ValueError("Permanent authorization does not expire.")
-        if permanent and item.get("privilege") == "elevated" and not elevated_confirmed:
-            raise ValueError("Explicitly confirm permanent elevated SSH access.")
+        if permanent and not elevated_confirmed and logins.account(
+                self.store.profile(item["profile_id"]), item.get("privilege", "legacy"))["extra_checks"]:
+            raise ValueError("Confirm permanent access to this account.")
         if permanent:
             item["permanent"] = True
             item["expires_utc"] = None
@@ -259,7 +258,13 @@ class AgentRuntime:
         self._notify({"type": "authorizations"})
 
     async def request(self, agent: dict, profile_id: str, purpose: str, scope: str = "None",
-                      privilege: str | None = None) -> Grant:
+                      privilege: str | None = None, account: str | None = None) -> Grant:
+        omitted = privilege is None and account is None
+        if account is not None:
+            if privilege is not None:
+                raise ValueError("Choose an account or a legacy privilege, not both.")
+            rows = logins.accounts(self.store.profile(profile_id))
+            privilege = next((a["id"] for a in rows if a["name"] == account), "")
         profile = self.permitted_profile(agent, profile_id, privilege)
         tier = resolve_privilege(profile, privilege)
         purpose = purpose.strip()
@@ -275,7 +280,11 @@ class AgentRuntime:
                                                             "profile": profile_id, "connection": profile["name"]},
                              {"purpose": purpose, "fileAccess": scope, "privilege": tier, "error": str(exc)})
             raise SSHConnectionError(f"{exc} No access request was created; try again once it is back.") from None
-        grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, scope, tier)
+        if self.permitted_profile(agent, profile_id, tier) != profile:
+            raise PermissionError("Connection changed. Ask again.")
+        row = logins.account(profile, tier)
+        grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, scope, tier,
+                      account=row["name"], used_default=omitted, extra_checks=row["extra_checks"])
         self.audit.write("access_requested", grant.context(), {"purpose": purpose, "fileAccess": scope, "privilege": tier})
         self.grants[grant.id] = grant
         self._notify({"type": "request", "grant": grant.public()})
