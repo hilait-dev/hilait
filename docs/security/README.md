@@ -6,6 +6,7 @@ A problem in a released version is described here as soon as the repair is out. 
 
 | Date | Reviewed | Problems found | Still open |
 | --- | --- | --- | --- |
+| [31 December 2026](2026-12-31-version-1.3.1.md) | Account confirmation in 1.3.1 | High, passkey check missing in 1.3.0, repaired | Review existing approvals and alternate addresses |
 | [31 December 2026](2026-12-31-version-1.3.0.md) | Named accounts in 1.3.0 | One permission change issue fixed before publication | Previously documented limits |
 | [30 December 2026](2026-12-30-version-1.2.0.md) | Settings navigation for 1.2.0 | None in this change | Previously documented limits |
 | [30 December 2026](2026-12-30-version-1.1.1.md) | Test fixture repair for 1.1.1 | None in this change | Previously documented limits |
