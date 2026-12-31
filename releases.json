@@ -4,7 +4,7 @@
     {
       "version": "1.3.2",
       "date": "2026-12-31",
-      "commit": "",
+      "commit": "a100aecaf2162c0a69eec9a03873523129bb27c7",
       "notes": [
         "After this update, accounts without a saved sudo password lose Hilait sudo requests until you save one in the connection. This also applies to running commands with secrets as administrator.",
         "Approval screens no longer ask for passwords. Save any SSH password or key passphrase needed for agent access in the connection first.",
