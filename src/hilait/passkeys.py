@@ -40,7 +40,7 @@ FAILURES_RECORDED = 20  # failed sign-ins written to the activity log per hour; 
 POLICIES = ("off", "elevated", "all")
 # Approvals ask for a passkey according to the policy. Rejecting, pausing, and revoking never ask.
 APPROVALS = {"grant_approve", "sudo_approve", "authorization_create", "authorization_extend",
-             "authorization_file_access"}
+             "authorization_file_access", "account_change"}
 # These always ask: they expose credentials, change who can sign in, let in a new agent, or replace the running code.
 ALWAYS = {"hilait_update", "sudo_password", "passkey_add", "passkey_delete", "passkey_policy", "connection_address",
           "backup_create", "agent_token_approve", "activity_export", "secret_save", "secret_use"}

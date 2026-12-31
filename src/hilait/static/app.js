@@ -22,7 +22,15 @@
   let toastTimer;
   function toast(message, bad = false) { const box = $('#toast'); clearTimeout(toastTimer); box.textContent = message; box.classList.remove('hidden'); box.classList.toggle('error-toast', bad); box.setAttribute('role', bad ? 'alert' : 'status'); toastTimer = setTimeout(() => box.classList.add('hidden'), 4800); }
   async function api(path, method = 'GET', body) {
-    return rawApi(path, method, await window.HilaitPasskey.attach(path, method, body, rawApi));
+    try {
+      return await rawApi(path, method, await window.HilaitPasskey.attach(path, method, body, rawApi));
+    } catch (error) {
+      // Only the server knows the saved policy. Retry a challenged edit once.
+      const step = error.details?.detail?.step;
+      if (error.status !== 403 || !/^\/api\/profiles(?:\/|$)/.test(path) ||
+          !['account_change', 'connection_address'].includes(step?.action)) throw error;
+      return rawApi(path, method, await window.HilaitPasskey.attach(path, method, body, rawApi, step));
+    }
   }
   async function rawApi(path, method = 'GET', body) {
     const headers = {...(token ? {'Authorization': 'Bearer ' + token} : {}), ...(body === undefined ? {} : {'Content-Type': 'application/json'})};
@@ -510,8 +518,7 @@
         e.preventDefault();
         if(!form.reportValidity())return;
         const connection=formData(form);
-        const address_changed=connection.host.trim()!==p.host||Number(connection.port)!==p.port;
-        saveAccount(p,{connection,address_changed:address_changed&&p.accounts.some(a=>a.has_saved_secret||a.has_saved_sudo_secret)},closeModal);
+        saveAccount(p,{connection},closeModal);
       };
       return;
     }
@@ -560,7 +567,6 @@
       data.extra_checks=form.extra_checks.checked;
       data.port=Number(data.port);
       if(data.group_id!=='new')delete data.group_name;else delete data.group_id;
-      data.address_changed=existing&&(data.host.trim()!==p.host||data.port!==(p.port||22))&&(p.has_saved_secret||p.has_saved_sudo_secret);
       data.agent_idle_timeout_minutes=Number(data.agent_idle_timeout_minutes);
       data.allowed_agent_ids=data.agent_access==='all'?null:[...$('#agent-choices').querySelectorAll('input:checked')].map(el=>el.value);
       delete data.agent_access;
