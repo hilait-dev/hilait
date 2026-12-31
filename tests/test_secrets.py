@@ -288,20 +288,27 @@ async def test_revoking_access_ends_a_waiting_request(world):
 async def test_sudo_never_takes_a_secret_for_a_password(world):
     await world.save()
     access = await world.connect()
-    result = await world.use(access, 'echo "$AS_ROOT"; wc -c < "$TOKEN_FILE"', sudo=True, password="right-password")
-    assert world.asked["askPassword"] and result["output"].split() == ["yes", str(len(VALUE))]
+    store = world.runtime.store
+    profile = store.profile(world.profile)
+    with pytest.raises(PermissionError, match="No sudo password"):
+        await world.use(access, "touch ran", sudo=True, password="right-password")
+    store.save_profiles([{**profile, "sudo_secret": store.encrypt("right-password")}])
+    result = await world.use(access, 'echo "$AS_ROOT"; wc -c < "$TOKEN_FILE"', sudo=True, password="wrong")
+    assert "askPassword" not in world.asked and result["output"].split() == ["yes", str(len(VALUE))]
+    store.save_profiles([{**profile, "sudo_secret": store.encrypt("wrong")}])
     with pytest.raises(ValueError, match="did not accept the password"):
-        await world.use(access, "touch ran", sudo=True, password="wrong")
-    with pytest.raises(ValueError, match="needs a sudo password"):
-        await world.use(access, "touch ran", sudo=True)
+        await world.use(access, "touch ran", sudo=True, password="right-password")
     typed = (world.folder / "sudo-typed").read_text().split()
     assert typed == ["right-password", "wrong"] and not (world.folder / "ran").exists()
     arguments = (world.folder / "sudo-arguments").read_text()
     assert VALUE not in arguments and base64.b64encode(VALUE.encode()).decode() not in arguments
-    # A password that is not saved cannot be remembered, so it asks again.
-    await world.use(access, "true", sudo=True, password="right-password", scope="connection")
-    await world.use(access, "true", sudo=True, password="right-password")
-    assert world.asked
+    store.save_profiles([{**profile, "sudo_secret": store.encrypt("right-password")}])
+    await world.use(access, "true", sudo=True, scope="connection")
+    await world.use(access, "true", sudo=True)
+    assert world.asked is None
+    store.save_profiles([profile])
+    with pytest.raises(PermissionError, match="No sudo password"):
+        await world.use(access, "true", sudo=True, password="right-password")
     world.nowhere(VALUE, "right-password")
 
 
@@ -397,3 +404,64 @@ async def test_a_slow_decision_is_picked_up_by_the_same_call(world, monkeypatch)
     world.runtime.secret_use._expire(world.runtime.secret_use.pending()[0]["id"])
     with pytest.raises(TimeoutError):
         await world.tool("use_secret", **call)
+
+
+@unix
+@pytest.mark.parametrize("tool", ["request_sudo", "use_secret"])
+async def test_missing_saved_sudo_refuses_before_notification(world, tool):
+    from unittest.mock import AsyncMock
+
+    await world.save()
+    rt = world.runtime
+    rt.push.notify_sudo = AsyncMock()
+    rt.push.notify_secret = AsyncMock()
+    access = await world.connect()
+    with pytest.raises(PermissionError, match="No sudo password is saved for this account"):
+        await asyncio.wait_for(world.tool(tool, access=access, command="true", purpose=WHY, reason=WHY,
+                                         secrets=["TOKEN"], sudo=True, password="sample"), 1)
+    assert not rt.sudo_requests and not rt.secret_use.pending()
+    rt.push.notify_sudo.assert_not_called()
+    rt.push.notify_secret.assert_not_called()
+    assert not (world.folder / "sudo-arguments").exists()
+
+
+@unix
+async def test_secret_rechecks_password_after_approval(world):
+    await world.save()
+    rt = world.runtime
+    profile = rt.store.profile(world.profile)
+    rt.store.save_profiles([{**profile, "sudo_secret": rt.store.encrypt("right-password")}])
+    access = await world.connect()
+    job = asyncio.create_task(world.tool("use_secret", access=access, command="touch ran", secrets=["TOKEN"],
+                                         purpose=WHY, sudo=True))
+    for _ in range(100):
+        if rt.secret_use.pending():
+            break
+        await asyncio.sleep(.02)
+    request = rt.secret_use.pending()[0]["id"]
+    rt.store.save_profiles([profile])
+    proof = await confirmed(world.client, world.admin, rt.authenticator, "secret_use", f"{request}/connection")
+    await world.call("POST", f"/api/secret-requests/{request}/decide",
+                     {"approved": True, "scope": "connection", "password": "right-password", **proof})
+    with pytest.raises(PermissionError, match="No sudo password"):
+        await asyncio.wait_for(job, 3)
+    assert not rt.secret_use.approved() and not (world.folder / "ran").exists()
+
+
+@unix
+async def test_remove_saved_password_cancels_pending_secret_use(world):
+    await world.save()
+    path = f"/api/profiles/{world.profile}/accounts"
+    assert (await world.call("POST", path, {"id": "legacy", "sudo_secret": "right-password"})).status_code == 200
+    access = await world.connect()
+    job = asyncio.create_task(world.tool("use_secret", access=access, command="touch ran", secrets=["TOKEN"],
+                                         purpose=WHY, sudo=True))
+    for _ in range(100):
+        if world.runtime.secret_use.pending():
+            break
+        await asyncio.sleep(.02)
+    assert world.runtime.secret_use.pending()
+    assert (await world.call("POST", path, {"id": "legacy", "clear_sudo_secret": True})).status_code == 200
+    assert (await asyncio.wait_for(job, 2))["approved"] is False
+    assert not world.runtime.secret_use.pending()
+    assert not (world.folder / "sudo-arguments").exists()

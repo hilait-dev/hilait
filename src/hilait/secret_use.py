@@ -65,8 +65,7 @@ class SecretUse:
         _, future = self.requests.get(request_id, (None, None))
         if future is None or future.done():
             raise KeyError("That request was already answered or has expired.")
-        future.set_result({"approved": bool(payload.get("approved")), "scope": payload.get("scope"),
-                           "password": str(payload.get("password") or "")})
+        future.set_result({"approved": bool(payload.get("approved")), "scope": payload.get("scope")})
         self.runtime.agents._notify({"type": "secrets"})
 
     async def use(self, grant, payload: dict) -> dict:
@@ -82,8 +81,8 @@ class SecretUse:
         profile = login_profile(runtime.store.profile(grant.profile_id), grant.privilege)
         if profile.get("platform") == "windows":
             raise ValueError("Secrets can be used only on Linux, macOS and other Unix machines for now.")
-        if as_root and grant.privilege == "normal":
-            raise PermissionError("Sudo is disabled for normal access. Request a separate elevated session.")
+        if as_root:
+            profile = runtime.agents.sudo_login(grant)
         chosen = runtime.secrets.allowed(payload.get("secrets"), grant.agent_id, grant.profile_id)
         if delivery == "stdin" and len(chosen) != 1:
             raise ValueError("Only one secret can go to the command's standard input.")
@@ -100,12 +99,10 @@ class SecretUse:
                    delivery: str, as_root: bool) -> dict:
         runtime, ids = self.runtime, [item["id"] for item in chosen]
         names = [item["name"] for item in chosen]
-        password = runtime.store.decrypt(profile.get("sudo_secret")) or "" if as_root else ""
         covers = (grant.id, tuple(ids), command, delivery, as_root)
         record = {"secrets": names, "command": command, "purpose": purpose, "delivery": delivery, "sudo": as_root}
-        # A sudo password that is not saved has to be typed each time, so there is something to ask.
-        if not any(item["covers"] == covers for item in self.approvals.values()) or as_root and not password:
-            decision = await self._ask(grant, chosen, record, covers, saved_password=bool(password))
+        if not any(item["covers"] == covers for item in self.approvals.values()):
+            decision = await self._ask(grant, chosen, record, covers)
             if decision is None:
                 return {"approved": None, "exitCode": None, "output": "", "note": "Still waiting for the owner's decision. Tell your "
                         "user that Hilait is waiting for them. Then make exactly the same call again to go on waiting. The "
@@ -117,7 +114,6 @@ class SecretUse:
                 runtime.audit.write("secret_rejected", grant.context(), record)
                 return {"approved": False, "exitCode": None, "output": "",
                         "note": "The access ended." if decision.get("ended") else "The owner said no. The command was not run."}
-            password = password or decision["password"]
             scope = decision["scope"]
         else:
             scope = None
@@ -126,6 +122,7 @@ class SecretUse:
             raise PermissionError(f"Access is {grant.state}; the command was not run.")
         if [item["id"] for item in runtime.secrets.allowed(names, grant.agent_id, grant.profile_id)] != ids:
             raise PermissionError("The secret changed while the request was open. Ask again.")
+        password = runtime.agents.sudo_password(grant, profile) if as_root else ""
         if scope == "connection" and not any(item["covers"] == covers for item in self.approvals.values()):
             approval_id = str(uuid.uuid4())
             self.approvals[approval_id] = {
@@ -159,11 +156,11 @@ class SecretUse:
         return {"approved": True, "exitCode": code, "output": output.decode("utf-8", "replace"), "truncated": truncated,
                 **({"deleted": deleted} if deleted else {})}
 
-    async def _ask(self, grant, chosen: list[dict], record: dict, covers: tuple, *, saved_password: bool) -> dict | None:
+    async def _ask(self, grant, chosen: list[dict], record: dict, covers: tuple) -> dict | None:
         """The owner's decision, or None if there is none yet. The same call finds the same request again."""
         request_id = next((key for key, (item, _) in self.requests.items() if item["covers"] == covers), None)
         if request_id is None:
-            request_id = self._open(grant, chosen, record, covers, saved_password)
+            request_id = self._open(grant, chosen, record, covers)
         item, future = self.requests[request_id]
         await asyncio.wait({future}, timeout=HOLD_SECONDS)
         if not future.done():
@@ -182,14 +179,14 @@ class SecretUse:
             asyncio.get_running_loop().call_later(HOLD_SECONDS, self.requests.pop, request_id, None)
         self.runtime.agents._notify({"type": "secrets"})
 
-    def _open(self, grant, chosen: list[dict], record: dict, covers: tuple, saved_password: bool) -> str:
+    def _open(self, grant, chosen: list[dict], record: dict, covers: tuple) -> str:
         runtime, request_id = self.runtime, str(uuid.uuid4())
         loop = asyncio.get_running_loop()
         future = loop.create_future()
         item = {"id": request_id, "covers": covers, "grant": grant.id, "session": grant.session_id, "agent": grant.agent,
                 "connection": grant.connection, "account": grant.account, "privilege": grant.privilege, "requestedUtc": utc_now(),
                 "command": runtime.hiding.text(record["command"]), "purpose": record["purpose"], "delivery": record["delivery"],
-                "sudo": record["sudo"], "askPassword": record["sudo"] and not saved_password,
+                "sudo": record["sudo"],
                 "secrets": [{key: entry[key] for key in ("id", "name", "description", "service", "account", "once")} for entry in chosen],
                 "exposed": [entry["name"] for entry in chosen
                             if reaches_arguments(record["command"], entry["name"], record["delivery"])]}

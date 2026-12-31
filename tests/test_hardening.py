@@ -240,3 +240,51 @@ def test_ntfy_token_is_not_sent_to_a_new_server(tmp_path, unlock):
     runtime.ntfy.save({"server_url": "https://a.example", "topic": "t", "token": "secret"})
     assert runtime.ntfy.save({"server_url": "https://a.example", "topic": "t2"})["has_token"] is True
     assert runtime.ntfy.save({"server_url": "https://b.example", "topic": "t2"})["has_token"] is False
+
+
+@pytest.mark.parametrize("named", [True, False])
+async def test_clear_sudo_during_request(machine, named):
+    m = machine
+    job = sudo(m)
+    request = await pending_sudo(m)
+    mid = m.grant.profile_id
+    if named:
+        path, data = f"/api/profiles/{mid}/accounts", {"id": "legacy"}
+    else:
+        path, data = "/api/profiles", m.profile
+    response = await m.client.post(path, headers=m.headers, json={**data, "clear_sudo_secret": True})
+    try:
+        assert response.status_code == 200, response.text
+        assert not response.json()["accounts"][0]["has_saved_sudo_secret"]
+        assert (await asyncio.wait_for(job, 2))["cancelled"]
+        assert m.grant.state == "Revoked"
+        assert not m.grant.public()["sudoAvailable"]
+        late = await m.client.post(f"/api/sudo/{request}/decide", headers=m.headers,
+                                   json={"approved": True, "password": "sample"})
+        assert late.status_code == 404
+    finally:
+        job.cancel()
+        await asyncio.gather(job, return_exceptions=True)
+
+
+async def test_sudo_rechecks_saved_login_after_wait(machine):
+    m = machine
+    job = sudo(m)
+    request = await pending_sudo(m)
+    profile = m.runtime.store.profile(m.grant.profile_id)
+    m.runtime.store.save_profiles([{**profile, "sudo_secret": None}])
+    await m.client.post(f"/api/sudo/{request}/decide", headers=m.headers,
+                        json={"approved": True, "password": "sample"})
+    with pytest.raises(PermissionError, match="No sudo password"):
+        await asyncio.wait_for(job, 2)
+
+
+async def test_sudo_still_works_after_description_edit(machine):
+    m = machine
+    job = sudo(m, "ordinary")
+    request = await pending_sudo(m)
+    changed = await m.client.post(f"/api/profiles/{m.grant.profile_id}/accounts", headers=m.headers,
+                                  json={"id": "legacy", "description": "Read export status"})
+    assert changed.status_code == 200
+    assert (await decide(m, request, True)).status_code == 200
+    assert "managed sudo succeeded" in (await job)["output"]

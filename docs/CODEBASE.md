@@ -429,7 +429,9 @@ loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 403 "invalid or revoked" clears the cached token.
 
 ### Managed sudo (`server._sudo`)
-Disabled for `normal` grants and Windows. Sets `grant.waiting_for_sudo` (never `Paused`: finishing a
+Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and migrated normal accounts and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end. The owner’s own terminal checks the saved value before typing it.
+
+Managed sudo sets `grant.waiting_for_sudo` (never `Paused`: finishing a
 request must not undo a pause or takeover), emits a `sudo_request` UI event, waits up to
 `SUDO_WAIT_SECONDS` for `/api/sudo/{id}/decide`, then re-checks that the grant is still `Approved`.
 Ending a grant cancels its waiting requests (`agents.on_ended`).
