@@ -224,19 +224,25 @@ class WebPush:
                           body=f"Approve only if you started this agent, with the code it gives you. Reason: {reason}",
                           url="/#settings=agents", tag=f"token-{request['id']}")
 
+    @staticmethod
+    def _target(item: dict) -> str:
+        machine = item["connection"]
+        return f"the {item['account']} account on {machine}" if item.get("multipleAccounts") else machine
+
     async def notify_sudo(self, item: dict) -> None:
         command = item.get("command", "")
-        await self.notify("sudo_request", {"grant": item.get("access"), "agent": item.get("agent"),
+        await self.notify("sudo_request", {"grant": item.get("grant"), "agent": item.get("agent"),
                                            "connection": item.get("connection")},
-                          title=f"Sudo approval: {item.get('agent', 'Agent')} · {item.get('account', '')} on {item.get('connection', 'machine')}",
+                          title=f"{item['agent']} wants sudo on {self._target(item)}",
                           body=(command[:200] + ("…" if len(command) > 200 else "")) + (f"\n{item['reason'][:160]}" if item.get("reason") else ""),
-                          url="/", tag=f"sudo-{item.get('id')}")
+                          url=f"/approve/sudo/{item['id']}", tag=f"sudo-{item['id']}")
 
     async def notify_secret(self, item: dict) -> None:
-        await self.notify("secret_request", {"grant": item.get("grant"), "agent": item.get("agent"),
-                                             "connection": item.get("connection")},
-                          title=f"{item['agent']} asks to use {', '.join(entry['name'] for entry in item['secrets'])}",
-                          body=f"{item.get('account', '')} on {item['connection']}\n{item['purpose'][:200]}", url="/", tag=f"secret-{item['id']}")
+        names = ", ".join(entry["name"] for entry in item["secrets"])
+        admin = " as administrator" if item.get("sudo") else ""
+        await self.notify("secret_request", {"grant": item.get("grant"), "agent": item.get("agent")},
+                          title=f"{item['agent']} wants to use {names}{admin} on {self._target(item)}",
+                          body=item['purpose'][:200], url=f"/approve/secret/{item['id']}", tag=f"secret-{item['id']}")
 
     async def notify_review(self, grant_id: str, result: dict, thresholds: dict, context: dict) -> None:
         data = self._data()

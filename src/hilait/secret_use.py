@@ -183,7 +183,8 @@ class SecretUse:
         runtime, request_id = self.runtime, str(uuid.uuid4())
         loop = asyncio.get_running_loop()
         future = loop.create_future()
-        item = {"id": request_id, "covers": covers, "grant": grant.id, "session": grant.session_id, "agent": grant.agent,
+        item = {"multipleAccounts": grant.multiple_accounts,
+                "id": request_id, "covers": covers, "grant": grant.id, "session": grant.session_id, "agent": grant.agent,
                 "connection": grant.connection, "account": grant.account, "privilege": grant.privilege, "requestedUtc": utc_now(),
                 "command": runtime.hiding.text(record["command"]), "purpose": record["purpose"], "delivery": record["delivery"],
                 "sudo": record["sudo"],

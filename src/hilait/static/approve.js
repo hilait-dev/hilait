@@ -3,7 +3,7 @@
   const $ = selector => document.querySelector(selector);
   const grantId = location.pathname.split('/').at(-1);
   let token = sessionStorage.getItem('hilait-token') || '';
-  let pendingHost = null;
+  const kind = location.pathname.split('/').length === 3 ? 'access' : location.pathname.split('/')[2];
 
   async function api(path, method = 'GET', body) {
     return rawApi(path, method, await window.HilaitPasskey.attach(path, method, body, rawApi));
@@ -51,86 +51,38 @@
     finally { $('#passkey-login').disabled = false; }
   };
 
-  function showGrant(grant) {
-    show('request');
-    $('#request-title').textContent = grant.state === 'Pending' ? 'Review access request' : 'Request ' + grant.state.toLowerCase();
-    $('#request-agent').textContent = grant.agent;
-    $('#request-title').textContent = `${grant.account} on ${grant.connection}`;
-    $('#default-note').classList.toggle('hidden', !grant.usedDefault);
-    $('#approve-account').textContent = `Approve ${grant.account}`;
-    const elevated = grant.extra_checks;
-    const check = $('#decision-form').elements.elevated_confirmed;
-    check.checked = false;
-    check.onchange = () => { $('#approve-account').disabled = elevated && !check.checked; };
-    check.onchange();
-    $('#elevated-warning').classList.toggle('hidden', !elevated);
-    $('#elevated-confirm-field').classList.toggle('hidden', !elevated);
-    $('#decision-form').elements.elevated_confirmed.required = elevated;
-    $('#request-files').textContent = ({None:'No file access', Remote:'Remote files', LocalTransfers:'Remote files and server transfer folder'})[grant.fileAccess] || grant.fileAccess;
-    $('#request-sudo').textContent = grant.sudoAvailable ? 'Hilait sudo requests available' : 'Hilait sudo requests unavailable';
-    $('#request-purpose').textContent = grant.purpose;
-    const active = grant.state === 'Pending';
-    $('#decision-form').classList.toggle('hidden', !active);
-    $('#request-state').classList.toggle('hidden', active);
-    if (!active) $('#request-state').textContent = `This request is ${grant.state.toLowerCase()}. No further decision is needed.`;
-    $('#folder-field').classList.toggle('hidden', grant.fileAccess !== 'LocalTransfers');
-    const duration = $('#decision-form').elements.duration_hours;
-    duration.onchange = () => duration.closest('label').nextElementSibling.classList.toggle('hidden',!duration.value);
-    duration.onchange();
-    const choice = new URLSearchParams(location.search).get('choice');
-    $('#decision-hint').textContent = choice === 'reject' ? 'Review the request, then choose Deny request to confirm.' : '';
-    $('#decision-hint').classList.toggle('hidden',choice !== 'reject');
-    if (choice === 'reject') $('#deny').focus();
+  function message(text) {
+    $('#request').replaceChildren();
+    $('#loading').textContent = text;
+    show('loading');
   }
 
-  async function load() {
-    if (!/^[0-9a-f-]{36}$/i.test(grantId)) { show('loading'); $('#loading').textContent = 'Invalid request link.'; return; }
-    try { showGrant(await api('/api/grants/' + grantId)); }
-    catch (error) {
+  async function send(path, payload, approved) {
+    try {
+      await api(path, 'POST', payload);
+      message(approved ? 'Approved.' : 'Denied.');
+    } catch (error) {
       if (error.status === 401 || error.status === 423) await showLogin();
-      else { show('loading'); $('#loading').textContent = error.message; }
+      else if (error.status === 404) message('This request is no longer waiting for a decision.');
+      else throw error;
     }
   }
 
-  async function decide(action) {
-    $('#decision-error').textContent = '';
-    $('#host-key').classList.add('hidden');
-    const form = $('#decision-form');
-    if (action === 'approve' && !form.reportValidity()) return;
-    const buttons = form.querySelectorAll('button');
-    buttons.forEach(button => button.disabled = true);
-    const payload = action === 'approve' ? {
-      ...(form.elements.duration_hours.value === 'permanent' ? {permanent:true} :
-         form.elements.duration_hours.value ? {duration_hours:Number(form.elements.duration_hours.value)} : {}),
-      ...(form.elements.elevated_confirmed.checked ? {elevated_confirmed:true} : {})
-    } : {};
+  async function load() {
+    const endpoint = kind === 'access' ? '/api/grants/' : '/api/requests/' + kind + '/';
     try {
-      const grant = await api(`/api/grants/${grantId}/${action}`,'POST',payload);
-      history.replaceState(null, '', location.pathname);
-      showGrant(grant);
-      $('#request-state').textContent = action === 'approve' ? 'Approved. The SSH connection is open in Hilait.' : 'Denied. The agent was not connected.';
+      const item = await api(endpoint + grantId);
+      if (kind === 'access' && item.state !== 'Pending') {
+        message('This request is ' + item.state.toLowerCase() + '. No further decision is needed.');
+        return;
+      }
+      show('request');
+      window.showDecision($('#request'), kind, item, send);
     } catch (error) {
-      if (error.details?.fingerprint && action === 'approve') {
-        pendingHost = error.details;
-        $('#fingerprint').textContent = pendingHost.fingerprint;
-        $('#previous-key').textContent = pendingHost.previous ? 'Previously trusted: ' + pendingHost.previous : '';
-        $('#host-key').classList.remove('hidden');
-      } else if (error.status === 401 || error.status === 423) {
-        await showLogin();
-      } else $('#decision-error').textContent = error.message;
-    } finally { buttons.forEach(button => button.disabled = false); }
+      if (error.status === 401 || error.status === 423) await showLogin();
+      else message(error.status === 404 ? 'This request is no longer waiting for a decision.' : error.message);
+    }
   }
-
-  $('#decision-form').onsubmit = event => { event.preventDefault(); decide('approve'); };
-  $('#deny').onclick = () => decide('reject');
-  $('#host-cancel').onclick = () => { pendingHost = null; $('#host-key').classList.add('hidden'); };
-  $('#host-trust').onclick = async () => {
-    if (!pendingHost) return;
-    try {
-      await api('/api/hosts/trust','POST',{host:pendingHost.host,fingerprint:pendingHost.fingerprint});
-      pendingHost = null;
-      await decide('approve');
-    } catch (error) { $('#decision-error').textContent = error.message; }
-  };
+  window.addEventListener('pageshow', event => { if (event.persisted) load(); });
   load();
 })();

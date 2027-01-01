@@ -527,6 +527,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         return Response((STATIC / "manifest.webmanifest").read_text(encoding="utf-8").replace("{{VERSION}}", app.version),
                         media_type="application/manifest+json", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/approve/sudo/{grant_id}")
+    @app.get("/approve/secret/{grant_id}")
     @app.get("/approve/{grant_id}")
     async def approval_page(grant_id: uuid.UUID):
         html = (STATIC / "approve.html").read_text(encoding="utf-8").replace("{{VERSION}}", app.version).replace("{{BUILD}}", app.state.build)
@@ -1429,6 +1431,20 @@ def create_app(root: Path | None = None) -> FastAPI:
                 await runtime.sessions.close(grant.session_id, "Authorization revoked")
         return {"revoked": authorization_id}
 
+    @app.get("/api/requests/{kind}/{request_id}", dependencies=[Depends(admin)])
+    async def request_detail(kind: str, request_id: uuid.UUID, response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        key = str(request_id)
+        if kind == "sudo":
+            pending = runtime.sudo_requests.get(key)
+            if pending and not pending[1].done():
+                return pending[0]
+        elif kind == "secret":
+            for item in runtime.secret_use.pending():
+                if item["id"] == key:
+                    return item
+        raise KeyError("This request is no longer waiting for a decision.")
+
     @app.get("/api/grants/{grant_id}", dependencies=[Depends(admin)])
     async def grant_detail(grant_id: str, response: Response):
         response.headers["Cache-Control"] = "no-store"
@@ -2007,7 +2023,10 @@ async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason
         future = asyncio.get_running_loop().create_future()
         item = {"id": request_id, "grant": grant.id, "session": grant.session_id,
                 "agent": grant.agent, "connection": grant.connection, "account": grant.account,
-                "command": runtime.hiding.text(command), "reason": reason}
+                "command": runtime.hiding.text(command), "reason": reason,
+                "multipleAccounts": grant.multiple_accounts,
+                "scope": ("once" if policy == "per_request" else
+                          "approval" if policy == "per_authorization" and authorization else "connection")}
         runtime.sudo_requests[request_id] = (item, future)
         runtime.agents._notify({"type": "sudo_request", "request": item})
         asyncio.create_task(runtime.push.notify_sudo(item))

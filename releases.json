@@ -2,6 +2,15 @@
   "repo": "hilait-dev/Hilait",
   "releases": [
     {
+      "version": "1.3.3",
+      "date": "2027-01-01",
+      "commit": "",
+      "notes": [
+        "Tap an access, sudo or secret notification to open that exact request. The full purpose and any command stay readable, with Approve and Deny always within reach.",
+        "Choose This once, One hour or Until I revoke it. A machine with one account appears by its own name. Check a new or changed fingerprint from the machine itself before approving access."
+      ]
+    },
+    {
       "version": "1.3.2",
       "date": "2026-12-31",
       "commit": "a100aecaf2162c0a69eec9a03873523129bb27c7",
