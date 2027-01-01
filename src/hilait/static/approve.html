@@ -22,12 +22,14 @@
   <main>
     <section id="loading" role="status">Loading request…</section>
     <section id="login" class="hidden">
-      <h1>Verify it’s you</h1>
+      <img src="/static/logo.png?v={{VERSION}}" alt="" width="48" height="48">
+      <h1 id="login-title">Verify it’s you</h1>
       <p id="login-description"></p>
       <button type="button" id="passkey-login" class="primary">Sign in with passkey</button>
       <p id="login-error" role="alert"></p>
     </section>
     <section id="request" class="hidden"></section>
+    <section id="result" class="hidden" role="status"></section>
   </main>
   <!-- Hilait v{{VERSION}} · build {{BUILD}} -->
   <script src="/static/decision.js?v={{VERSION}}"></script>

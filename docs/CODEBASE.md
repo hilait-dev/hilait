@@ -31,7 +31,7 @@ Paramiko) with a vanilla-JS browser UI. One server process:
    optionally auto-revoking access on low scores.
 5. Optionally pushes access requests, agent token requests, and review
    alerts to a phone via ntfy. Token-request links use `/#settings=agents`,
-   which app.js opens after sign-in.
+   which app.js opens after sign-in, like `/#machine=<id>&account=<id>` and `/#watch=<session>`.
 
 ---
 
@@ -102,7 +102,8 @@ src/hilait/
     terminal.css   Terminal pane styling
     passkey.js     Shared WebAuthn helper: maps approval API calls to step-up actions, runs navigator.credentials
     reveal.js      Eye button for every password box on both pages (a MutationObserver finds new ones); shows typed text only
-    approve.html/.js/.css  Mobile approval page opened from ntfy links (/approve/{grant_id})
+    approve.html/.js/.css  The page of one request (/approve/…), from a notification or the waiting list
+    decision.js/.css  The sentences of requests, the waiting list, and how one request is drawn
     vendor/        Built xterm.js + xterm.css and qr.js (committed; rebuilt with `npm run build`)
     fonts/         JetBrains Mono woff2 subsets (copied by build.mjs)
 
@@ -166,15 +167,17 @@ Key wiring facts:
   `runtime.agents.notifications`. Event types include `request`, `access`,
   `profiles`, `authorizations`, `session_opened`, `session_closed`,
   `sudo_request`, `review_progress`, `agent_token_request/approved/denied`.
-  The UI generally reacts by re-fetching `/api/state`.
+  The UI generally reacts by re-fetching `/api/state`. Hilait answers any message of the page with
+  `{"type": "pong"}`: only an answer shows that the connection still works (§12).
 * `SessionManager.on_close` is set by `AgentRuntime` so a closed SSH session
   moves its grant to `Closed`.
 * Blocking Paramiko and file I/O runs via `asyncio.to_thread`.
 * Errors map to HTTP codes through exception handlers: `KeyError→404`,
   `ValueError→400`, `PermissionError→403`, `LockedError→423`, `FileNotFoundError→404`,
-  `HostKeyApprovalNeeded→409` (body carries host, fingerprint, previous),
+  `HostKeyApprovalNeeded→409` (body carries host, fingerprint, previous, key_type),
   `SSHConnectionError→502` (`sessions._connection_problem`: unreachable, refused
-  or rejected SSH login, worded with the machine name only, never host/user).
+  or rejected SSH login, worded with the machine name only, never host/user; `code` is `login`,
+  `unreachable` or empty), `SavedLoginUnusable→400` with `code: "login"` (a saved key without its passphrase).
   Domain code raises these built-ins rather than `HTTPException`.
 
 ---
@@ -371,6 +374,10 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
 1. `request_access(connection, purpose, fileAccess, privilege)` — purpose
    80–8000 chars; scope `None < Remote < LocalTransfers`; ≤3 pending per
    agent, ≤20 total. Audited as `access_requested`.
+   A machine that is not ready (`SessionManager.readiness`, §8) is refused first, with
+   `PermissionError` and the record `access_request_not_ready`: approving never accepts a
+   fingerprint, so nobody could approve it. `tests/conftest.py` treats every machine as ready
+   unless a test is marked `real_identity`.
    Before the grant is created, `AgentRuntime.request` awaits `self.probe`
    (`sessions.probe_ssh`: TCP connect + `SSH-` banner, 5 s each, no
    credentials). On failure it audits `access_request_unreachable` and raises
@@ -380,12 +387,14 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
 2. If an active standing authorization exists for (agent, machine, tier)
    with a scope ≥ requested, it auto-approves.
 3. Otherwise the UI shows the request and ntfy (if enabled) sends
-   approve/deny links to `/approve/{grant_id}`. The live `request` event pops
-   the dialog; `renderPendingRequests()` in app.js also shows the
-   `#pending-requests` sidebar button and opens each unseen pending request
-   once when no dialog is open (requests made while no page was connected).
+   approve/deny links to `/approve/{grant_id}`. `renderWaiting()` in app.js lists
+   every waiting request, also of new agents; nothing opens by itself. Access, sudo
+   and secret requests are decided only on their page (`/approve/…`).
    Pending requests expire after 10 minutes: lazily in `pending()`/`owned()`
-   and every 5 s via `expire_pending()` in `idle_loop`.
+   and every 5 s via `expire_pending()` in `idle_loop`. `Grant.answer` keeps how a
+   request ended (Approved, Denied, Expired, Withdrawn or Ended), so that a page that
+   still shows it can say so. `Runtime.answers` does the same for the newest 200 sudo
+   and secret requests, without the command. Both are in memory only.
 4. Approval (`AgentRuntime.approve`) opens a **new** SSH session for that
    grant (never reuses or promotes one), re-validates permissions and
    `credential_revision` after the connection opens (race guard). For
@@ -471,6 +480,10 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   look_for_keys=False`, 20 s timeouts) using `_TrustPolicy`: an unknown or
   changed host key raises `HostKeyApprovalNeeded` → 409 → UI asks the human
   → `POST /api/hosts/trust`. Credentials are sent only after the key matches.
+* `readiness(profile)` is `unchecked` (no fingerprint was ever confirmed), `changed` (the machine showed
+  another one than the confirmed one; `SessionManager.changed`, in memory) or `ready`. `/api/state` has it as
+  `check` of each profile. Any sign-in with the right fingerprint makes a machine ready again. `check(profile)`
+  compares the fingerprint and tries the saved login, without a terminal.
 * PTY: `xterm-256color`, 100×30 initial, using the account's own login
   shell (`invoke_shell`). There is no shell selection: profiles saved before
   0.1.56 may still carry an ignored `shell` key.
@@ -544,7 +557,7 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   `copy_completed`, `access_requested`, `access_state_changed`,
   `sudo_requested/output`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
-  `agent_idle_timeout`, `access_request_unreachable`, `push_device_added/removed`, `setup_script_downloaded`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
+  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `push_device_added/removed`, `setup_script_downloaded`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
   `transfer_settings_changed`, `transfer_file_uploaded/downloaded`,
   `transfer_item_deleted`.
 
@@ -611,13 +624,13 @@ Public: `GET /`, `GET /approve/{grant_id}`, `GET /approve/sudo/{id}`, `GET /appr
 `POST /api/agent-enrollment`, `POST /api/agent-enrollment/{id}/status`,
 `/static/*`.
 
-Admin (Bearer session): `GET /api/requests/{kind}/{id}` (pending sudo or secret only, no-store), `/api/notifications/ntfy` (+ `test`), `GET /api/state`,
+Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-store: the waiting request, or its `answer` once it ended), `/api/notifications/ntfy` (+ `test`), `GET /api/state`,
 `/api/agent-enrollment/{id}/approve|reject`, `POST /api/profiles`,
 `POST /api/profiles/order` `{ids, groups?: {connection: group or null}}`, `DELETE /api/profiles/{id}`,
 `POST /api/groups` `{id?, name, connection_ids?}` (the ids are then all its members), `POST /api/groups/order`, `DELETE /api/groups/{id}`,
 `POST /api/secrets` (add or change; never returns the value), `DELETE /api/secrets/{id}`, `POST /api/secret-requests/{id}/decide` `{approved, scope: once|connection, password?}`,
 `POST /api/secret-approvals/{id}/revoke`,
-`POST /api/hosts/trust`, `POST|DELETE /api/sessions[/{id}]`,
+`POST /api/hosts/trust`, `POST /api/profiles/{id}/check` `{account}`, `POST|DELETE /api/sessions[/{id}]`,
 `POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `{id}/revoke`, `DELETE {id}`), `/api/authorizations`
 (+ `{id}/extend|file-access|revoke`), `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|takeover|resume|revoke}`,
@@ -739,8 +752,14 @@ model.
 * `terminal-entry.js` is the only bundled source (xterm 6 + fit, search,
   unicode11, unicode-graphemes). After editing it run `npm ci && npm run
   build` and commit `static/vendor/xterm.js` and fonts.
-* `approve.*` handles the signed-in phone page. It shares `decision.js` and
-  `decision.css` with workspace dialogs. Each link selects exactly one request.
+* **The connection to Hilait** (`askHilait`, `connectionLost`, `setOffline`): the page asks over `/ws/events` every 4 s, and at
+  once when it becomes visible, because on a phone that was asleep a dead socket still looks open. Without an answer within 4 s it shows
+  `#connection-lost`, switches off the buttons in `SENDS`, and tries again. `--offline` on the body is the height of that line; anything
+  that fills the window must subtract it. Nothing that changes something is sent while offline, or repeated by itself.
+* **Sign-in hides an open form** (`.signed-out`) and brings it back afterwards, without the passwords in it. Nothing may cover the sign-in page.
+* `approve.*` is the page of one request, on every device. `decision.js` has the sentences of all requests, shared with the
+  waiting list. The page asks every 3 s how the request stands. If the answer to a decision is lost, it reads the state instead of
+  deciding again. Each link selects exactly one request.
   Notifications carry an ID, never a session token. The service worker opens
   the requested page without navigating a terminal or editor away. Decisions
   still use the same action-specific passkey challenges. The access snapshot
@@ -790,7 +809,9 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   `test_backup`, `test_agent_enrollment`,
   `test_ntfy`, `test_lan`, `test_mcp`, `test_build_info`,
   `test_profile_shell`, `test_pending_requests`, `test_push`, `test_sudo_password`, `test_generated_keys` (runs the Unix setup script for real when root), `test_reachability`, `test_uploaded_keys` (fixture accepts an optional
-  authorized_keys path for key login).
+  authorized_keys path for key login), `test_decisions` (readiness, and how requests end).
+* `test_approve_in_browser` uses the real pages in Chrome on Linux, with `tests/browser.py`: DevTools over `websockets`, a virtual
+  passkey, and a `Wire` that cuts the connection without closing it. Without Chrome it is skipped, but in CI Chrome must be there.
 * Versioning: bump `version` in `pyproject.toml` **and** `__version__` in
   `src/hilait/__init__.py` together on each user-visible change (history
   shows one bump per feature commit). `package.json`'s version is

@@ -39,7 +39,7 @@ from .review import NothingToReview, AUTO_BATCH, ENDPOINTS, Reviewer, ReviewProv
 from .hiding import Hiding
 from .keys import describe_private_key, generate_keypair
 from .setup_scripts import random_password, sha512_crypt, unix_script, windows_script
-from .sessions import HostKeyApprovalNeeded, SessionManager, SSHConnectionError
+from .sessions import HostKeyApprovalNeeded, SavedLoginUnusable, SessionManager, SSHConnectionError
 from .storage import STATS, ActivityLoading, Audit, LockedError, Store, utc_now
 from .passkeys import Passkeys
 from .remote_mcp import RemoteMCP
@@ -97,6 +97,7 @@ class Runtime:
         self._agent_noticed: dict[str, float] = {}
         self.sudo_requests: dict[str, tuple[dict, asyncio.Future]] = {}
         self.sudo_consents: set[str] = set()
+        self.answers: dict[tuple[str, str], dict] = {}  # how the newest sudo and secret requests ended
         self.updates = UpdateManager(self.store, self.audit)
         self.ready = False
         self.unlocking = threading.Lock()
@@ -126,6 +127,14 @@ class Runtime:
         for item, future in list(self.sudo_requests.values()):
             if item["grant"] == grant.id and not future.done():
                 future.set_result({"approved": False})
+                self.answered("sudo", item, "Withdrawn" if grant.withdrawn else "Ended")
+
+    def answered(self, kind: str, item: dict, answer: str) -> None:
+        """Remember how a request ended, so that a page that still shows it can say so. Never the command."""
+        self.answers[kind, item["id"]] = {"answer": answer, **{key: item.get(key) for key in (
+            "id", "agent", "connection", "account", "multipleAccounts", "session")}}
+        while len(self.answers) > 200:
+            del self.answers[next(iter(self.answers))]
 
     async def notify_pending(self, grant) -> None:
         """Pending access request: tell ntfy and every browser that turned notifications on."""
@@ -169,10 +178,11 @@ class Runtime:
         return agent
 
     def state(self) -> dict:
-        profiles = self.store.profiles()
+        profiles, hosts = self.store.profiles(), self.store.read("known-hosts.json", {})
         saved_sudo = {(p["id"], a["id"]) for p in profiles for a in logins.accounts(p) if logins.sudo_available(p, a)}
         return {
-            "profiles": [self.store.public_profile(profile) for profile in profiles],
+            "profiles": [{**self.store.public_profile(profile), "check": self.sessions.readiness(profile, hosts)}
+                         for profile in profiles],
             "groups": self.groups.all(),
             "sessions": [{"id": session.id, "profile": session.profile["id"],
                           "connection": session.profile["name"], "owner": session.owner,
@@ -474,11 +484,16 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.exception_handler(HostKeyApprovalNeeded)
     async def host_key_handler(request: Request, exc: HostKeyApprovalNeeded):
         return JSONResponse(status_code=409, content={"error": "Host key approval required",
-                             "host": exc.host, "fingerprint": exc.fingerprint, "previous": exc.previous})
+                             "host": exc.host, "fingerprint": exc.fingerprint, "previous": exc.previous,
+                             "key_type": exc.key_type})
 
     @app.exception_handler(SSHConnectionError)
     async def ssh_connection_handler(request: Request, exc: SSHConnectionError):
-        return JSONResponse(status_code=502, content={"error": str(exc)})
+        return JSONResponse(status_code=502, content={"error": str(exc), "code": exc.code})
+
+    @app.exception_handler(SavedLoginUnusable)
+    async def saved_login_handler(request: Request, exc: SavedLoginUnusable):
+        return JSONResponse(status_code=400, content={"error": str(exc), "code": exc.code})
 
     @app.exception_handler(LockedError)
     async def locked_handler(request: Request, exc: LockedError):
@@ -1232,6 +1247,15 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.audit.write("host_key_trusted", {}, {"host": endpoint, "fingerprint": fingerprint, "previous": previous})
         return {"trusted": endpoint}
 
+    @app.post("/api/profiles/{profile_id}/check", dependencies=[Depends(admin)])
+    async def check_machine(profile_id: str, payload: dict):
+        """Compare the fingerprint and try the saved login, so that agents may ask for this machine."""
+        profile = runtime.store.profile(profile_id)
+        await runtime.sessions.check(login_profile(profile, payload.get("account")))
+        runtime.audit.write("connection_checked", {"profile": profile_id, "connection": profile["name"]}, {})
+        runtime.agents._notify({"type": "profiles"})
+        return {"checked": profile_id}
+
     @app.post("/api/sessions", dependencies=[Depends(admin)])
     async def connect_manual(payload: dict):
         profile = runtime.store.profile(payload["profile"])
@@ -1443,12 +1467,20 @@ def create_app(root: Path | None = None) -> FastAPI:
             for item in runtime.secret_use.pending():
                 if item["id"] == key:
                     return item
+        if (kind, key) in runtime.answers:
+            return runtime.answers[kind, key]
         raise KeyError("This request is no longer waiting for a decision.")
 
     @app.get("/api/grants/{grant_id}", dependencies=[Depends(admin)])
     async def grant_detail(grant_id: str, response: Response):
         response.headers["Cache-Control"] = "no-store"
-        return runtime.agents.pending(grant_id).public()
+        grant = runtime.agents.pending(grant_id)
+        detail = {**grant.public(), "answer": grant.answer, "deciding": grant_id in runtime.agents.approving}
+        if grant.state == "Pending":  # what would keep the owner from approving it now
+            machine = runtime.store.profile(grant.profile_id)
+            detail.update(check=runtime.sessions.readiness(machine),
+                          login=login_profile(machine, grant.privilege)["username"])
+        return detail
 
     @app.post("/api/grants/{grant_id}/{action}")
     async def grant_action(grant_id: str, action: str, payload: dict, session: str = Depends(admin_session)):
@@ -1799,9 +1831,9 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise KeyError("Sudo request not found.")
         if payload.get("approved"):
             require_passkey(session, "sudo_approve", request_id, payload)
-        _, future = pending
-        if not future.done():
-            future.set_result({"approved": bool(payload.get("approved"))})
+        item, future = pending
+        future.set_result({"approved": bool(payload.get("approved"))})
+        runtime.answered("sudo", item, "Approved" if payload.get("approved") else "Denied")
         return {"decided": request_id}
 
     @app.post("/agent/{tool}")
@@ -1815,8 +1847,13 @@ def create_app(root: Path | None = None) -> FastAPI:
             return
         queue: asyncio.Queue = asyncio.Queue()
         runtime.agents.notifications.add(queue)
+        async def listen():
+            """Answer the page when it asks whether Hilait is still there, until it goes away."""
+            while (await websocket.receive())["type"] != "websocket.disconnect":
+                if queue.qsize() < 100:
+                    queue.put_nowait({"type": "pong"})
         # Noticing that the page has gone also lets Hilait stop at once, instead of waiting for this loop.
-        gone = asyncio.create_task(websocket.receive())
+        gone = asyncio.create_task(listen())
         try:
             await websocket.send_json({"type": "state", "state": runtime.state()})
             while True:
@@ -2024,7 +2061,7 @@ async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason
         item = {"id": request_id, "grant": grant.id, "session": grant.session_id,
                 "agent": grant.agent, "connection": grant.connection, "account": grant.account,
                 "command": runtime.hiding.text(command), "reason": reason,
-                "multipleAccounts": grant.multiple_accounts,
+                "multipleAccounts": grant.multiple_accounts, "requestedUtc": utc_now(),
                 "scope": ("once" if policy == "per_request" else
                           "approval" if policy == "per_authorization" and authorization else "connection")}
         runtime.sudo_requests[request_id] = (item, future)
@@ -2033,6 +2070,7 @@ async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason
         try:
             decision = await asyncio.wait_for(future, SUDO_WAIT_SECONDS)
         except (asyncio.TimeoutError, TimeoutError):
+            runtime.answered("sudo", item, "Expired")
             raise TimeoutError("Nobody answered the sudo request in time. The command was not run; you can ask again.") from None
         finally:
             runtime.sudo_requests.pop(request_id, None)

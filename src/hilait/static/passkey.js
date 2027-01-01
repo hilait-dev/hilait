@@ -30,7 +30,7 @@
 
   let lastPrf = '';
   function friendly(error) {
-    if (error?.name === 'NotAllowedError') return new Error('The fingerprint check was cancelled or timed out.');
+    if (error?.name === 'NotAllowedError') return Object.assign(new Error('The fingerprint check was cancelled or timed out.'), {cancelled: true});
     if (error?.name === 'SecurityError') return new Error('This passkey belongs to another address. Open Hilait at the address where you created it.');
     if (error?.name === 'InvalidStateError') return new Error('This passkey is already registered.');
     return error instanceof Error ? error : new Error(String(error));

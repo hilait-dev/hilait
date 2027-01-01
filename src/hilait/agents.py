@@ -70,12 +70,12 @@ class Grant:
     extra_checks: bool = False
     sudo_available: bool = False
     multiple_accounts: bool = False
+    answer: str | None = None  # how the request ended, for the owner: Approved, Denied, Expired, Withdrawn or Ended
+    withdrawn: bool = False  # the agent ended it itself
 
     def notification_title(self):
-        if not self.multiple_accounts:
-            return f"{self.agent} wants access to {self.connection}."
-        account = f"default account {self.account}" if self.used_default else f"{self.account} account"
-        return f"{self.agent} wants the {account} on {self.connection}."
+        account = f"{self.account} on " if self.multiple_accounts else ""
+        return f"{self.agent} wants to use {account}{self.connection}"
 
     def public(self) -> dict:
         return {"access": self.id, "agentId": self.agent_id, "agent": self.agent,
@@ -299,13 +299,17 @@ class AgentRuntime:
             raise ValueError("State a detailed purpose (80–8000 characters) and valid file access.")
         if sum(g.state == "Pending" for g in self.grants.values()) >= 20 or sum(g.state == "Pending" and g.agent_id == agent["id"] for g in self.grants.values()) >= 3:
             raise ValueError("Too many pending requests.")
+        about = ({"agentId": agent["id"], "agent": agent["name"], "profile": profile_id, "connection": profile["name"]},
+                 {"purpose": purpose, "fileAccess": scope, "privilege": tier})
+        # Approving never accepts a fingerprint, so nobody could approve this.
+        if self.sessions.readiness(profile) != "ready":
+            self.audit.write("access_request_not_ready", *about)
+            raise PermissionError(f"{profile['name']} is not ready. Ask its owner to check the login in Hilait.")
         # Fail fast: do not ask the human to approve access to a machine that cannot be reached.
         try:
             await self.probe(profile["name"], profile["host"], profile.get("port", 22))
         except SSHConnectionError as exc:
-            self.audit.write("access_request_unreachable", {"agentId": agent["id"], "agent": agent["name"],
-                                                            "profile": profile_id, "connection": profile["name"]},
-                             {"purpose": purpose, "fileAccess": scope, "privilege": tier, "error": str(exc)})
+            self.audit.write("access_request_unreachable", about[0], {**about[1], "error": str(exc)})
             raise SSHConnectionError(f"{exc} No access request was created; try again once it is back.") from None
         if self.permitted_profile(agent, profile_id, tier) != profile:
             raise PermissionError("Connection changed. Ask again.")
@@ -413,6 +417,9 @@ class AgentRuntime:
     def change(self, grant: Grant, state: str, reason: str) -> None:
         if grant.state in ENDED and state != grant.state:
             raise ValueError("Ended access cannot be resumed.")
+        if grant.state == "Pending" and state != "Pending":
+            grant.answer = (state if state in {"Approved", "Denied", "Expired"}
+                            else "Withdrawn" if grant.withdrawn else "Ended")
         grant.state = state
         if state == "Approved":
             grant.last_activity = time.monotonic()
@@ -430,6 +437,7 @@ class AgentRuntime:
         """End the grant and its SSH session: a released session would otherwise stay open with nobody watching."""
         grant = self.owned(agent, grant_id)
         if grant.state not in ENDED:
+            grant.withdrawn = True
             self.change(grant, "Revoked", "Agent released access after completing its purpose")
         if grant.session_id:
             await self.sessions.close(grant.session_id, "Agent completed its purpose")

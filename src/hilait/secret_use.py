@@ -42,6 +42,7 @@ class SecretUse:
         for item, future in list(self.requests.values()):
             if item["grant"] == grant.id and not future.done():
                 future.set_result({"approved": False, "ended": True})
+                self.runtime.answered("secret", item, "Withdrawn" if grant.withdrawn else "Ended")
         for key in [key for key, item in self.approvals.items() if item["grant"] == grant.id]:
             del self.approvals[key]
 
@@ -62,10 +63,11 @@ class SecretUse:
         self.runtime.agents._notify({"type": "secrets"})
 
     def decide(self, request_id: str, payload: dict) -> None:
-        _, future = self.requests.get(request_id, (None, None))
+        item, future = self.requests.get(request_id, (None, None))
         if future is None or future.done():
             raise KeyError("That request was already answered or has expired.")
         future.set_result({"approved": bool(payload.get("approved")), "scope": payload.get("scope")})
+        self.runtime.answered("secret", item, "Approved" if payload.get("approved") else "Denied")
         self.runtime.agents._notify({"type": "secrets"})
 
     async def use(self, grant, payload: dict) -> dict:
@@ -169,13 +171,14 @@ class SecretUse:
         return {**future.result(), "purpose": item["purpose"]}
 
     def _expire(self, request_id: str) -> None:
-        _, future = self.requests.get(request_id, (None, None))
+        item, future = self.requests.get(request_id, (None, None))
         if future is None:
             return
         if future.done():  # answered, but the agent never came back for it
             self.requests.pop(request_id, None)
         else:
             future.set_result({"approved": False, "expired": True})
+            self.runtime.answered("secret", item, "Expired")
             asyncio.get_running_loop().call_later(HOLD_SECONDS, self.requests.pop, request_id, None)
         self.runtime.agents._notify({"type": "secrets"})
 

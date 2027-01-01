@@ -13,6 +13,8 @@
   const linkToken = fragment.get('setup') || fragment.get('add') || '';
   // Notification links such as /#settings=agents open a settings tab after sign-in.
   let pendingSettingsTab = ['agents','authorizations','secrets','updates','passkeys','backup'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
+  // Links from the approval page open one machine, or the terminal of one agent.
+  let pendingPlace = fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : null;
   if (location.hash && !logsPage) history.replaceState(null, '', location.pathname);
   let state = null, selectedProfile = null, selectedSession = null, terminal = null, terminalSocket = null, eventsSocket = null, currentFile = null, currentFilePath = '/', contextMenu = null;
   const authorizationFilters = {agent: '', machine: ''};
@@ -34,12 +36,18 @@
   }
   async function rawApi(path, method = 'GET', body) {
     const headers = {...(token ? {'Authorization': 'Bearer ' + token} : {}), ...(body === undefined ? {} : {'Content-Type': 'application/json'})};
-    const response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+    const offlineError = () => Object.assign(new Error('No connection to Hilait. Trying again…'), {offline: true});
+    if (method !== 'GET' && offline) throw offlineError();
+    let response;
+    try { response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)}); }
+    catch { askHilait(); throw offlineError(); }
     const data = await response.json().catch(() => ({}));
     if (!response.ok) { const error = new Error(data.error || data.detail?.message || data.detail || `Request failed (${response.status})`); error.details = data; error.status = response.status; throw error; }
     return data;
   }
-  async function refresh() { state = await api('/api/state'); if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !state.sessions.some(s => s.id === selectedSession)) selectedSession = null; render(); }
+  // News from Hilait that changes nothing is not drawn again: a tap just then would hit a row that is gone.
+  let drawn = '';
+  async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !state.sessions.some(s => s.id === selectedSession)) selectedSession = null; render(); }
   let failedStatus = '';
   async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { if (error.details?.fingerprint) { showHostKey(error.details, task); return; } toast(error.message, true); status(error.message); failedStatus = error.message; } }
   let modalReturnFocus = null;
@@ -70,13 +78,10 @@
 
   function render() {
     if (logsPage) return;
+    drawn = JSON.stringify(state);
     renderMachines(); renderOpenSessions(); renderSessions(); renderSelected();
     $('#workspace').dataset.view = selectedConnection() ? 'session' : state.profiles.length ? 'list' : 'welcome';
-    const requestForm = $('#request-form');
-    if (requestForm && !state.grants.some(grant => grant.access === requestForm.dataset.access && grant.state === 'Pending')) closeModal();
-    const answered = $('#modal [data-request]');
-    if (answered && ![...state.secretRequests, ...state.sudoRequests].some(request => request.id === answered.dataset.request)) closeModal();
-    renderPendingRequests();
+    renderWaiting();
     const hasProfiles = state.profiles.length > 0;
     $('#welcome-title').textContent = hasProfiles ? (touch() ? 'Tap a machine to connect' : 'Double-click a machine to connect') : 'Add a connection';
     $('#welcome-copy').classList.toggle('hidden', hasProfiles);
@@ -158,11 +163,11 @@
   function machineRow(profile, list) {
       const row = document.createElement('div'); row.className = 'machine' + (selectedProfile === profile.id ? ' selected' : ''); row.draggable = true; row.dataset.id = profile.id; row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label',`Connection ${profile.name}`);
       const open = sessionsFor(profile.id).length;
-      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}${open ? `<span class="session-count" title="${open} open session${open === 1 ? '' : 's'}">${open}</span>` : ''}</strong><small>${profile.accounts.length===1?escaped(profile.accounts[0].username)+'@':''}${escaped(profile.host)}:${profile.port}${profile.accounts.length>1?' · '+profile.accounts.length+' accounts':''}</small>`;
+      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}${open ? `<span class="session-count" title="${open} open session${open === 1 ? '' : 's'}">${open}</span>` : ''}</strong><small>${profile.accounts.length===1?escaped(profile.accounts[0].username)+'@':''}${escaped(profile.host)}:${profile.port}${profile.accounts.length>1?' · '+profile.accounts.length+' accounts':''}</small>${machineProblem(profile) ? `<small class="machine-problem">${machineProblem(profile)}</small>` : ''}`;
       // Touch: a machine with no session connects; one with sessions opens a sheet to pick a session or start a new one.
-      row.onclick = () => { if (touch()) { if (open) machineSheet(profile); else connect(profile.id); return; } selectedProfile = profile.id; selectedSession = state.sessions.filter(s => s.profile === profile.id).at(-1)?.id || null; list.querySelectorAll('.machine').forEach(item => item.classList.toggle('selected', item === row)); renderSessions(); renderSelected(); };
-      row.ondblclick = () => connect(profile.id);
-      row.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); const existing=state.sessions.filter(item=>item.profile===profile.id).at(-1); if (existing) { selectedProfile=profile.id; selectedSession=existing.id; render(); } else connect(profile.id); } else if (event.key === ' ') { event.preventDefault(); row.click(); } };
+      row.onclick = () => { if (profile.check !== 'ready' && !open) { machineSheet(profile); return; } if (touch()) { if (open) machineSheet(profile); else connect(profile.id); return; } selectedProfile = profile.id; selectedSession = state.sessions.filter(s => s.profile === profile.id).at(-1)?.id || null; list.querySelectorAll('.machine').forEach(item => item.classList.toggle('selected', item === row)); renderSessions(); renderSelected(); };
+      row.ondblclick = () => { if (profile.check === 'ready') connect(profile.id); };
+      row.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); const existing=state.sessions.filter(item=>item.profile===profile.id).at(-1); if (existing) { selectedProfile=profile.id; selectedSession=existing.id; render(); } else if (profile.check !== 'ready') machineSheet(profile); else connect(profile.id); } else if (event.key === ' ') { event.preventDefault(); row.click(); } };
       row.oncontextmenu = event => { event.preventDefault(); selectedProfile = profile.id; render(); menu([...(state.sessions.some(item=>item.profile===profile.id) ? [["Disconnect", () => disconnect(state.sessions.filter(item=>item.profile===profile.id).at(-1).id)], ["New session", () => connect(profile.id)]] : [["Connect", () => connect(profile.id)]]), ["Open in Files", () => { const found = state.sessions.find(s => s.profile === profile.id); if (found) { selectedSession = found.id; render(); showFiles(); } else connect(profile.id); }], ["Edit connection", () => profileDialog(profile)], ...(state.groups.length ? [["Move to group", () => moveDialog(profile)]] : []), ["Delete connection", () => deleteProfile(profile)]], event.clientX, event.clientY); };
       row.ondragstart = event => { draggedMachine = profile; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', profile.id); dragPlaceholder = document.createElement('div'); dragPlaceholder.className = 'machine-placeholder'; dragPlaceholder.textContent = profile.name; requestAnimationFrame(() => { row.classList.add('dragging'); row.after(dragPlaceholder); if (state.groups.length && !list.querySelector('.group-heading[data-group=""]')) list.appendChild(groupHeading({id: '', name: 'No group'}, [], false, '')); }); };
       row.ondragover = event => { if (!draggedMachine || draggedMachine.id === profile.id) return; event.preventDefault(); const before = event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2; row.parentNode.insertBefore(dragPlaceholder, before ? row : row.nextSibling); };
@@ -181,34 +186,42 @@
     const list = $('#open-session-list'); list.innerHTML = '';
     for (const session of sessions) list.appendChild(sessionRow(session, true));
   }
-  function machineSheet(profile) {
-    const sessions = sessionsFor(profile.id);
-    openModal(head(profile.name, `${sessions.length} open session${sessions.length === 1 ? '' : 's'}`) + `<div id="sheet-sessions" class="list sheet-sessions"></div><div class="modal-actions sheet-actions"><button type="button" id="sheet-edit">Edit connection</button><button type="button" class="primary" id="sheet-new">New session</button></div>`, true);
+  const machineProblem = profile => ({unchecked: 'Not checked yet. Agents cannot use it until you check the login.', changed: 'Identity changed. Agents cannot use it until you check it.'})[profile.check] || '';
+  function machineSheet(profile, account = profile.default_account, error = '') {
+    const sessions = sessionsFor(profile.id), unchecked = profile.check !== 'ready';
+    const why = profile.check === 'changed' ? `${profile.name} does not identify itself as before. If you reinstalled it, this is normal. If not, somebody else may be answering at its address.` : machineProblem(profile);
+    openModal(head(profile.name, sessions.length ? `${sessions.length} open session${sessions.length === 1 ? '' : 's'}` : '') + `${why ? `<p class="machine-problem">${escaped(why)}</p>` : ''}<div id="sheet-sessions" class="list sheet-sessions"></div><p id="sheet-error" class="form-error${error ? '' : ' hidden'}" role="alert">${escaped(error)}</p><div class="actions"><button type="button" id="sheet-edit">Edit connection</button><button type="button" class="${unchecked ? '' : 'primary'}" id="sheet-new">New session</button>${unchecked ? '<button type="button" class="primary" id="sheet-check">Check now</button>' : ''}</div>`, true);
     const list = $('#sheet-sessions');
     for (const session of sessions) list.appendChild(sessionRow(session, false));
     $('#sheet-new').onclick = () => { closeModal(); connect(profile.id); };
     $('#sheet-edit').onclick = () => { closeModal(); profileDialog(profile); };
+    if (unchecked) $('#sheet-check').onclick = () => checkMachine(profile, account);
   }
-  // Requests made while this page was closed or reconnecting never got a live "request" event,
-  // so pending ones stay listed here and the oldest unseen one opens once when no dialog is open.
-  const shownRequests = new Set();
-  function waitingRequests() {
-    const access = state.grants.filter(grant => grant.state === 'Pending').map(grant => ({id: grant.access, since: grant.requestedUtc || '', what: `${grant.agent} → ${grant.multipleAccounts ? grant.account + ' on ' : ''}${grant.connection}`, open: () => requestModal(grant)}));
-    const secrets = state.secretRequests.map(request => ({id: request.id, since: request.requestedUtc, what: `${request.agent} → ${request.secrets.map(item => item.name).join(', ')}`, open: () => secretModal(request)}));
-    const sudo = state.sudoRequests.map(request => ({id: request.id, since: request.requestedUtc || '', what: `${request.agent} → sudo · ${request.multipleAccounts ? request.account + ' on ' : ''}${request.connection}`, open: () => sudoModal(request)}));
-    return [...access, ...secrets, ...sudo].sort((a, b) => a.since.localeCompare(b.since));
+  /** Compare the fingerprint and try the saved login. Only then can agents ask for this machine. */
+  async function checkMachine(profile, account) {
+    const button = $('#sheet-check'); if (button) { button.disabled = true; button.textContent = 'Checking…'; }
+    try {
+      await api(`/api/profiles/${encodeURIComponent(profile.id)}/check`, 'POST', {account});
+      closeModal(); await refresh(); toast(`Checked today at ${new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}`);
+    } catch (error) {
+      if (error.details?.fingerprint) { showHostKey(error.details, () => checkMachine(profile, account), profile, account); return; }
+      await refresh().catch(() => {});
+      const now = state.profiles.find(p => p.id === profile.id); if (now) machineSheet(now, account, error.message);
+    }
   }
-  function renderPendingRequests() {
-    const pending = waitingRequests(), first = pending[0];
-    const button = $('#pending-requests');
-    button.classList.toggle('hidden', pending.length === 0);
-    button.innerHTML = first ? `<strong>${pending.length === 1 ? '1 request waiting' : `${pending.length} requests waiting`}</strong><small>${escaped(first.what)}${pending.length > 1 ? ' and more' : ''}</small>` : '';
-    button.title = first ? 'Review waiting requests' : '';
-    const open = item => { shownRequests.add(item.id); item.open(); };
-    button.onclick = () => { if (pending[0]) open(pending[0]); };
-    const unseen = pending.find(item => !shownRequests.has(item.id));
-    if (unseen && $('#modal-backdrop').classList.contains('hidden')) open(unseen);
+  // Requests wait here until the owner opens one. None of them ever covers what is on the screen.
+  function renderWaiting() {
+    const items = window.HilaitRequests.waiting(state), list = $('#waiting-list');
+    $('#waiting').classList.toggle('hidden', items.length === 0);
+    const count = $('#waiting-count'); count.classList.toggle('hidden', items.length === 0); count.textContent = items.length;
+    $('#back-to-list').setAttribute('aria-label', 'Back to connections' + (items.length ? ` · Waiting for you: ${items.length}` : ''));
+    const markup = items.map(item => `<button type="button" class="waiting-request" data-waiting="${escaped(item.id)}"><strong>${escaped(item.text)}</strong><small>${escaped(window.HilaitRequests.asked(item.since))}</small></button>`).join('');
+    if (list.dataset.markup === markup) return;  // drawing it again would take the focus away
+    const focused = document.activeElement?.dataset?.waiting;
+    list.dataset.markup = list.innerHTML = markup;
+    for (const item of items) { const row = list.querySelector(`[data-waiting="${CSS.escape(item.id)}"]`); row.onclick = () => item.kind === 'agent' ? settings('agents') : location.assign(item.url); if (item.id === focused) row.focus(); }
   }
+  setInterval(() => { if (state && !logsPage) renderWaiting(); }, 20000);
   function renderSessions() {
     const list = $('#session-list'); list.innerHTML = '';
     const sessions = sessionsFor(selectedProfile);
@@ -358,7 +371,7 @@
         selectedProfile = profileId; selectedSession = result.session;
         closeModal(); await refresh(); status(`Connected · ${profile.name} · ${selected().name}`);
       } catch (error) {
-        if (error.details?.fingerprint) showHostKey(error.details, () => openSession(true));
+        if (error.details?.fingerprint) showHostKey(error.details, () => openSession(true), profile, selected().id);
         else if (retrying) throw error;
         else { const message=$('#connect-error'); if(message){message.textContent=error.message;message.classList.remove('hidden');}else toast(error.message,true); }
       } finally { button.disabled = false; }
@@ -367,7 +380,14 @@
   }
   function disconnect(sessionId) { confirmDialog('Disconnect session', 'A running foreground command or file operation may be interrupted.', 'Disconnect', () => api(`/api/sessions/${sessionId}`, 'DELETE')); }
   function deleteProfile(profile) { confirmDialog('Delete ' + profile.name, 'Saved credentials and permissions for this machine will be removed.', 'Delete connection', () => api(`/api/profiles/${profile.id}`, 'DELETE')); }
-  function showHostKey(details, retry) { openModal(head('Verify server identity', `Compare this fingerprint with a trusted source before connecting to ${details.host}.`) + `<div class="setting-row"><strong>Presented SHA-256 fingerprint</strong><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p class="error">This server key changed. Previously trusted: ${escaped(details.previous)}</p>` : '<p>This server has not been trusted before.</p>'}</div><div class="actions"><button data-close>Cancel</button><button id="trust-host" class="primary">Trust key and connect</button></div>`, true); $('#trust-host').onclick = () => action(async () => { await api('/api/hosts/trust', 'POST', {host:details.host, fingerprint:details.fingerprint}); closeModal(); await retry(); }); }
+  /** The one question about a fingerprint. Approving a request never asks it. */
+  function showHostKey(details, retry, profile, account) {
+    const host = details.host.replace(/^\[(.*)\]:22$/, '$1').replace(/^\[([^\]:]*)\]/, '$1');
+    const key = profile && authMethod(profile.accounts.find(a => a.id === account) || profile, false) === 'key';
+    const file = `${profile?.platform === 'windows' ? 'C:\\ProgramData\\ssh\\' : '/etc/ssh/'}ssh_host_${details.key_type}_key.pub`;
+    openModal(head('Is this your machine?') + `<p>${escaped(host)} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}</p><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p class="error">Previously trusted: ${escaped(details.previous)}</p>` : ''}<p>To compare, run this on the machine itself:</p><div class="code">ssh-keygen -lf ${escaped(file)}</div><div class="actions"><button data-close>No, cancel</button><button id="trust-host" class="primary">Yes, it is my machine</button></div>`, true);
+    $('#trust-host').onclick = () => action(async () => { await api('/api/hosts/trust', 'POST', {host:details.host, fingerprint:details.fingerprint}); closeModal(); await retry(); });
+  }
 
   function accountList(p) {
     const rows = p.accounts.map(a=>{
@@ -1168,19 +1188,6 @@
     };
     form.agent_id.onchange=form.profile_id.onchange=updateTier;form.privilege.onchange=updateConfirmation;updateTier();form.onsubmit=e=>{e.preventDefault();const data=formData(form);data.permanent=data.hours==='permanent';data.elevated_confirmed=form.elevated_confirmed.checked;if(data.permanent)delete data.hours;else data.hours=Number(data.hours);action(()=>api('/api/authorizations','POST',data),()=>settings('authorizations'));};}
 
-  function decisionModal(kind, item) {
-    openModal('', true, 'decision-modal');
-    window.showDecision($('#modal'), kind, item, async (path, payload, approved, panel) => {
-      await api(path, 'POST', payload);
-      if (panel.isConnected) closeModal();
-      await refresh();
-    }, closeModal);
-  }
-  function requestModal(grant) {
-    if (grant?.state === 'Pending') decisionModal('access', grant);
-  }
-  function secretModal(request) { decisionModal('secret', request); }
-  function sudoModal(request) { decisionModal('sudo', request); }
   function secretApprovals(approvals){
     openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${escaped(item.command)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
     for(const row of document.querySelectorAll('[data-approval]'))row.querySelector('button').onclick=()=>action(()=>api(`/api/secret-approvals/${row.dataset.approval}/revoke`,'POST',{}),()=>{const left=state.secretApprovals.filter(item=>item.session===selectedSession);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');});
@@ -1512,28 +1519,104 @@
   async function exportLog(id){const response=await fetch(`/api/logs/${id}/export`,{headers:{Authorization:'Bearer '+token}});if(!response.ok){toast('Export failed',true);return;}const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`hilait-${id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
   function deleteLog(id){rememberLogs(id);confirmDialog('Delete session log','Its recorded evidence and review will be permanently removed.','Delete log',()=>api(`/api/logs/${id}`,'DELETE'),showLogs);}
 
-  function eventStream(){eventsSocket?.close();const socket=new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/events`);eventsSocket=socket;socket.onopen=()=>socket.send(JSON.stringify({type:'auth',token}));socket.onmessage=async event=>{const data=JSON.parse(event.data);if(data.type==='state'){state=data.state;render();return;}if(data.type==='review_progress'){onReviewProgress(data);return;}if(data.type==='review_job'){onReviewJob(data);return;}if(data.type==='agent_seen'){onAgentSeen(data);return;}if(logsPage)return;await refresh();if(data.type==='secrets'&&$('#modal .settings-nav button[data-tab="secrets"]')?.classList.contains('active'))settingsTab('secrets');if(data.type==='agent_token_request') toast('Agent token request · Review in Settings → Agent Access');if(data.type.startsWith('agent_token_') && $('#modal .settings-nav button[data-tab="agents"]')?.classList.contains('active')) settingsTab('agents');// On a phone only one pane shows, so never switch away from what the user is looking at; the session
-// appears under Open sessions instead. Wider layouts keep following new sessions as before.
-const follow=(profile,session,label)=>{if(narrow()){if(session!==selectedSession)status(`${label} · see Open sessions`);return;}selectedProfile=profile;selectedSession=session;render();};
-if(data.type==='session_opened')follow(data.profile,data.session,'Session opened');if(data.type==='access'&&data.grant.state==='Approved'&&data.grant.session)follow(data.grant.profile,data.grant.session,`${data.grant.agent} connected to ${data.grant.connection}`);};socket.onclose=e=>{if(eventsSocket!==socket)return;if(e.code===4401){login();return;}setTimeout(()=>{if(token)eventStream();},2500);};}
+  // ---- The connection to Hilait. Only an answer counts: on a phone that was asleep, a dead socket still looks open. ----
+  const ANSWER_WITHIN = 4000, ASK_EVERY = 4000, TRY_EVERY = 1500;
+  const SENDS = ['.primary', '.danger', '[type="submit"]', '.agent-strip button', '#sudo-password', '#terminal-close', '.new-session', '.waiting-request'].map(part => `${part}:not(:disabled):not(.update-overlay *)`).join(',');
+  let offline = false, heartbeat = null;
+  function switchOff() { document.querySelectorAll(SENDS).forEach(button => { button.disabled = true; button.dataset.offline = ''; }); }
+  const buttonsWhileOffline = new MutationObserver(switchOff);
+  // The line takes its height from the page below it, and gets higher when the window gets narrower.
+  function measureLine() { document.body.style.setProperty('--offline', `${$('#connection-lost').offsetHeight}px`); }
+  new ResizeObserver(measureLine).observe($('#connection-lost'));
+  function setOffline(now) {
+    if (offline === now) return;
+    offline = now;
+    $('#connection-lost').classList.toggle('hidden', !now); measureLine();
+    if (now) { status(''); switchOff(); buttonsWhileOffline.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']}); return; }
+    buttonsWhileOffline.disconnect(); status('Ready');
+    document.querySelectorAll('[data-offline]').forEach(button => { button.disabled = false; delete button.dataset.offline; });
+  }
+  function connectionLost() {
+    setOffline(true);
+    const old = eventsSocket; eventsSocket = null; old?.close();
+    clearTimeout(heartbeat); heartbeat = setTimeout(() => { if (token) eventStream(); }, TRY_EVERY);
+  }
+  /** Ask Hilait for an answer now, or try again now if there is no connection. */
+  function askHilait() {
+    if (!token || !eventsSocket) { if (offline && token) { clearTimeout(heartbeat); eventStream(); } return; }
+    if (eventsSocket.readyState !== 1) return;
+    eventsSocket.send(JSON.stringify({type: 'ping'}));
+    clearTimeout(heartbeat); heartbeat = setTimeout(connectionLost, ANSWER_WITHIN);
+  }
+  const awake = () => { if (document.visibilityState === 'visible') askHilait(); };
+  document.addEventListener('visibilitychange', awake);
+  for (const event of ['online', 'offline', 'pageshow']) window.addEventListener(event, awake);
+  function eventStream() {
+    const before = eventsSocket; eventsSocket = null; before?.close();
+    const socket = new WebSocket(`${location.protocol==='https:'?'wss':'ws'}://${location.host}/ws/events`); eventsSocket = socket;
+    clearTimeout(heartbeat); heartbeat = setTimeout(connectionLost, ANSWER_WITHIN);
+    socket.onopen = () => socket.send(JSON.stringify({type:'auth', token}));
+    socket.onmessage = async event => {
+      if (eventsSocket !== socket) return;
+      clearTimeout(heartbeat); heartbeat = setTimeout(askHilait, ASK_EVERY);
+      const data = JSON.parse(event.data);
+      if (data.type === 'pong') return;
+      if (data.type === 'state') {
+        const back = offline; setOffline(false); state = data.state;
+        if (back && terminal) { terminalSocket?.close(); terminal.sessionId = null; }  // its connection is gone too: open it again
+        if (back || JSON.stringify(state) !== drawn) render();
+        return;
+      }
+      try { await onEvent(data); } catch (error) { if (error.status === 401 || error.status === 423) await showSignIn(); else if (!error.offline) throw error; }
+    };
+    socket.onclose = event => { if (eventsSocket !== socket) return; if (event.code === 4401) { clearTimeout(heartbeat); eventsSocket = null; setOffline(false); login(); return; } connectionLost(); };
+  }
+  async function onEvent(data) {
+    if (data.type === 'review_progress') { onReviewProgress(data); return; }
+    if (data.type === 'review_job') { onReviewJob(data); return; }
+    if (data.type === 'agent_seen') { onAgentSeen(data); return; }
+    if (logsPage) return;
+    await refresh(true);
+    if (data.type === 'secrets' && $('#modal .settings-nav button[data-tab="secrets"]')?.classList.contains('active')) settingsTab('secrets');
+    if (data.type.startsWith('agent_token_') && $('#modal .settings-nav button[data-tab="agents"]')?.classList.contains('active')) settingsTab('agents');
+    // On a phone only one pane shows, so never switch away from what the user is looking at; the session
+    // appears under Open sessions instead. Wider layouts keep following new sessions as before.
+    const follow = (profile, session, label) => { if (narrow()) { if (session !== selectedSession) status(`${label} · see Open sessions`); return; } selectedProfile = profile; selectedSession = session; render(); };
+    if (data.type === 'session_opened') follow(data.profile, data.session, 'Session opened');
+    if (data.type === 'access' && data.grant.state === 'Approved' && data.grant.session) follow(data.grant.profile, data.grant.session, `${data.grant.agent} connected to ${data.grant.connection}`);
+  }
+  const shownPage=()=>['login','setup','workspace'].some(id=>!$('#'+id).classList.contains('hidden'));
   function showPage(name){for(const id of ['login','setup','workspace'])$('#'+id).classList.toggle('hidden',id!==name);}
   // Sign-in page. Hilait is also unlocked here: after a restart its data cannot be read until a passkey is used.
   async function showSignIn(message=''){
-    let mode=null;try{mode=await rawApi('/api/auth/mode');}catch(error){message=error.message;}
+    clearTimeout(heartbeat);const old=eventsSocket;eventsSocket=null;old?.close();
+    // A form that is open comes back after the sign-in, without what is secret in it.
+    if(!logsPage){$('#modal-backdrop').classList.add('signed-out');$('#modal').querySelectorAll('input[type="password"],.masked,input[type="file"]').forEach(box=>{box.value='';});}
+    let mode=null;try{mode=await rawApi('/api/auth/mode');}catch(error){
+      if(error.offline){if(!shownPage())showPage('login');$('#passkey-login').classList.add('hidden');setOffline(true);heartbeat=setTimeout(()=>showSignIn(message),TRY_EVERY);return;}
+      message=error.message;}
+    setOffline(false);
     const here=mode?.origins.includes(location.origin),supported=window.HilaitPasskey.supported(),button=$('#passkey-login');
     if(logsPage){$('#modal-backdrop').classList.add('hidden');$('#modal').innerHTML='';}
     showPage('login');$('#login-error').textContent=message;button.classList.toggle('hidden',!(mode?.configured&&here&&supported));
     if(!mode)return;
-    $('#login-title').textContent=!mode.configured?'Hilait is not set up yet':mode.locked?'Hilait is locked':'Sign in to Hilait';
+    $('#login-title').textContent=!mode.configured?'Hilait is not set up yet':mode.locked?'Hilait restarted':'Sign in to Hilait';
     $('#login-copy').textContent=!mode.configured?'Open the setup link that Hilait printed on the server when it started. It works for 15 minutes; restart Hilait to get a new one.':
       !here?`Your passkeys work at ${mode.origins.join(' or ')}. Open Hilait there.`:!supported?window.HilaitPasskey.UNSUPPORTED:
-      mode.locked?'It restarted, so its data stays encrypted until you sign in with your passkey. Agents cannot connect until then.':'Use your passkey to continue.';
+      mode.locked?'Unlock it with your passkey, so that agents can ask again. Requests from before the restart are gone. Ask the agent to send them again.':'Use your passkey to continue.';
     button.textContent=mode.locked?'Unlock with passkey':'Sign in with passkey';if(!button.classList.contains('hidden'))button.focus();
   }
   async function login(){
     if(!token){await showSignIn();return;}
-    try{await refresh();if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}}
-    catch(error){await showSignIn(error.status===401||error.status===423?'':error.message);}
+    try{await refresh();if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
+    catch(error){if(error.offline){setOffline(true);clearTimeout(heartbeat);heartbeat=setTimeout(login,TRY_EVERY);return;}await showSignIn(error.status===401||error.status===423?'':error.message);}
+  }
+  function openPendingPlace(){
+    const place=pendingPlace;pendingPlace=null;
+    if(place.watch){const session=state.sessions.find(item=>item.id===place.watch);if(session)openSession(session);return;}
+    const profile=state.profiles.find(item=>item.id===place.machine);if(!profile)return;
+    const account=profile.accounts.find(item=>item.id===place.account);
+    if(profile.check==='ready'&&account)accountEditor(profile,account);else machineSheet(profile,account?.id);
   }
   async function signedIn(session){token=session;sessionStorage.setItem('hilait-token',token);await login();}
   $('#passkey-login').onclick=async()=>{$('#login-error').textContent='';const button=$('#passkey-login');button.disabled=true;try{await signedIn((await window.HilaitPasskey.signIn(rawApi)).session);}catch(error){$('#login-error').textContent=error.message;}finally{button.disabled=false;}};

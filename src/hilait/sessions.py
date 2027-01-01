@@ -21,24 +21,45 @@ from .storage import Audit, Store, utc_now
 
 
 class HostKeyApprovalNeeded(Exception):
-    def __init__(self, host: str, fingerprint: str, previous: str | None) -> None:
+    def __init__(self, host: str, fingerprint: str, previous: str | None, key_type: str = "") -> None:
         super().__init__(f"Verify server key for {host}: {fingerprint}")
-        self.host, self.fingerprint, self.previous = host, fingerprint, previous
+        self.host, self.fingerprint, self.previous, self.key_type = host, fingerprint, previous, key_type
 
 
 class SSHConnectionError(Exception):
-    """The machine could not be reached or refused the login (reported as HTTP 502)."""
+    """The machine could not be reached or refused the login (reported as HTTP 502).
+
+    `code` tells the page which of the two it was: "unreachable" or "login". It is empty for anything else.
+    """
+
+    def __init__(self, message: str, code: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SavedLoginUnusable(ValueError):
+    """The saved key cannot be used as it is, for example because its passphrase is not saved."""
+
+    code = "login"
 
 
 def _connection_problem(name: str, exc: BaseException) -> SSHConnectionError:
     # Names only: hostnames and usernames never appear in messages agents might relay.
     if isinstance(exc, paramiko.AuthenticationException):
-        return SSHConnectionError(f"{name} rejected the SSH login. Check the saved credentials.")
+        return SSHConnectionError(f"{name} rejected the SSH login. Check the saved credentials.", "login")
     if isinstance(exc, (TimeoutError, socket.timeout)):
-        return SSHConnectionError(f"{name} did not answer within 20 seconds. It may be off, rebooting or unreachable.")
+        return SSHConnectionError(f"{name} did not answer within 20 seconds. It may be off, rebooting or unreachable.", "unreachable")
     if isinstance(exc, ConnectionRefusedError) or "Unable to connect" in str(exc):
-        return SSHConnectionError(f"{name} refused the SSH connection. Its SSH service may not be running.")
-    return SSHConnectionError(f"Could not open an SSH session on {name}: {type(exc).__name__}: {exc}".rstrip(": "))
+        return SSHConnectionError(f"{name} refused the SSH connection. Its SSH service may not be running.", "unreachable")
+    # Paramiko words these two only in the message: nothing is saved to sign in with, and nothing useful answered.
+    code = ("login" if "No authentication methods" in str(exc) else
+            "unreachable" if isinstance(exc, (OSError, EOFError)) or "protocol banner" in str(exc) else "")
+    return SSHConnectionError(f"Could not open an SSH session on {name}: {type(exc).__name__}: {exc}".rstrip(": "), code)
+
+
+def endpoint(profile: dict) -> str:
+    """The name under which the fingerprint of a machine is saved."""
+    return f"[{profile['host'].lower()}]:{int(profile.get('port', 22))}"
 
 
 PROBE_TIMEOUT = 5.0
@@ -81,15 +102,15 @@ async def probe_ssh(name: str, host: str, port: int, timeout: float = PROBE_TIME
 
 
 class _TrustPolicy(paramiko.MissingHostKeyPolicy):
-    def __init__(self, store: Store, host: str, port: int) -> None:
-        self.store, self.host, self.port = store, host, port
+    def __init__(self, store: Store, endpoint: str) -> None:
+        self.store, self.endpoint = store, endpoint
 
     def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
         fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
-        endpoint = f"[{self.host.lower()}]:{self.port}"
-        previous = self.store.read("known-hosts.json", {}).get(endpoint)
+        previous = self.store.read("known-hosts.json", {}).get(self.endpoint)
         if previous != fingerprint:
-            raise HostKeyApprovalNeeded(endpoint, fingerprint, previous)
+            kind = key.get_name().removeprefix("ssh-").split("-")[0]  # as in the name of the file on the machine
+            raise HostKeyApprovalNeeded(self.endpoint, fingerprint, previous, kind)
 
 
 @dataclass
@@ -147,10 +168,18 @@ class SessionManager:
         self.hiding = hiding or Hiding()
         self._noticed: set[tuple[str, str, str]] = set()
         self.sessions: dict[str, Session] = {}
+        self.changed: dict[str, str] = {}  # machines that showed another fingerprint -> the one that was saved then
         self.on_close: Callable[[Session], None] | None = None
 
-    async def open(self, profile: dict, *, secret: str | None = None, owner: str = "You",
-                   purpose: str = "Manual session", grant_id: str | None = None) -> Session:
+    def readiness(self, profile: dict, hosts: dict | None = None) -> str:
+        """Whether agents may ask for this machine: "ready", "unchecked" (no fingerprint was ever confirmed), or
+        "changed" (it showed another fingerprint than the confirmed one, and the owner has not checked it since)."""
+        hosts = self.store.read("known-hosts.json", {}) if hosts is None else hosts
+        known = hosts.get(endpoint(profile))
+        return "unchecked" if not known else "changed" if self.changed.get(endpoint(profile)) == known else "ready"
+
+    async def _connect(self, profile: dict, secret: str | None, shell: bool):
+        """Sign in, and open a terminal if `shell`. The login is sent only after the fingerprint was compared."""
         credential = secret if secret is not None else self.store.decrypt(profile.get("secret"))
         key_data = profile.get("private_key_data")
         auth_method = profile.get("auth_method", "key" if profile.get("private_key") or key_data else "password")
@@ -162,11 +191,13 @@ class SessionManager:
             try:
                 pkey = await asyncio.to_thread(load_private_key, self.store.decrypt(key_data), credential or None)
             except KeyPassphraseNeeded as exc:
-                raise ValueError("This connection's private key is encrypted. Enter its passphrase to connect.") from exc
+                raise SavedLoginUnusable("This connection's private key is encrypted. Enter its passphrase to connect.") from exc
+            except ValueError as exc:
+                raise SavedLoginUnusable(str(exc)) from exc
 
-        def connect() -> tuple[paramiko.SSHClient, paramiko.Channel]:
+        def connect() -> tuple[paramiko.SSHClient, paramiko.Channel | None]:
             client = paramiko.SSHClient()
-            client.set_missing_host_key_policy(_TrustPolicy(self.store, profile["host"], int(profile.get("port", 22))))
+            client.set_missing_host_key_policy(_TrustPolicy(self.store, endpoint(profile)))
             try:
                 client.connect(profile["host"], port=int(profile.get("port", 22)), username=profile["username"],
                                password=(credential or None) if auth_method == "password" else None,
@@ -174,6 +205,8 @@ class SessionManager:
                                pkey=pkey,
                                key_filename=profile.get("private_key") if auth_method == "key" and pkey is None else None,
                                allow_agent=False, look_for_keys=False, timeout=20, auth_timeout=20, banner_timeout=20)
+                if not shell:
+                    return client, None
                 # The session uses the account's own login shell, exactly as `ssh` would.
                 channel = client.invoke_shell(term="xterm-256color", width=100, height=30)
                 channel.settimeout(1)
@@ -188,7 +221,23 @@ class SessionManager:
                 client.close()
                 raise
 
-        client, channel = await asyncio.to_thread(connect)
+        try:
+            connected = await asyncio.to_thread(connect)
+        except HostKeyApprovalNeeded as exc:
+            if exc.previous:
+                self.changed[exc.host] = exc.previous
+            raise
+        self.changed.pop(endpoint(profile), None)
+        return connected
+
+    async def check(self, profile: dict) -> None:
+        """Compare the fingerprint and try the saved login. No terminal is opened and nothing runs on the machine."""
+        client, _ = await self._connect(profile, None, shell=False)
+        await asyncio.to_thread(client.close)
+
+    async def open(self, profile: dict, *, secret: str | None = None, owner: str = "You",
+                   purpose: str = "Manual session", grant_id: str | None = None) -> Session:
+        client, channel = await self._connect(profile, secret, shell=True)
         session = Session(str(uuid.uuid4()), profile.copy(), owner, purpose, client, channel, grant_id=grant_id)
         self.sessions[session.id] = session
         self.audit.write("session_opened", session.context(), {"endpoint": f"{profile['host']}:{profile.get('port', 22)}"})

@@ -227,8 +227,8 @@ def test_phone_session_navigation_is_wired():
     root = Path(__file__).resolve().parents[1] / "src/hilait/static"
     script, page = (root / "app.js").read_text(encoding="utf-8"), (root / "index.html").read_text(encoding="utf-8")
     assert 'id="open-sessions"' in page and 'id="open-session-list"' in page
-    for marker in ("function renderOpenSessions()", "function machineSheet(profile)", "if (open) machineSheet(profile); else connect(profile.id)",
-                   "'+ New session'", "if(narrow())"):
+    for marker in ("function renderOpenSessions()", "function machineSheet(profile, ", "if (open) machineSheet(profile); else connect(profile.id)",
+                   "'+ New session'", "if (narrow())"):
         assert marker.replace("'+ New session'", "+ New session") in script, marker
 
 

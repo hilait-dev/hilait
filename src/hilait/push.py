@@ -227,19 +227,19 @@ class WebPush:
     @staticmethod
     def _target(item: dict) -> str:
         machine = item["connection"]
-        return f"the {item['account']} account on {machine}" if item.get("multipleAccounts") else machine
+        return f"{item['account']} on {machine}" if item.get("multipleAccounts") else machine
 
     async def notify_sudo(self, item: dict) -> None:
         command = item.get("command", "")
         await self.notify("sudo_request", {"grant": item.get("grant"), "agent": item.get("agent"),
                                            "connection": item.get("connection")},
-                          title=f"{item['agent']} wants sudo on {self._target(item)}",
+                          title=f"{item['agent']} wants to run a sudo command on {self._target(item)}",
                           body=(command[:200] + ("…" if len(command) > 200 else "")) + (f"\n{item['reason'][:160]}" if item.get("reason") else ""),
                           url=f"/approve/sudo/{item['id']}", tag=f"sudo-{item['id']}")
 
     async def notify_secret(self, item: dict) -> None:
         names = ", ".join(entry["name"] for entry in item["secrets"])
-        admin = " as administrator" if item.get("sudo") else ""
+        admin = " with sudo" if item.get("sudo") else ""
         await self.notify("secret_request", {"grant": item.get("grant"), "agent": item.get("agent")},
                           title=f"{item['agent']} wants to use {names}{admin} on {self._target(item)}",
                           body=item['purpose'][:200], url=f"/approve/secret/{item['id']}", tag=f"secret-{item['id']}")

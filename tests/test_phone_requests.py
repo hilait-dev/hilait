@@ -59,8 +59,8 @@ async def test_only_name_an_account_when_there_is_a_choice(tmp_path, unlock):
     purpose = "Check the final movie for missing frames and report the number of files in the output folder."
     one = await rt.agents.request(agent, "one", purpose)
     two = await rt.agents.request(agent, "two", purpose)
-    assert one.notification_title() == "Frame Finch wants access to Studio."
-    assert two.notification_title() == "Frame Finch wants the default account normal on Studio."
+    assert one.notification_title() == "Frame Finch wants to use Studio"
+    assert two.notification_title() == "Frame Finch wants to use normal on Studio"
     assert not one.public()["multipleAccounts"] and two.public()["multipleAccounts"]
 
 

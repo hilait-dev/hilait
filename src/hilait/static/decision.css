@@ -25,16 +25,13 @@
 .decision fieldset label:has(:checked) { color:var(--accent); border-color:var(--accent); background:var(--accent-soft); }
 .decision .caution { color:var(--warning); background:var(--warning-soft); border-radius:8px; padding:12px; }
 .decision .decision-error { color:var(--danger); }
-.decision-error:empty { display:none; }
-.decision-actions { flex:none; display:grid; grid-template-columns:1fr 1fr; gap:12px;
+.decision-error:empty, .decision [hidden] { display:none; }
+.decision.blocked :is(fieldset,.confirm) { display:none; }
+.decision-actions { flex:none; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px;
   padding:12px 16px max(16px,env(safe-area-inset-bottom)); border-top:1px solid var(--line); }
 .decision-actions button { font:650 15px/1.3 var(--font-sans); min-height:52px; padding:8px 4px; }
 .decision-actions button.danger { background:transparent; color:var(--danger); border-color:var(--danger); }
 .decision-actions button.danger:hover { background:var(--danger-soft); }
-#modal.decision-modal { padding:0; width:min(480px,100%); height:min(680px,90dvh); position:relative; overflow:hidden; }
-.decision-modal .dismiss { position:absolute; right:4px; top:4px; width:44px; height:44px; padding:0; background:var(--panel); border:none; font-size:22px; }
-.decision-modal h1 { padding-right:36px; }
-@media(max-width:540px) {
-  #modal-backdrop:has(.decision-modal) { padding:0; }
-  #modal.decision-modal { height:100dvh; max-height:100dvh; border-radius:0; }
-}
+.decision { position:relative; }
+.decision .dismiss { position:absolute; right:4px; top:max(8px,env(safe-area-inset-top)); width:44px; height:44px; padding:0; color:var(--muted); background:var(--panel); border:none; font-size:22px; }
+.decision h1 { padding-right:36px; }
