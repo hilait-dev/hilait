@@ -174,9 +174,10 @@ async def test_the_owner_learns_exactly_why_the_check_failed(setup, monkeypatch)
         server = await asyncio.start_server(answers, "127.0.0.1", 0)
         assert await why(port=server.sockets[0].getsockname()[1]) == "not_ssh"
         server.close()
-    with socket.socket() as closed:
-        closed.bind(("127.0.0.1", 0))
-        assert await why(port=closed.getsockname()[1]) == "refused"
+    with socket.socket() as free:
+        free.bind(("127.0.0.1", 0))
+        port = free.getsockname()[1]
+    assert await why(port=port) == "refused"  # closed first: macOS says nothing for a port that is only reserved
 
     def fails(problem):
         def connect(*args, **kwargs):
