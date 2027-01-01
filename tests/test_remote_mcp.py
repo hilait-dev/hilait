@@ -162,8 +162,11 @@ async def test_hosted_mcp_full_agent_flow(hosted):
                 assert status["state"] == "Approved"
                 written = _result(await session.call_tool("terminal_write", {"access": grant["access"], "text": "status\n"}))
                 assert "cursor" in written["output"]
-                refused = await session.call_tool("files", {"access": grant["access"], "action": "list", "path": "/"})
-                assert refused.is_error and "file access was not requested" in refused.content[0].text
+                listing = await session.call_tool("files", {"access": grant["access"], "action": "list", "path": "/"})
+                assert _result(listing)["entries"] == []
+                files = {"access": grant["access"], "path": "/message"}
+                assert _result(await session.call_tool("files", dict(files, action="write", text="Hello")))["written"] == 5
+                assert _result(await session.call_tool("files", dict(files, action="read")))["text"] == "Hello"
                 denied = await session.call_tool("access_status", {"access": "not-a-grant"})
                 assert denied.is_error and "Unknown access" in denied.content[0].text
                 _result(await session.call_tool("release_access", {"access": grant["access"], "closeConnection": True}))

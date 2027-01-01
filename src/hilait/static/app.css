@@ -733,3 +733,6 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 @media(max-width:760px){
   .settings-nav strong,.settings-nav strong:first-child {display:flex;align-items:center;padding:0 6px;white-space:nowrap}
 }
+
+#previous-transfers {padding:12px;background:var(--accent-soft);overflow-wrap:anywhere}
+#previous-transfers button {display:block;margin-top:6px}

@@ -35,13 +35,9 @@ async def test_security_headers_and_body_limits(tmp_path, unlock):
         assert response.status_code == 413
         # Normal JSON bodies still work after the middleware replays them.
         assert (await client.post("/api/auth/passkey/verify", json={"passkey": {}})).status_code == 403
-        # Administrator transfer uploads stream past the JSON limit.
-        runtime.transfers.update_settings(str(tmp_path / "transfers"))
-        (tmp_path / "transfers" / "a").mkdir(mode=0o700)
         big = await client.post("/api/transfers/file", params={"path": "a/big.bin"}, headers=headers,
                                 content=b"y" * (MAX_BODY_BYTES + 1024))
-        assert big.status_code == 200, big.text
-        assert big.json()["size"] == MAX_BODY_BYTES + 1024
+        assert big.status_code == 413
 
 
 def test_both_pages_load_the_password_eye():

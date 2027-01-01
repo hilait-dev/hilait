@@ -93,8 +93,6 @@
       panel.id = 'request-form';
       panel.dataset.access = item.access;
       add(body, 'small', item.sudoAvailable ? 'Can request sudo through Hilait' : 'Hilait sudo requests unavailable');
-      if (item.fileAccess === 'Remote') add(body, 'small', 'Includes file tools on this machine.');
-      if (item.fileAccess === 'LocalTransfers') add(body, 'small', 'Includes file tools and a transfer folder on the Hilait server.');
       choices(body, [['once','This once'],['hour','One hour'],['permanent','Until I revoke it']]);
       if (item.extra_checks) {
         const label = add(body, 'label', '', 'caution');

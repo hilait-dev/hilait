@@ -69,8 +69,7 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
         assert sudo["exitCode"] == 0
         assert "managed sudo succeeded" in sudo["output"]
         assert pending.state == "Approved"
-        with pytest.raises(PermissionError, match="file"):
-            runtime.agents.owned(agent, pending.id, active=True, files=True)
+        assert runtime.agents.owned(agent, pending.id, active=True, files=True) is pending
         runtime.agents.change(pending,"Paused","Test pause")
         with pytest.raises(PermissionError):
             runtime.agents.owned(agent,pending.id,active=True)

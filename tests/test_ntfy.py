@@ -47,7 +47,7 @@ async def test_ntfy_settings_delivery_and_protected_decision(tmp_path, monkeypat
         payload = sent[1][1]
         assert payload["topic"] == "hilait-private"
         assert "Reviewer agent" in payload["title"]
-        assert "Files: Remote" in payload["message"]
+        assert "Files:" not in payload["message"]
         assert "hidden-user" not in str(payload)
         assert payload["actions"][0]["url"] == f"https://hilait.example/approve/{grant.id}?choice=approve"
         assert payload["actions"][1]["url"] == f"https://hilait.example/approve/{grant.id}?choice=reject"

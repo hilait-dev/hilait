@@ -207,7 +207,7 @@ async def test_extend_authorization_can_become_permanent(tmp_path, unlock):
 
 
 @pytest.mark.asyncio
-async def test_change_authorization_file_access(tmp_path, unlock, monkeypatch):
+async def test_permanent_approval_ignores_old_file_choices(tmp_path, unlock, monkeypatch):
     app = create_app(tmp_path)
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
@@ -226,33 +226,17 @@ async def test_change_authorization_file_access(tmp_path, unlock, monkeypatch):
     purpose = "Inspect a known fixture for the approved maintenance task and report the result clearly."
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        assert (await client.post(endpoint, json={"file_access": "Remote"})).status_code == 401
-        assert (await client.post(endpoint, headers=headers, json={"file_access": "Invalid"})).status_code == 400
-        assert runtime.agents.active_authorization(agent["id"], profile["id"])["file_access"] == "None"
-        await runtime.agents.request(agent, profile["id"], purpose, "Remote")
-        assert auto_approved == []
-
-        remote = await client.post(endpoint, headers=headers, json={"file_access": "Remote"})
-        assert remote.status_code == 200, remote.text
-        assert remote.json()["file_access"] == "Remote"
-        await runtime.agents.request(agent, profile["id"], purpose, "Remote")
-        assert len(auto_approved) == 1
-
-        # The transfer folder is chosen by Hilait at approval time, never typed.
-        local = await client.post(endpoint, headers=headers, json={"file_access": "LocalTransfers"})
-        assert local.status_code == 200, local.text
-        assert "local_folder" not in local.json()
-        assert runtime.store.read("authorizations.json", [])[0]["file_access"] == "LocalTransfers"
-
-        off = await client.post(endpoint, headers=headers, json={"file_access": "None"})
-        assert off.status_code == 200, off.text
-        assert "local_folder" not in off.json()
-        assert runtime.agents.active_authorization(agent["id"], profile["id"])["file_access"] == "None"
-        assert any(record["kind"] == "automatic_approval_file_access_changed"
-                   for record in runtime.audit.records())
-
+        assert (await client.post(endpoint, json={"file_access": "Remote"})).status_code == 404
+        runtime.store.write("authorizations.json", [dict(authorization, file_access="None")])
+        for old in ("LocalTransfers", "None", "Remote"):
+            assert (await client.post(endpoint, headers=headers, json={"file_access": old})).status_code == 404
+            grant = await runtime.agents.request(agent, profile["id"], purpose, old)
+            assert grant.file_access == "Remote" and grant.id in auto_approved
+            grant.state = "Closed"
+        assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == authorization["id"]
         runtime.agents.revoke_authorization(authorization["id"])
-        assert (await client.post(endpoint, headers=headers, json={"file_access": "Remote"})).status_code == 404
+        grant = await runtime.agents.request(agent, profile["id"], purpose, "Remote")
+        assert grant.state == "Pending" and grant.id not in auto_approved
 
 
 @pytest.mark.asyncio

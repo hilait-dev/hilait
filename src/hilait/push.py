@@ -215,7 +215,7 @@ class WebPush:
     async def notify_pending(self, grant) -> None:
         preview = grant.purpose[:180].strip() + ("…" if len(grant.purpose) > 180 else "")
         await self.notify("access_request", grant.context(), title=grant.notification_title(),
-                          body=f"{preview}\nFiles: {grant.file_access}", url=f"/approve/{grant.id}", tag=f"request-{grant.id}")
+                          body=preview, url=f"/approve/{grant.id}", tag=f"request-{grant.id}")
 
     async def notify_agent_token(self, request: dict) -> None:
         reason = request["reason"][:160].strip() + ("…" if len(request["reason"]) > 160 else "")

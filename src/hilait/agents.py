@@ -13,10 +13,8 @@ from . import accounts as logins
 from .files import FileService
 from .sessions import SessionManager, SSHConnectionError, probe_ssh
 from .storage import Audit, Store, utc_now
-from .transfers import TransferArea
 
 LOG = logging.getLogger(__name__)
-SCOPES = {"None": 0, "Remote": 1, "LocalTransfers": 2}
 ENDED = {"Denied", "Expired", "Revoked", "Closed"}
 AGENT_WARNING = ("NO SHENANIGANS. Hilait records agent activity for review. Obfuscated or concealed "
                  "activity will be flagged, and suspicious activity or low review scores can revoke your "
@@ -60,7 +58,6 @@ class Grant:
     requested_utc: str = field(default_factory=utc_now)
     state: str = "Pending"
     session_id: str | None = None
-    local_folder: str | None = None
     last_activity: float = field(default_factory=time.monotonic)
     human_controlled: bool = False
     active_ops: int = 0
@@ -82,7 +79,7 @@ class Grant:
                 "connection": self.connection, "profile": self.profile_id,
                 "purpose": self.purpose, "fileAccess": self.file_access, "privilege": self.privilege,
                 "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks,
-                "state": self.state, "session": self.session_id, "localFolder": self.local_folder,
+                "state": self.state, "session": self.session_id,
                 "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo,
                 "multipleAccounts": self.multiple_accounts,
                 "sudoAvailable": self.sudo_available and self.state not in ENDED}
@@ -96,10 +93,8 @@ class Grant:
 
 
 class AgentRuntime:
-    def __init__(self, store: Store, audit: Audit, sessions: SessionManager, files: FileService,
-                 transfers: TransferArea | None = None) -> None:
+    def __init__(self, store: Store, audit: Audit, sessions: SessionManager, files: FileService) -> None:
         self.store, self.audit, self.sessions, self.files = store, audit, sessions, files
-        self.transfers = transfers or TransferArea(store, audit)
         self.grants: dict[str, Grant] = {}
         self.blocked = {}
         self.lock = asyncio.Lock()
@@ -215,7 +210,7 @@ class AgentRuntime:
                     and (item.get("permanent") or item.get("expires_utc")
                          and datetime.fromisoformat(item["expires_utc"]) > now)):
                 row = logins.account(profile, tier)
-                active.append(dict(item, connection=profile["name"], account=row["name"], extra_checks=row["extra_checks"]))
+                active.append(dict(item, file_access="Remote", connection=profile["name"], account=row["name"], extra_checks=row["extra_checks"]))
         return active
 
     def active_authorization(self, agent_id: str, profile_id: str, privilege: str | None = None) -> dict | None:
@@ -229,8 +224,8 @@ class AgentRuntime:
 
     def create_authorization(self, agent_id: str, profile_id: str, hours: float | None, scope: str,
                              *, permanent: bool = False, privilege: str | None = None) -> dict:
-        if (not permanent and (hours is None or not 0 < hours <= 8760)) or scope not in SCOPES:
-            raise ValueError("Choose a period up to 365 days and a valid file scope.")
+        if (not permanent and (hours is None or not 0 < hours <= 8760)):
+            raise ValueError("Choose a period up to 365 days.")
         profile = self.store.profile(profile_id)
         tier = resolve_privilege(profile, privilege)
         if self.active_authorization(agent_id, profile_id, tier):
@@ -243,7 +238,7 @@ class AgentRuntime:
                 "connection": profile["name"], "expires_utc": None if permanent else (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(),
                 "permanent": permanent, "privilege": tier, "account": logins.account(profile, tier)["name"],
                 "credential_revision": credential_revision(profile, tier),
-                "file_access": scope, "revoked": False}
+                "file_access": "Remote", "revoked": False}
         items = self.authorizations()
         items.append(item)
         self.audit.write("automatic_approval_enabled", {"agentId": agent_id, "profile": profile_id}, item)
@@ -274,24 +269,6 @@ class AgentRuntime:
             start = max(datetime.now(timezone.utc), datetime.fromisoformat(item["expires_utc"]))
             item["expires_utc"] = (start + timedelta(hours=hours)).isoformat()
         self.audit.write("automatic_approval_extended", {"agentId": item["agent_id"], "profile": item["profile_id"]}, item)
-        self.store.write("authorizations.json", items)
-        self._notify({"type": "authorizations"})
-        return item
-
-    def change_authorization_file_access(self, authorization_id: str, scope: str) -> dict:
-        if not isinstance(scope, str) or scope not in SCOPES:
-            raise ValueError("Choose a valid file access level.")
-        if authorization_id not in {item["id"] for item in self.active_authorizations()}:
-            raise KeyError("Active authorization not found.")
-        items = self.authorizations()
-        item = next(item for item in items if item["id"] == authorization_id)
-        previous = {"file_access": item["file_access"]}
-        item["file_access"] = scope
-        item.pop("local_folder", None)
-        self.audit.write("automatic_approval_file_access_changed",
-                         {"agentId": item["agent_id"], "profile": item["profile_id"]},
-                         {"authorizationId": item["id"], "previous": previous,
-                          "current": {"file_access": item["file_access"]}})
         self.store.write("authorizations.json", items)
         self._notify({"type": "authorizations"})
         return item
@@ -328,9 +305,11 @@ class AgentRuntime:
         if profile.get("unverified"):
             raise PermissionError("The owner must verify this machine in Hilait first.")
         tier = resolve_privilege(profile, privilege)
+        # Pre-upgrade clients can still send any of the old choices. No local folder is granted.
+        scope = "Remote"
         purpose = purpose.strip()
-        if not 80 <= len(purpose) <= 8000 or scope not in SCOPES:
-            raise ValueError("State a detailed purpose (80–8000 characters) and valid file access.")
+        if not 80 <= len(purpose) <= 8000:
+            raise ValueError("State a detailed purpose (80–8000 characters).")
         if sum(g.state == "Pending" for g in self.grants.values()) >= 20 or sum(g.state == "Pending" and g.agent_id == agent["id"] for g in self.grants.values()) >= 3:
             raise ValueError("Too many pending requests.")
         # Fail fast: do not ask the human to approve access to a machine that cannot be reached.
@@ -352,7 +331,7 @@ class AgentRuntime:
         self.grants[grant.id] = grant
         self._notify({"type": "request", "grant": grant.public()})
         authorization = self.active_authorization(agent["id"], profile_id, tier)
-        if authorization and SCOPES[scope] <= SCOPES[authorization["file_access"]]:
+        if authorization:
             try:
                 await self.approve(grant.id)
             except Exception as exc:
@@ -380,10 +359,6 @@ class AgentRuntime:
             raise PermissionError(f"Access is {grant.state}; wait for or obtain human approval.")
         if active and grant.waiting_for_sudo:
             raise PermissionError("A sudo request or a command with a secret is still waiting for a decision or running.")
-        if files and SCOPES[grant.file_access] < SCOPES["Remote"]:
-            raise PermissionError("Remote file access was not requested and approved.")
-        if local and grant.file_access != "LocalTransfers":
-            raise PermissionError("Server-folder transfers (LocalTransfers) were not requested and approved.")
         if active:
             grant.last_activity = time.monotonic()
         return grant
@@ -406,9 +381,6 @@ class AgentRuntime:
         if saved_profile.get("unverified"):
             raise PermissionError("The owner must verify this machine in Hilait first.")
         profile = login_profile(saved_profile, grant.privilege)
-        # Hilait chooses the server-side transfer folder; nobody types a path.
-        local_folder = (self.transfers.folder_for(agent, saved_profile, grant.privilege)
-                        if grant.file_access == "LocalTransfers" else None)
         self.approving.add(grant_id)
         try:
             session = await self.sessions.open(profile, owner=grant.agent,
@@ -425,7 +397,7 @@ class AgentRuntime:
         except (KeyError, PermissionError, ValueError):
             await self.sessions.close(session.id, "Access changed while SSH was opening")
             raise PermissionError("Access changed while the SSH connection was opening.") from None
-        grant.session_id, grant.local_folder = session.id, local_folder
+        grant.session_id = session.id
         self.change(grant, "Approved", "Connection request approved by user")
         if duration_hours or permanent:
             existing = self.active_authorization(grant.agent_id, grant.profile_id, grant.privilege)

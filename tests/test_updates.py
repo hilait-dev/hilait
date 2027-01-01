@@ -147,7 +147,6 @@ def test_installer_writes_units_and_marker(tmp_path):
     (tmp_path / "units").mkdir()
     written, restart = updates_module.install_updater(
         unit="hilait.service", python="/opt/hilait-venv/bin/python", user=user, data_dir=str(tmp_path / "data"),
-        transfer_dir=str(tmp_path / "hilait-transfers"),
         health_url="http://127.0.0.1:8765/health", unit_dir=tmp_path / "units", lib_dir=tmp_path / "lib",
         config_path=tmp_path / "etc" / "updater.json", status_dir=tmp_path / "status", systemctl=False)
     path_unit = (tmp_path / "units" / "hilait-update.path").read_text(encoding="utf-8")
@@ -157,14 +156,13 @@ def test_installer_writes_units_and_marker(tmp_path):
     assert json.loads((tmp_path / "etc" / "updater.json").read_text(encoding="utf-8"))["repo"] == "hilait-dev/Hilait"
     assert (tmp_path / "lib" / "updater.py").read_text(encoding="utf-8") == Path(updates_module.__file__).with_name("updater.py").read_text(encoding="utf-8")
     assert json.loads((tmp_path / "status" / "updater.json").read_text(encoding="utf-8"))["updater_version"] == UPDATER_VERSION
-    assert len(written) == 5 and restart is True
-    dropin = (tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf").read_text(encoding="utf-8")
-    assert f"ReadWritePaths={tmp_path / 'hilait-transfers'}" in dropin
-    assert (tmp_path / "hilait-transfers").is_dir() and (tmp_path / "hilait-transfers").stat().st_mode & 0o777 == 0o700
+    assert len(written) == 4 and not restart
+    assert not (tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf").exists()
+    assert not (tmp_path / "hilait-transfers").exists()
     # Re-running is idempotent and needs no restart.
     assert updates_module.install_updater(
         unit="hilait.service", python="/opt/hilait-venv/bin/python", user=user, data_dir=str(tmp_path / "data"),
-        health_url="http://127.0.0.1:8765/health", transfer_dir=str(tmp_path / "hilait-transfers"),
+        health_url="http://127.0.0.1:8765/health",
         unit_dir=tmp_path / "units", lib_dir=tmp_path / "lib",
         config_path=tmp_path / "etc" / "updater.json", status_dir=tmp_path / "status", systemctl=False)[1] is False
 
@@ -181,16 +179,15 @@ def test_release_notes_are_paged_ten_at_a_time():
         assert marker in script
 
 
-def test_updater_opens_transfer_folder_before_restart_and_ignores_service_settings(tmp_path):
+def test_updater_leaves_old_transfer_folder_alone_and_ignores_service_settings(tmp_path):
     system = FakeSystem()
     # The service can write this file; the root updater must not take paths from it.
     (tmp_path / "transfer-settings.json").write_text(json.dumps({"directory": "/etc/systemd/system/evil.service.d"}))
     result = updater_for(tmp_path, system).apply()
     assert result["phase"] == "done"
-    dropin = (tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf").read_text(encoding="utf-8")
-    assert dropin.endswith(f"ReadWritePaths={tmp_path / 'transfers'}\n") and "evil" not in dropin
-    reload_at = system.commands.index(["systemctl", "daemon-reload"])
-    assert reload_at < system.commands.index(["systemctl", "restart", "hilait.service"])
+    assert not (tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf").exists()
+    assert not (tmp_path / "transfers").exists()
+    assert ["systemctl", "restart", "hilait.service"] in system.commands
 
 
 def test_updater_refreshes_itself_only_from_a_newer_copy(tmp_path, monkeypatch):

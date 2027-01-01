@@ -25,7 +25,7 @@ Paramiko) with a vanilla-JS browser UI. One server process:
 3. Lets AI agents reach those machines **only** through a token-bound MCP
    bridge (`hilait mcp`). Agents never see hostnames, usernames, or secrets.
    Every agent session needs a human-approved *grant* that states a purpose,
-   a file scope, and (on tiered machines) a privilege tier.
+   and an optional account.
 4. Records everything in an encrypted, hash-chained audit log and can have an
    LLM score each agent session for safety / purpose alignment / correctness,
    optionally auto-revoking access on low scores.
@@ -80,13 +80,13 @@ src/hilait/
   files.py         Audited SFTP operations and collision-safe copy/upload/download
   security.py      ASGI middleware: security headers (frame/sniff/referrer/permissions, HSTS over HTTPS) and 2 MiB body limit
   passkeys.py      WebAuthn: invitations, registration, sign-in, step-up checks, approval policy
-  transfers.py     Hilait-managed server transfer folders (root setting, per agent/machine/tier folders, admin browse API)
+  transfers.py     Previous folder discovery for the owner
   agents.py        Grants, tiers (legacy/normal/elevated), standing authorizations, idle timeout
   enrollment.py    Remote agent self-enrollment requests (claim secret for the agent, six-digit code the owner types to approve)
   mcp_server.py    stdio MCP bridge run on the agent's machine; forwards to /agent/{tool}. `register_agent_tools()` is shared with remote_mcp.py (its tools pass `locals()`; the wrapper drops the captured `call` key)
   remote_mcp.py    Hosted MCP endpoint at /mcp (stateless Streamable HTTP); agent bearer token per request; tools run in-process via run_agent_tool. Requests without a token reach a second server with only the two enrollment tools
   updates.py       Settings → Updates: release list (releases.json on GitHub), guarded update requests, `hilait updater install`
-  updater.py       Standalone stdlib root updater (copied to /usr/local/lib/hilait-updater): installs a release commit, adds the transfer-folder ReadWritePaths drop-in, refreshes itself from a newer shipped copy (UPDATER_VERSION), restarts, health-checks, rolls back
+  updater.py       Standalone stdlib root updater (copied to /usr/local/lib/hilait-updater): installs a release commit
   review.py        LLM activity review: evidence building, prompts, provider streaming, result validation
   review_worker.py Runs review.score() in a process of its own, one per session; both ends of the pipe
   ntfy.py          ntfy push for pending approvals and low review scores
@@ -134,7 +134,7 @@ sub-packages.
  │  audit  : Audit          ── activity-records/<shard>/<seq>.audit                │
  │  sessions: SessionManager ─ Paramiko SSHClient + PTY channel per session        │
  │  files  : FileService    ── SFTP over a session's client                        │
- │  transfers: TransferArea ── server-side transfer root and per-grant folders     │
+
  │  agents : AgentRuntime   ── grants, authorizations, idle loop, event fan-out    │
  │  enrollment: AgentEnrollment                                                    │
  │  ntfy   : NtfyNotifier   (agents.on_pending → ntfy.notify_pending)              │
@@ -258,14 +258,7 @@ whether it belongs in `BACKED_UP` there.
 **Activity log export** (`log_export.py`): generators only, so memory stays flat however large the log is;
 never collect the log in a list. The format is described in the module.
 
-**Transfer root** (outside the data dir): saved setting, else
-`HILAIT_TRANSFER_DIR` (absolute), else `<data dir>-transfers` as a sibling
-(`/var/lib/hilait-transfers` for the systemd unit, which lists it in
-`StateDirectory=`). It must be a private (0700, owned) non-symlink folder
-outside the data and activity folders. Layout:
-`<root>/<agent-slug>-<agent id[:8]>/<machine-slug>-<profile id[:8]>/<tier>`,
-each level 0700. Files there are **not encrypted**; they are ordinary files
-the agent copied or the admin staged.
+The owner can acknowledge the location of pre-upgrade files. `transfers.py` reads the old setting, environment or default without creating or serving files. `previous-transfers.enc` holds the acknowledged path.
 
 On the agent side, `hilait mcp` keeps its token/pending claim in
 `<user data>/Hilait/agent-clients/<sha256(server url)>.json` unless
@@ -371,7 +364,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
 (lost on restart; audit retains history).
 
 1. `request_access(connection, purpose, fileAccess, privilege)` — purpose
-   80–8000 chars; scope `None < Remote < LocalTransfers`; ≤3 pending per
+   80–8000 chars; ≤3 pending per
    agent, ≤20 total. Audited as `access_requested`.
    Before the grant is created, `AgentRuntime.request` awaits `self.probe`
    (`sessions.probe_ssh`: TCP connect + `SSH-` banner, 5 s each, no
@@ -380,7 +373,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    a grant or notifying anyone. `tests/conftest.py` replaces the probe with a
    no-op unless a test is marked `real_probe`.
 2. If an active standing authorization exists for (agent, machine, tier)
-   with a scope ≥ requested, it auto-approves.
+   it auto-approves regardless of the former file scope.
 3. Otherwise the UI shows the request and ntfy (if enabled) sends
    approve/deny links to `/approve/{grant_id}`. The live `request` event pops
    the dialog; `renderPendingRequests()` in app.js also shows the
@@ -390,10 +383,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    and every 5 s via `expire_pending()` in `idle_loop`.
 4. Approval (`AgentRuntime.approve`) opens a **new** SSH session for that
    grant (never reuses or promotes one), re-validates permissions and
-   `credential_revision` after the connection opens (race guard). For
-   `LocalTransfers` it calls `TransferArea.folder_for(agent, profile, tier)`
-   to create/reuse the grant's server folder (never a typed path) and stores
-   it as `grant.local_folder` (agent sees `localFolder`). It optionally
+   `credential_revision` after the connection opens (race guard). It optionally
    creates/updates a timed (≤8760 h) or permanent authorization. Elevated
    approval requires `elevated_confirmed: true`.
 5. Human controls: pause, takeover (sets `human_controlled`, pauses idle
@@ -423,7 +413,7 @@ entries. Revocation keeps the record (audit history).
 `terminal_read(cursor)`, `terminal_screen` (asks an open browser terminal for
 a rendered snapshot within 2 s, else ANSI-stripped last ~80 lines),
 `files(action=list|stat|read|write|mkdir|rename|delete|chmod|symlink)`,
-`copy(direction=remote|upload|download)`, `request_sudo(command, reason)`,
+`copy(access, path, destination, destinationAccess)`, `request_sudo(command, reason)`,
 `secrets()`, `use_secret(command, secrets, purpose, delivery=file|stdin|env, sudo)`.
 Every tool result for access includes the "NO SHENANIGANS" warning
 (`AGENT_WARNING` / `ELEVATED_WARNING`). The bridge allows HTTP only on
@@ -482,15 +472,14 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   (`terminal_input_sent`); **human input is redacted** to its length.
 * `files.remote_path` requires absolute paths, forbids `..` and NUL, and
   normalizes Windows paths (`C:\x` → `/C:/x`, rejects reserved names).
-  `local_path` confines LocalTransfers to the grant's Hilait transfer
-  folder; agents give that side as a path relative to it.
+  Copies use two approved sessions belonging to the same agent. Read text only after redaction. Encode text writes before applying the existing byte limits.
 * Read/write chunks ≤256 KiB. `write` without `overwrite` only creates a new
   file; `overwrite=true` at offset 0 creates the file or replaces (truncates) its
   whole content; `overwrite=true` at a later offset continues a chunked write into
   an existing file. Copies never overwrite, refuse
   symlinks, cap depth at 64, and write via `.part` temp + rename. Names listed by a remote
   server go through `child_name()` before they are joined to a path.
-* Cross-tier remote copies by agents are refused.
+* Remote copies use both session locks and validate both live grants per block.
 
 ---
 
@@ -623,14 +612,11 @@ Admin (Bearer session): `GET /api/requests/{kind}/{id}` (pending sudo or secret 
 `POST /api/secret-approvals/{id}/revoke`,
 `POST /api/hosts/trust`, `POST|DELETE /api/sessions[/{id}]`,
 `POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `{id}/revoke`, `DELETE {id}`), `/api/authorizations`
-(+ `{id}/extend|file-access|revoke`), `GET /api/grants/{id}`,
+(+ `{id}/extend|revoke`), `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|takeover|resume|revoke}`,
 `/api/logs?limit=&before=` (one page; + `{id}`, `DELETE {id}`, `{id}/export`), `GET /api/report`,
 `GET|PUT /api/activity/settings`, `POST /api/activity/export` `{days, encrypted, passphrase, passkey}` (sets a
-one-minute, single-use cookie) then `GET /api/activity/export/download`, `GET|PUT /api/transfers/settings`,
-`GET /api/transfers?path=` (list), `GET|POST|DELETE /api/transfers/file?path=`
-(download / raw-body upload, never overwrites / delete; paths relative to the
-transfer root), `POST /api/review/settings|models|{id}`,
+one-minute, single-use cookie) then `GET /api/activity/export/download`, `GET|DELETE /api/previous-transfers` (owner notice), `POST /api/review/settings|models|{id}`,
 `POST /api/review-all`, `POST /api/sudo/{id}/decide`,
 `GET /api/update[?refresh=true]` (current, releases with notes/newer/current flags, updater state, status,
 open sessions/grants), `GET /api/update/status`, `POST /api/update {version,
@@ -766,9 +752,7 @@ model.
   choosing one jumps to its page.
 * `showSignIn()` covers sign-in, unlocking and "not set up yet"; `showSetup(token, first)` adds a passkey from
   a `#setup=`/`#add=` link. `backupSettings()` shows restore on a fresh install, otherwise create.
-* Settings → File transfers (`transferSettings` in app.js) browses the
-  transfer root with breadcrumbs, uploads/downloads/deletes items, and edits
-  the root folder.
+* Owners use Upload and Download in Files.
 * Static URLs are cache-busted with `?v={{VERSION}}`, so **bump the version
   whenever static assets change**. `{{BUILD}}` shows the pip VCS commit
   (`build_id()`), `package`, or `source`.
@@ -829,7 +813,11 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 2. Credentials are sent over SSH only after the host-key fingerprint matches
    a human-trusted value.
 3. Each approval opens a fresh SSH session bound to one grant; grants are
-   never widened (scope, account identity, or machine) after approval.
+   never change agent, account identity or machine after approval.
+   The owner-approved upgrade exception to rules 3 and 12 retires the separate file choice
+   for all existing approvals. Every approved session now includes remote file tools without a
+   second approval. Keep expiries, revocations, account permissions, passkey rules and revisions.
+   Never extend this exception to any other permission.
 4. Authorization is per agent × machine × account identity and invalidated by credential
    revision changes.
 5. Human keystrokes are never stored verbatim; secrets never enter audit
@@ -844,21 +832,20 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
    recovery. Do not add one. A backup exists only under its passphrase. The one unencrypted way out is the activity log
    export, which the owner must choose and confirm with a passkey.
 10. The browser UI loads nothing from third-party origins.
-11. Server-side transfer locations are chosen by Hilait, never by an agent
-    or a typed approval field, and are separate per agent × machine × account identity
-    (so they cannot bridge tiers that `copy` keeps apart).
+11. An agent can copy between accounts only with active grants for both sessions held by that agent.
+    Recheck both during streaming and before publication. Never stage a copy on the Hilait server.
+    Keep incomplete destinations under a temporary name. Record both endpoints in both session logs.
 12. Actions that grant or widen access go through `require_passkey()` in
-    server.py (grant approve, sudo approve, authorization create/extend,
-    file-access widening). So do the `ALWAYS` actions, which include agent token approval. The browser side is
+    server.py (grant approve, sudo approve, authorization create/extend). So do the `ALWAYS` actions, which include agent token approval. The browser side is
     automatic: `api()` in app.js/approve.js routes through
     `HilaitPasskey.attach()`, whose `stepFor()` or server-supplied step must cover every such
     endpoint. Narrowing actions (reject, pause, revoke) never require one.
 13. Every HTTP response passes through `SecurityMiddleware`; JSON bodies over
-    2 MiB are refused (only `/api/transfers/file` and `/api/backup/restore` stream). The page CSPs stay
+    2 MiB are refused (only `/api/backup/restore` streams). The page CSPs stay
     `'self'`-only, including `connect-src`.
 14. In-app updates: the service only writes a version number to `update/request.json`; the root updater builds the
     download URL from its own config (fixed repo, `archive/<commit>.zip`) using the commit recorded for that version in
-    `releases.json` on GitHub; it accepts only versions listed there. Never let the service pass URLs, paths or commands to the updater. The transfer-folder drop-in uses only the root-owned `transfer_dir` in `/etc/hilait/updater.json` (from the unit at install time), never `transfer-settings.json`, which the service can write. The updater runs as root and must never write into a folder the service controls. Bump `UPDATER_VERSION` whenever updater.py changes: installed updaters replace themselves only with a higher version.
+    `releases.json` on GitHub; it accepts only versions listed there. Never let the service pass URLs, paths or commands to the updater.
 15. Web Push only ever posts to subscription endpoints on the push-service
     allowlist in `push.endpoint_allowed` (HTTPS, port 443, known hosts), so the
     subscription API cannot turn Hilait into a request proxy; payloads are always

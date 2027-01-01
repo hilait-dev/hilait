@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import os
 import posixpath
 import re
 import stat
+import threading
 import uuid
-from contextlib import AsyncExitStack
-from pathlib import Path
+from contextlib import AsyncExitStack, suppress
 from typing import Callable
 
 from .sessions import Session, SessionManager
@@ -35,17 +34,6 @@ def remote_path(value: str, windows: bool = False) -> str:
     if not value.startswith("/") or ".." in value.split("/"):
         raise ValueError("Use an absolute remote path without parent traversal.")
     return posixpath.normpath(value)
-
-
-def local_path(root: str, value: str, *, exists: bool = False) -> Path:
-    folder = Path(root).expanduser().resolve(strict=True)
-    target = Path(value).expanduser()
-    if not target.is_absolute():
-        target = folder / target
-    resolved = target.resolve(strict=exists)
-    if resolved != folder and folder not in resolved.parents:
-        raise PermissionError("Transfers must stay inside this grant's Hilait transfer folder.")
-    return resolved
 
 
 def child_name(name: str, *, windows: bool = False) -> str:
@@ -73,6 +61,10 @@ class FileService:
         path = remote_path(path, session.profile.get("platform") == "windows")
         if action in {"chmod", "symlink"} and session.profile.get("platform") == "windows":
             raise ValueError(f"{action} is unavailable on Windows SSH connections.")
+        if action == "write" and args.get("text") is not None:
+            if args.get("base64") is not None or not isinstance(args["text"], str):
+                raise ValueError("Supply exactly one of text or base64.")
+            args["base64"] = base64.b64encode(args.pop("text").encode()).decode()
         self.audit.write("file_request", session.context(), {"action": action, "path": path,
                           **{k: v for k, v in args.items() if k != "base64"},
                           "base64": args.get("base64") if action == "write" else None})
@@ -85,6 +77,9 @@ class FileService:
                 else:
                     result = await asyncio.to_thread(self._operate_sync, session, action, path, args)
                 self.audit.write("file_result", session.context(), {"action": action, "path": path, "result": result})
+                if for_agent and action == "read" and b"\0" not in (shown := base64.b64decode(result["base64"])):
+                    with suppress(UnicodeDecodeError):
+                        result["text"] = shown.decode()
                 return result
             except Exception as exc:
                 self.audit.write("file_error", session.context(), {"action": action, "path": path, "error": str(exc)})
@@ -188,46 +183,77 @@ class FileService:
             sftp.close()
 
     async def copy(self, source_id: str, direction: str, path: str, destination: str,
-                   *, destination_id: str | None = None, local_folder: str | None = None,
-                   guard: Callable[[], None] | None = None) -> dict:
+                   *, destination_id: str | None = None, guard: Callable[[], None] | None = None) -> dict:
+        if direction != "remote":
+            raise ValueError("Only copies between SSH sessions are available.")
         source = self.sessions.get(source_id)
-        target = self.sessions.get(destination_id or source_id) if direction == "remote" else None
-        if direction in {"upload", "download"} and not local_folder:
-            raise PermissionError("A human-approved local transfer folder is required.")
-        if direction not in {"remote", "upload", "download"}:
-            raise ValueError("Unknown copy direction.")
-        locks = {source.id: source.file_lock}
-        if target:
-            locks[target.id] = target.file_lock
+        target = self.sessions.get(destination_id or source_id)
+        locks = {s.id: s.file_lock for s in (source, target)}
+        cancelled = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def validate():
+            if cancelled.is_set():
+                raise InterruptedError("Copy stopped.")
+            if guard:
+                guard()
+            for session in (source, target):
+                if self.sessions.sessions.get(session.id) is not session:
+                    raise PermissionError("The SSH session is closed.")
+
+        async def check():
+            validate()
+
+        def checkpoint():
+            # Only the event loop may inspect the grants. The worker holds no grant state.
+            if cancelled.is_set():
+                raise InterruptedError("Copy stopped.")
+            asyncio.run_coroutine_threadsafe(check(), loop).result()
+
+        def record(kind):
+            details = {"path": path, "destination": destination, "direction": "remote"}
+            for name, session in (("from", source), ("to", target)):
+                details[name] = {k: v for k, v in session.context().items()
+                                 if k in ("session", "grant", "connection", "profile", "account", "privilege", "agent")}
+            for session in (source,) if source is target else (source, target):
+                self.audit.write(kind, session.context(), details)
+
         async with AsyncExitStack() as stack:
             for key in sorted(locks):
                 await stack.enter_async_context(locks[key])
-            if guard:
-                guard()
-            result = await asyncio.to_thread(self._copy_sync, source, target, direction, path, destination, local_folder)
-        self.audit.write("copy_completed", source.context(), {"direction": direction, "path": path,
-                         "destination": destination, "destinationSession": target.id if target else None, **result})
-        return result
+            validate()
+            record("copy_started")
+            worker = asyncio.create_task(asyncio.to_thread(
+                self._copy_sync, source, target, direction, path, destination, checkpoint))
+            try:
+                result = await asyncio.shield(worker)
+            except asyncio.CancelledError:
+                cancelled.set()
+                # Retain both locks until the worker has finished cleaning up on the destination.
+                with suppress(Exception):
+                    await asyncio.shield(worker)
+                record("copy_cancelled")
+                raise
+            except Exception as exc:
+                record("copy_failed")
+                if isinstance(exc, (PermissionError, FileExistsError, ValueError)):
+                    raise
+                raise OSError("Copy failed. No partial file was published at the destination.") from exc
+            record("copy_completed")
+            return result
 
     @staticmethod
-    def _copy_sync(source: Session, target: Session | None, direction: str, path: str,
-                   destination: str, local_folder: str | None) -> dict:
-        if direction == "upload":
-            local = local_path(local_folder, path, exists=True)
-            remote = remote_path(destination, source.profile.get("platform") == "windows")
-            with source.client.open_sftp() as sftp:
-                _upload(sftp, local, remote)
-            return {"source": str(local), "destination": remote}
-        if direction == "download":
-            remote = remote_path(path, source.profile.get("platform") == "windows")
-            local = local_path(local_folder, destination)
-            with source.client.open_sftp() as sftp:
-                _download(sftp, remote, local)
-            return {"source": remote, "destination": str(local)}
+    def _copy_sync(source: Session, target: Session, direction: str, path: str,
+                   destination: str, checkpoint: Callable[[], None] | None) -> dict:
+        if direction != "remote":
+            raise ValueError("Only copies between SSH sessions are available.")
         remote = remote_path(path, source.profile.get("platform") == "windows")
-        dest = remote_path(destination, target.profile.get("platform") == "windows")
-        with source.client.open_sftp() as from_sftp, target.client.open_sftp() as to_sftp:
-            _copy_remote(from_sftp, remote, to_sftp, dest, windows=target.profile.get("platform") == "windows")
+        windows = target.profile.get("platform") == "windows"
+        dest = remote_path(destination, windows)
+        with source.client.open_sftp() as origin, target.client.open_sftp() as receiver:
+            origin.get_channel().settimeout(30)
+            receiver.get_channel().settimeout(30)
+            _copy_remote(origin, remote, receiver, dest, windows=windows, check=checkpoint or (lambda: None))
         return {"source": remote, "destination": dest}
 
 
@@ -268,63 +294,49 @@ def _ensure_copyable(sftp, path: str, destination_exists: bool) -> int:
     return mode
 
 
-def _copy_remote(source, path: str, target, dest: str, depth: int = 0, *, windows: bool = False) -> None:
-    if depth > 64:
-        raise ValueError("Directory depth exceeds 64.")
-    mode = _ensure_copyable(source, path, _exists(target, dest))
-    if stat.S_ISDIR(mode):
-        target.mkdir(dest)
-        for name in source.listdir(path):
-            name = child_name(name, windows=windows)
-            _copy_remote(source, posixpath.join(path, name), target, posixpath.join(dest, name), depth + 1, windows=windows)
-    else:
-        temp = dest + "." + uuid.uuid4().hex + ".part"
-        try:
-            with source.open(path, "rb") as reader, target.open(temp, "wb") as writer:
+def _copy_remote(source, path: str, target, dest: str, *, windows: bool, check) -> None:
+    """Stream to one unpublished sibling on the destination. Never stage on this host."""
+    temp = posixpath.join(posixpath.dirname(dest), ".hilait-" + uuid.uuid4().hex + ".part")
+    created = False
+
+    def transfer(src: str, dst: str, depth: int) -> None:
+        nonlocal created
+        check()
+        if depth > 64:
+            raise ValueError("Directory depth exceeds 64.")
+        mode = _ensure_copyable(source, src, _exists(target, dst))
+        if stat.S_ISDIR(mode):
+            target.mkdir(dst, mode=0o700)
+            created = True
+            for name in source.listdir(src):
+                name = child_name(name, windows=windows)
+                if name == posixpath.basename(temp):
+                    raise ValueError("Choose a destination outside the source folder.")
+                transfer(posixpath.join(src, name), posixpath.join(dst, name), depth + 1)
+        elif stat.S_ISREG(mode):
+            with source.open(src, "rb") as reader, target.open(dst, "wx") as writer:
+                created = True
+                size = reader.stat().st_size
+                copied = 0
                 while block := reader.read(MAX_CHUNK):
+                    check()
                     writer.write(block)
-            target.rename(temp, dest)
-        finally:
-            if _exists(target, temp):
-                target.remove(temp)
+                    copied += len(block)
+                if size is not None and copied != size:
+                    raise OSError("The source changed during the copy.")
+            if target.lstat(dst).st_size != copied:
+                raise OSError("The destination size does not match.")
+        else:
+            raise ValueError("Copy only regular files or folders.")
 
-
-def _upload(sftp, local: Path, remote: str, depth: int = 0) -> None:
-    if depth > 64:
-        raise ValueError("Directory depth exceeds 64.")
-    if local.is_symlink() or _exists(sftp, remote):
-        raise ValueError("Links and destination collisions are refused.")
-    if local.is_dir():
-        sftp.mkdir(remote)
-        for child in local.iterdir():
-            _upload(sftp, child, posixpath.join(remote, child.name), depth + 1)
-    else:
-        temp = remote + "." + uuid.uuid4().hex + ".part"
-        try:
-            with local.open("rb") as reader, sftp.open(temp, "wb") as writer:
-                while block := reader.read(MAX_CHUNK):
-                    writer.write(block)
-            sftp.rename(temp, remote)
-        finally:
-            if _exists(sftp, temp):
-                sftp.remove(temp)
-
-
-def _download(sftp, remote: str, local: Path, depth: int = 0) -> None:
-    if depth > 64:
-        raise ValueError("Directory depth exceeds 64.")
-    mode = _ensure_copyable(sftp, remote, local.exists())
-    if stat.S_ISDIR(mode):
-        local.mkdir()
-        for name in sftp.listdir(remote):
-            name = child_name(name, windows=os.name == "nt")
-            _download(sftp, posixpath.join(remote, name), local / name, depth + 1)
-    else:
-        temp = local.with_name(local.name + "." + uuid.uuid4().hex + ".part")
-        try:
-            with sftp.open(remote, "rb") as reader, temp.open("xb") as writer:
-                while block := reader.read(MAX_CHUNK):
-                    writer.write(block)
-            temp.rename(local)
-        finally:
-            temp.unlink(missing_ok=True)
+    if _exists(target, dest):
+        raise FileExistsError("Destination exists. Copies never overwrite.")
+    try:
+        transfer(path, temp, 0)
+        check()
+        target.rename(temp, dest)
+        created = False
+    finally:
+        if created:
+            with suppress(Exception):  # a disconnected destination may retain the temporary name
+                _delete(target, temp, True)

@@ -50,7 +50,7 @@ process.stdout.write(JSON.stringify({original, reordered}));
     sections = observed["original"]["sections"]
     assert [item["label"] for item in sections] == [
         "Approvals", "Agents", "Secrets", "Notifications", "Activity review", "Activity storage",
-        "File transfers", "Passkeys", "Backup", "Updates", "Appearance",
+        "Passkeys", "Backup", "Updates", "Appearance",
     ]
     assert observed["original"]["initial"] == sections[0]["tab"]
     assert observed["original"]["explicit"] == "backup"

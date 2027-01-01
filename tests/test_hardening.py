@@ -180,7 +180,7 @@ async def test_hostile_server_cannot_write_outside_the_copy_destination(tmp_path
     good_server, good = await connect(lambda channel: asyncssh.SFTPServer(channel, chroot=str(tmp_path)))
     (tmp_path / "outside").mkdir()
     try:
-        with pytest.raises(PermissionError, match="unsafe file name"):
+        with pytest.raises(ValueError, match="SSH sessions"):
             await asyncio.to_thread(FileService._copy_sync, bad, None, "download", "/project", "copy", str(folder))
         with pytest.raises(PermissionError, match="unsafe file name"):
             await asyncio.to_thread(FileService._copy_sync, bad, good, "remote", "/project", "/transfers/agent/legacy/remote", None)

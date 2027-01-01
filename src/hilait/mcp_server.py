@@ -15,6 +15,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from platformdirs import user_data_path
+from pydantic.json_schema import SkipJsonSchema
 
 from .agents import AGENT_WARNING
 from .storage import atomic_json
@@ -135,9 +136,9 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
     async def connections() -> list[dict]:
         return await call("connections", {})
 
-    @mcp.tool(description="Request a fresh SSH session for a detailed stated purpose (80–8000 characters). Include desired fileAccess: None, Remote, or LocalTransfers (Remote plus copies through a Hilait-managed transfer folder on the server). Choose account by name from connections. The result includes sudoAvailable for this account. Omit account to request the default only. The old privilege parameter still accepts normal or elevated. NO SHENANIGANS: activity is logged and reviewed; obfuscation or suspicious behavior may revoke access. Hilait first checks that the machine's SSH service answers; if it does not, the call fails at once with the reason and no request is created. The session closes after idleTimeoutMinutes (in the result; 0 = never) without any tool call from this agent, so poll terminal_read while a long command runs. When done, call release_access.",
+    @mcp.tool(description="Request a fresh SSH session for a detailed stated purpose (80–8000 characters). Every approved session includes remote file tools. Choose account by name from connections. The result includes sudoAvailable for this account. Omit account to request the default only. The old privilege parameter still accepts normal or elevated. NO SHENANIGANS: activity is logged and reviewed; obfuscation or suspicious behavior may revoke access. Hilait first checks that the machine's SSH service answers; if it does not, the call fails at once with the reason and no request is created. The session closes after idleTimeoutMinutes (in the result; 0 = never) without any tool call from this agent, so poll terminal_read while a long command runs. When done, call release_access.",
               annotations=tool_kind("Request access to a machine", read_only=False, destructive=False, idempotent=False))
-    async def request_access(connection: str, purpose: str, fileAccess: str = "None", privilege: str | None = None, account: str | None = None) -> dict:
+    async def request_access(connection: str, purpose: str, fileAccess: SkipJsonSchema[str] = "None", privilege: str | None = None, account: str | None = None) -> dict:
         payload = locals()
         if account is None:
             payload.pop("account")
@@ -168,16 +169,16 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
     async def terminal_screen(access: str) -> dict:
         return await call("terminal_screen", locals())
 
-    @mcp.tool(description="Perform an approved remote SFTP operation. Actions: list, stat, read, write, mkdir, rename, delete, chmod, symlink. Read/write chunks are at most 256 KiB. write: without overwrite it only creates a new file; with overwrite=true and offset 0 it creates the file or replaces its whole content; later chunks use overwrite=true with their offset.",
+    @mcp.tool(description="Perform an approved remote SFTP operation. Actions: list, stat, read, write, mkdir, rename, delete, chmod, symlink. Read/write chunks are at most 256 KiB. Write with text (UTF-8) or base64. Reads return base64 and text for valid UTF-8 without NUL. Use byte offsets. Do not write masked values back. write: without overwrite it only creates a new file; with overwrite=true and offset 0 it creates the file or replaces its whole content; later chunks use overwrite=true with their offset.",
               annotations=tool_kind("Work with files on the machine", read_only=False, destructive=True, idempotent=False))
     async def files(access: str, action: str, path: str, destination: str | None = None,
               base64: str | None = None, offset: int = 0, count: int = 65536,
-              overwrite: bool = False, recursive: bool = False, mode: str | None = None) -> dict:
+              overwrite: bool = False, recursive: bool = False, mode: str | None = None, text: str | None = None) -> dict:
         return await call("files", locals())
 
-    @mcp.tool(description="Copy a file or folder without overwriting or following symlinks. Direction is remote, upload, or download. Remote-to-remote requires approved file access on both grants. upload/download move files between the remote machine and this grant's Hilait transfer folder on the server (localFolder in access_status); give that side as a path relative to the folder.",
+    @mcp.tool(description="Copy a file or folder without overwriting or following symlinks. Use paths on two approved live sessions of this agent. Give destinationAccess for a different session, including another account on this machine. Without it the copy stays on this session. Data streams through Hilait in memory.",
               annotations=tool_kind("Copy files", read_only=False, destructive=False, idempotent=False))
-    async def copy(access: str, direction: str, path: str, destination: str,
+    async def copy(access: str, path: str, destination: str, direction: SkipJsonSchema[str] = "remote",
              destinationAccess: str | None = None) -> dict:
         return await call("copy", locals())
 

@@ -48,3 +48,22 @@ async def test_tool_payloads_are_plain_json():
         ("request_access", {"connection": "box", "purpose": "x" * 80, "fileAccess": "None", "privilege": None}),
         ("terminal_read", {"access": "g", "cursor": 3}),
     ]
+
+
+async def test_old_file_choices_accepted_but_not_advertised():
+    from mcp.server.mcpserver import MCPServer
+    from hilait.mcp_server import register_agent_tools
+    sent = []
+
+    async def call(tool, payload):
+        sent.append((tool, payload))
+        return {}
+
+    app = MCPServer("examples")
+    register_agent_tools(app, call)
+    tools = {item.name: item.input_schema["properties"] for item in await app.list_tools()}
+    assert "fileAccess" not in tools["request_access"]
+    assert "direction" not in tools["copy"]
+    assert "text" in tools["files"]
+    await app.call_tool("request_access", {"connection": "box", "purpose": "x" * 80, "fileAccess": "LocalTransfers"})
+    assert sent[0][0] == "request_access"
