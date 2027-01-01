@@ -736,3 +736,12 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 
 #previous-transfers {padding:12px;background:var(--accent-soft);overflow-wrap:anywhere}
 #previous-transfers button {display:block;margin-top:6px}
+
+.settings-nav select {display:none}
+#review-readiness.informational {background:var(--accent-soft);color:var(--text);border-color:var(--line)}
+#review-detail:empty {display:none}
+@media(max-width:700px){
+  .settings-nav {mask-image:none;-webkit-mask-image:none}
+  .settings-nav select {display:block;width:100%;min-height:44px}
+  .settings-nav strong,.settings-nav strong:first-child,.settings-nav button {display:none}
+}

@@ -55,3 +55,11 @@ process.stdout.write(JSON.stringify({original, reordered}));
     assert observed["original"]["initial"] == sections[0]["tab"]
     assert observed["original"]["explicit"] == "backup"
     assert observed["reordered"]["initial"] == observed["reordered"]["sections"][0]["tab"]
+
+
+def test_compact_settings_menu_and_review_status():
+    app = APP.read_text(encoding="utf-8")
+    assert "createElement('optgroup')" in app
+    assert "review-readiness" in app and "review-limits" in app
+    assert "Nothing is reviewed automatically" in app
+    assert "Require confirmation" not in app and "Ask me to confirm this account again" in app

@@ -752,7 +752,26 @@
       if(kind==='delete')confirmDialog('Delete agent access','The token and its permissions will be removed. Recorded logs remain.','Delete agent',()=>api(`/api/agents/${id}`,'DELETE'),()=>settings('agents'));
     };
   }
-  function settingsTab(tab) { $('#modal .settings-nav').querySelectorAll('button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');if(b.dataset.tab===tab)b.scrollIntoView({block:'nearest',inline:'nearest'});}); $('#settings-content').scrollTop=0; const box=$('#settings-content'); if(tab==='appearance'){appearanceSettings();}
+  function compactSettings(tab) {
+    const nav=$('#modal .settings-nav');
+    let select=nav.querySelector('select');
+    if(!select){
+      select=document.createElement('select');
+      select.setAttribute('aria-label','Settings section');
+      let group;
+      for(const item of nav.children){
+        if(item.tagName==='STRONG'){
+          group=document.createElement('optgroup');
+          group.label=item.textContent;
+          select.append(group);
+        }else group.append(new Option(item.textContent,item.dataset.tab));
+      }
+      select.onchange=()=>settingsTab(select.value);
+      nav.append(select);
+    }
+    select.value=tab;
+  }
+  function settingsTab(tab) { compactSettings(tab); $('#modal .settings-nav').querySelectorAll('button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');if(b.dataset.tab===tab)b.scrollIntoView({block:'nearest',inline:'nearest'});}); $('#settings-content').scrollTop=0; const box=$('#settings-content'); if(tab==='appearance'){appearanceSettings();}
     else if(tab==='agents') { agentAccessSettings(box); }
     else if(tab==='authorizations'){
       const authorizations=state.authorizations;
@@ -760,8 +779,10 @@
       const machines=[...new Set(authorizations.map(a=>a.profile_id))].map(id=>({id,name:state.profiles.find(profile=>profile.id===id)?.name||authorizations.find(a=>a.profile_id===id)?.connection||id})).sort((a,b)=>a.name.localeCompare(b.name));
       if(!agents.some(agent=>agent.id===authorizationFilters.agent))authorizationFilters.agent='';
       if(!machines.some(machine=>machine.id===authorizationFilters.machine))authorizationFilters.machine='';
-      box.innerHTML=`<div class="actions"><button id="add-authorization" class="primary">＋ New approval</button><button id="show-revocation-settings">Activity review settings</button></div>
-        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Until I revoke it':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button class="danger" data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No approvals match these filters.</p>`:'<p class="empty-message">No active approvals.</p>'}`;
+      box.innerHTML=`<h3 class="settings-heading">Approvals</h3>
+        <p class="setting-hint">See who can start a session without asking again. Revoke an approval to end the sessions it covers.</p>
+        <div class="actions"><button id="add-authorization" class="primary">＋ New approval</button><button id="show-revocation-settings">Activity review settings</button></div>
+        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Until I revoke it':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button class="danger" data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No approvals match these filters.</p>`:'<p class="empty-message">No active approvals. Timed and ongoing approvals will appear here.</p>'}`;
       const canAsk=(agent,p)=>agent.active && !p.unverified && p.accounts.some(a=>
         (!a.allowed_agent_ids||a.allowed_agent_ids.includes(agent.id))&&(a.has_saved_secret||a.has_uploaded_key||a.private_key));
       const add=$('#add-authorization');
@@ -960,8 +981,7 @@
     const revokeRow=(axis,label)=>`<label>${label}<select name="revoke_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
     const elevatedRevokeRow=(axis,label)=>`<label>${label}<select name="elevated_revoke_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
     const box=$('#settings-content');
-    const reviewStatus=saved.automatic_status;
-    box.innerHTML=`<form id="review-form"><p id="review-readiness" class="review-status" role="status"></p>${reviewStatus?`<p class="review-status" role="status">${escaped(reviewStatus)}</p>`:''}
+    box.innerHTML=`<form id="review-form"><p id="review-readiness" class="review-status" role="status"></p><p id="review-detail" class="setting-hint"></p>
       <h3 class="settings-heading">Model connection</h3>
       <div class="form-grid">
         <label>Provider<select name="provider"><option value="local">Local / Ollama</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google (Gemini)</option><option value="grok">Grok (xAI)</option></select></label>
@@ -1014,10 +1034,13 @@
         answered:'The model answered the last review. Limits apply only to completed reviews.'
       };
       const message=messages[current.readiness]||messages.waiting;
+      $('#review-readiness').classList.toggle('informational',!failed&&!['incomplete','unavailable'].includes(current.readiness));
+      $('#review-detail').textContent=current.automatic_status||'';
       $('#review-readiness').textContent=message+(failed?' Could not load models. Check the server address and key.':changed?' Changes apply when saved.':'');
       model.closest('label').classList.toggle('hidden',!picked);
       $('#review-options').classList.toggle('hidden',!picked);
-      $('#review-limits').classList.toggle('hidden',!!failed || !!changed || !['answered','manual'].includes(current.readiness));
+      const usable=!failed&&!changed&&['answered','manual'].includes(current.readiness);
+      $('#review-limits').classList.toggle('hidden',!usable);
       $('#review-revocation-heading').textContent=current.mode==='on_demand'?'When you run a review yourself':'Revoke access after a review';
     };
     box.updateReadiness=showReadiness;

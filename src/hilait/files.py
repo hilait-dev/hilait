@@ -61,6 +61,8 @@ class FileService:
         path = remote_path(path, session.profile.get("platform") == "windows")
         if action in {"chmod", "symlink"} and session.profile.get("platform") == "windows":
             raise ValueError(f"{action} is unavailable on Windows SSH connections.")
+        if action == "write" and args.get("text") is None and args.get("base64") is None:
+            raise ValueError("Supply exactly one of text or base64.")
         if action == "write" and args.get("text") is not None:
             if args.get("base64") is not None or not isinstance(args["text"], str):
                 raise ValueError("Supply exactly one of text or base64.")

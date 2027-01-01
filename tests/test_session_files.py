@@ -152,3 +152,10 @@ async def test_stream_only_and_no_partial_destination(pair, tmp_path, end, monke
     check_server()
     create_app(tmp_path / "data")
     check_server()
+
+
+async def test_bad_text_input_fails_before_disk_write(pair):
+    rt, agent, source, _, root = pair
+    with pytest.raises(ValueError, match="text or base64"):
+        await run_agent_tool(rt, agent, "files", dict(action="write", access=source.id, path="/clip"))
+    assert not (root / "clip").exists()

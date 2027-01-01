@@ -285,6 +285,8 @@ def create_app(root: Path | None = None) -> FastAPI:
                 if reviewer.record_failure(grant_id, exc):
                     LOG.warning("Activity review paused for the provider: %s", exc)
                     break
+        if started:
+            runtime.agents._notify({"type": "review_health"})
         return started
 
     # "Review all pending": one run at a time, described to every open page as it goes.
@@ -1759,6 +1761,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.audit.write("review_settings_changed", {}, {key: saved[key] for key in (
             "provider", "endpoint", "model", "mode", "review_level", "alert_thresholds", "revoke_thresholds",
             "elevated_revoke_thresholds", "revoke_all_tiers_on_safety")})
+        runtime.agents._notify({"type": "review_health"})
         return saved
 
     @app.post("/api/review/models", dependencies=[Depends(admin)])
@@ -1777,8 +1780,10 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise
         except Exception as exc:
             runtime.reviewer.record_failure(grant_id, exc)
+            runtime.agents._notify({"type": "review_health"})
             raise
         runtime.reviewer.record_success(grant_id)  # a working manual review lifts any automatic pause
+        runtime.agents._notify({"type": "review_health"})
         return result
 
     @app.post("/api/review-all", dependencies=[Depends(admin)])
