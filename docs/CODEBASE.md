@@ -230,6 +230,7 @@ data keys: the first encrypts, all decrypt.
 | `connection-groups.json` | `Groups` | yes | `[{id, name}]` in display order; a profile points to one with `group_id` |
 | `secrets.enc` | `Secrets` | yes, values twice | `[{id, name, description, service, account, profile_ids (null = all), agent_ids, expires, once, value, *_utc, last_used_by}]` |
 | `known-hosts.json`, `authorizations.json` | `read/write` | yes | `"[host]:port" → "SHA256:..."`; standing authorizations |
+| `unchecked-logins.json` | `SessionManager` | yes | Like `known-hosts.json`, but only fingerprints with which no login has worked yet (see §8) |
 | `agents.json` | `read/write` | token only | Agent identities, token hash |
 | `agent-enrollment.enc` | `AgentEnrollment` | yes | Enrollment requests (pruned 24 h after decision) |
 | `passkey-settings.enc` | `Passkeys` | yes | Approval policy |
@@ -480,10 +481,15 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   look_for_keys=False`, 20 s timeouts) using `_TrustPolicy`: an unknown or
   changed host key raises `HostKeyApprovalNeeded` → 409 → UI asks the human
   → `POST /api/hosts/trust`. Credentials are sent only after the key matches.
-* `readiness(profile)` is `unchecked` (no fingerprint was ever confirmed), `changed` (the machine showed
+* `readiness(profile)` is `unchecked` (no fingerprint was ever confirmed, or no login has worked since), `changed` (the machine showed
   another one than the confirmed one; `SessionManager.changed`, in memory) or `ready`. `/api/state` has it as
-  `check` of each profile. Any sign-in with the right fingerprint makes a machine ready again. `check(profile)`
-  compares the fingerprint and tries the saved login, without a terminal.
+  `check` of each profile. `trust()` saves a confirmed fingerprint and also notes it in `unchecked-logins.json`
+  (written first, so a crash in between leaves the machine unchecked); the first sign-in that works removes it, with
+  any account of that address. A fingerprint without such a note, as older versions saved it, counts as checked.
+  `check(profile)` compares the fingerprint and tries the saved login, without a terminal.
+* `SSHConnectionError.reason` (`login`, `no_answer`, `refused`, `not_ssh`, `unknown_name`) lets the page of the
+  machine say exactly what went wrong (`checkProblem()` in app.js), with address and username. The message itself
+  has neither, because agents get it.
 * PTY: `xterm-256color`, 100×30 initial, using the account's own login
   shell (`invoke_shell`). There is no shell selection: profiles saved before
   0.1.56 may still carry an ignored `shell` key.

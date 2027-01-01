@@ -178,10 +178,10 @@ class Runtime:
         return agent
 
     def state(self) -> dict:
-        profiles, hosts = self.store.profiles(), self.store.read("known-hosts.json", {})
+        profiles, confirmed = self.store.profiles(), self.sessions.confirmed()
         saved_sudo = {(p["id"], a["id"]) for p in profiles for a in logins.accounts(p) if logins.sudo_available(p, a)}
         return {
-            "profiles": [{**self.store.public_profile(profile), "check": self.sessions.readiness(profile, hosts)}
+            "profiles": [{**self.store.public_profile(profile), "check": self.sessions.readiness(profile, confirmed)}
                          for profile in profiles],
             "groups": self.groups.all(),
             "sessions": [{"id": session.id, "profile": session.profile["id"],
@@ -489,7 +489,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.exception_handler(SSHConnectionError)
     async def ssh_connection_handler(request: Request, exc: SSHConnectionError):
-        return JSONResponse(status_code=502, content={"error": str(exc), "code": exc.code})
+        return JSONResponse(status_code=502, content={"error": str(exc), "code": exc.code, "reason": exc.reason})
 
     @app.exception_handler(SavedLoginUnusable)
     async def saved_login_handler(request: Request, exc: SavedLoginUnusable):
@@ -1240,10 +1240,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         fingerprint = payload["fingerprint"]
         if not endpoint.startswith("[") or not fingerprint.startswith("SHA256:"):
             raise ValueError("Invalid host key confirmation.")
-        hosts = runtime.store.read("known-hosts.json", {})
-        previous = hosts.get(endpoint)
-        hosts[endpoint] = fingerprint
-        runtime.store.write("known-hosts.json", hosts)
+        previous = runtime.sessions.trust(endpoint, fingerprint)
         runtime.audit.write("host_key_trusted", {}, {"host": endpoint, "fingerprint": fingerprint, "previous": previous})
         return {"trusted": endpoint}
 

@@ -35,6 +35,7 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
         agent, token = old.store.create_agent("Claude")
         old.agents.create_authorization(agent["id"], machine["id"], None, "Remote", permanent=True)
         old.store.write("known-hosts.json", {"[10.0.0.1]:22": "SHA256:abc"})
+        old.store.write("unchecked-logins.json", {"[10.0.0.1]:22": "SHA256:abc"})
         old.reviewer.save_settings({"provider": "openai", "model": "m", "api_key": "sk-secret", "alert_thresholds": {"safety": 4}})
         old.ntfy.save({"server_url": "https://ntfy.sh", "topic": "t", "token": "ntfy-secret"})
         old.save_activity_settings(str(old.audit.path), 90)
@@ -83,6 +84,7 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
     assert restarted.store.agent_for_token(token)["name"] == "Claude"  # agents need no new setup
     assert len(restarted.agents.active_authorizations()) == 1
     assert restarted.store.read("known-hosts.json", {}) == {"[10.0.0.1]:22": "SHA256:abc"}
+    assert restarted.store.read("unchecked-logins.json", {}) == {"[10.0.0.1]:22": "SHA256:abc"}, "still not checked"
     assert restarted.store.decrypt(restarted.reviewer.settings()["api_key"]) == "sk-secret"
     assert restarted.ntfy.settings()["token"] == "ntfy-secret"
     assert restarted.audit.retention_days == 90 and restarted.audit.problems == []

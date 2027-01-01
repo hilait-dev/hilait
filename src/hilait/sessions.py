@@ -14,10 +14,14 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 import paramiko
+from paramiko.ssh_exception import NoValidConnectionsError
 
 from .keys import KeyPassphraseNeeded, load_private_key
 from .hiding import Hiding
 from .storage import Audit, Store, utc_now
+
+
+UNCHECKED = "unchecked-logins.json"
 
 
 class HostKeyApprovalNeeded(Exception):
@@ -30,11 +34,13 @@ class SSHConnectionError(Exception):
     """The machine could not be reached or refused the login (reported as HTTP 502).
 
     `code` tells the page which of the two it was: "unreachable" or "login". It is empty for anything else.
+    `reason` is more exact, for the text that only the owner sees: "login", "no_answer", "refused", "not_ssh" or
+    "unknown_name".
     """
 
-    def __init__(self, message: str, code: str = "") -> None:
+    def __init__(self, message: str, code: str = "", reason: str = "") -> None:
         super().__init__(message)
-        self.code = code
+        self.code, self.reason = code, reason
 
 
 class SavedLoginUnusable(ValueError):
@@ -43,18 +49,36 @@ class SavedLoginUnusable(ValueError):
     code = "login"
 
 
-def _connection_problem(name: str, exc: BaseException) -> SSHConnectionError:
+BANNER_TIMEOUT = 20
+
+
+def _reason(exc: BaseException, seconds: float) -> str:
+    """Why there is no SSH session. `seconds`: how long it took to find out."""
+    if isinstance(exc, paramiko.AuthenticationException) or "No authentication methods" in str(exc):
+        return "login"
+    if isinstance(exc, socket.gaierror):
+        return "unknown_name"
+    # Paramiko reports an address without a route in the same way as one that refuses.
+    tried = exc.errors.values() if isinstance(exc, NoValidConnectionsError) else (exc,)
+    if any(isinstance(problem, ConnectionRefusedError) for problem in tried):
+        return "refused"
+    # Silence uses up the whole time. Anything earlier is an answer that is not SSH.
+    if "protocol version" in str(exc) or "protocol banner" in str(exc) and seconds < BANNER_TIMEOUT:
+        return "not_ssh"
+    return "no_answer" if isinstance(exc, (OSError, EOFError)) or "protocol banner" in str(exc) else ""
+
+
+def _connection_problem(name: str, exc: BaseException, seconds: float) -> SSHConnectionError:
     # Names only: hostnames and usernames never appear in messages agents might relay.
+    reason = _reason(exc, seconds)
     if isinstance(exc, paramiko.AuthenticationException):
-        return SSHConnectionError(f"{name} rejected the SSH login. Check the saved credentials.", "login")
+        return SSHConnectionError(f"{name} rejected the SSH login. Check the saved credentials.", "login", reason)
     if isinstance(exc, (TimeoutError, socket.timeout)):
-        return SSHConnectionError(f"{name} did not answer within 20 seconds. It may be off, rebooting or unreachable.", "unreachable")
+        return SSHConnectionError(f"{name} did not answer within 20 seconds. It may be off, rebooting or unreachable.", "unreachable", reason)
     if isinstance(exc, ConnectionRefusedError) or "Unable to connect" in str(exc):
-        return SSHConnectionError(f"{name} refused the SSH connection. Its SSH service may not be running.", "unreachable")
-    # Paramiko words these two only in the message: nothing is saved to sign in with, and nothing useful answered.
-    code = ("login" if "No authentication methods" in str(exc) else
-            "unreachable" if isinstance(exc, (OSError, EOFError)) or "protocol banner" in str(exc) else "")
-    return SSHConnectionError(f"Could not open an SSH session on {name}: {type(exc).__name__}: {exc}".rstrip(": "), code)
+        return SSHConnectionError(f"{name} refused the SSH connection. Its SSH service may not be running.", "unreachable", reason)
+    code = reason if reason in ("", "login") else "unreachable"
+    return SSHConnectionError(f"Could not open an SSH session on {name}: {type(exc).__name__}: {exc}".rstrip(": "), code, reason)
 
 
 def endpoint(profile: dict) -> str:
@@ -171,12 +195,37 @@ class SessionManager:
         self.changed: dict[str, str] = {}  # machines that showed another fingerprint -> the one that was saved then
         self.on_close: Callable[[Session], None] | None = None
 
-    def readiness(self, profile: dict, hosts: dict | None = None) -> str:
-        """Whether agents may ask for this machine: "ready", "unchecked" (no fingerprint was ever confirmed), or
-        "changed" (it showed another fingerprint than the confirmed one, and the owner has not checked it since)."""
-        hosts = self.store.read("known-hosts.json", {}) if hosts is None else hosts
-        known = hosts.get(endpoint(profile))
-        return "unchecked" if not known else "changed" if self.changed.get(endpoint(profile)) == known else "ready"
+    def trust(self, host: str, fingerprint: str) -> str | None:
+        """Save a fingerprint that the owner confirmed, and return the earlier one. The login is not checked yet."""
+        hosts = self.store.read("known-hosts.json", {})
+        previous = hosts.get(host)
+        if previous != fingerprint:
+            # This first: if Hilait stops in between, the machine stays unchecked.
+            self.store.write(UNCHECKED, {**self.store.read(UNCHECKED, {}), host: fingerprint})
+            self.store.write("known-hosts.json", {**hosts, host: fingerprint})
+        return previous
+
+    def confirmed(self) -> tuple[dict, dict]:
+        """The confirmed fingerprints, and those of them with which no login has worked yet."""
+        return self.store.read("known-hosts.json", {}), self.store.read(UNCHECKED, {})
+
+    def readiness(self, profile: dict, confirmed: tuple[dict, dict] | None = None) -> str:
+        """Whether agents may ask for this machine: "ready", "unchecked" (no fingerprint was ever confirmed, or no
+        login has worked since), or "changed" (it showed another fingerprint than the confirmed one, and the owner
+        has not checked it since)."""
+        hosts, unchecked = confirmed or self.confirmed()
+        place = endpoint(profile)
+        known = hosts.get(place)
+        if known and self.changed.get(place) == known:
+            return "changed"
+        return "unchecked" if not known or unchecked.get(place) == known else "ready"
+
+    def _login_worked(self, place: str, fingerprint: str | None) -> None:
+        self.changed.pop(place, None)
+        unchecked = self.store.read(UNCHECKED, {})
+        if fingerprint and unchecked.get(place) == fingerprint:  # not one that was confirmed in the meantime
+            del unchecked[place]
+            self.store.write(UNCHECKED, unchecked)
 
     async def _connect(self, profile: dict, secret: str | None, shell: bool):
         """Sign in, and open a terminal if `shell`. The login is sent only after the fingerprint was compared."""
@@ -195,8 +244,10 @@ class SessionManager:
             except ValueError as exc:
                 raise SavedLoginUnusable(str(exc)) from exc
 
+        known = self.store.read("known-hosts.json", {}).get(endpoint(profile))
+
         def connect() -> tuple[paramiko.SSHClient, paramiko.Channel | None]:
-            client = paramiko.SSHClient()
+            client, started = paramiko.SSHClient(), time.monotonic()
             client.set_missing_host_key_policy(_TrustPolicy(self.store, endpoint(profile)))
             try:
                 client.connect(profile["host"], port=int(profile.get("port", 22)), username=profile["username"],
@@ -204,7 +255,7 @@ class SessionManager:
                                passphrase=(credential or None) if auth_method == "key" else None,
                                pkey=pkey,
                                key_filename=profile.get("private_key") if auth_method == "key" and pkey is None else None,
-                               allow_agent=False, look_for_keys=False, timeout=20, auth_timeout=20, banner_timeout=20)
+                               allow_agent=False, look_for_keys=False, timeout=20, auth_timeout=20, banner_timeout=BANNER_TIMEOUT)
                 if not shell:
                     return client, None
                 # The session uses the account's own login shell, exactly as `ssh` would.
@@ -216,7 +267,7 @@ class SessionManager:
                 raise
             except (paramiko.SSHException, OSError, EOFError) as exc:
                 client.close()
-                raise _connection_problem(profile.get("name") or "The machine", exc) from exc
+                raise _connection_problem(profile.get("name") or "The machine", exc, time.monotonic() - started) from exc
             except Exception:
                 client.close()
                 raise
@@ -227,7 +278,7 @@ class SessionManager:
             if exc.previous:
                 self.changed[exc.host] = exc.previous
             raise
-        self.changed.pop(endpoint(profile), None)
+        self._login_worked(endpoint(profile), known)
         return connected
 
     async def check(self, profile: dict) -> None:

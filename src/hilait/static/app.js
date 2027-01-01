@@ -197,6 +197,17 @@
     $('#sheet-edit').onclick = () => { closeModal(); profileDialog(profile); };
     if (unchecked) $('#sheet-check').onclick = () => checkMachine(profile, account);
   }
+  /** Why the check failed, for the owner only. What agents are told has no address and no username. */
+  function checkProblem(profile, account, error) {
+    const login = profile.accounts.find(a => a.id === account) || profile, host = profile.host;
+    return ({
+      login: authMethod(login, false) === 'key' ? `${profile.name} refused this key for ${login.username}. Check the username, and that the key is allowed there.` : `${profile.name} refused this username and password. Check both, then try again.`,
+      no_answer: `${host} did not answer. Check the address and that the machine is on.`,
+      refused: `${host} is on, but does not accept SSH here. Check that SSH is running. If it uses another port, add it, such as ${host.includes(':') ? `[${host}]` : host}:2222.`,
+      not_ssh: `Something else than SSH answered at ${host}. Check the port.`,
+      unknown_name: 'There is no machine with this address. Check the spelling.',
+    })[error.details?.reason] || error.message;
+  }
   /** Compare the fingerprint and try the saved login. Only then can agents ask for this machine. */
   async function checkMachine(profile, account) {
     const button = $('#sheet-check'); if (button) { button.disabled = true; button.textContent = 'Checking…'; }
@@ -206,7 +217,7 @@
     } catch (error) {
       if (error.details?.fingerprint) { showHostKey(error.details, () => checkMachine(profile, account), profile, account); return; }
       await refresh().catch(() => {});
-      const now = state.profiles.find(p => p.id === profile.id); if (now) machineSheet(now, account, error.message);
+      const now = state.profiles.find(p => p.id === profile.id); if (now) machineSheet(now, account, checkProblem(now, account, error));
     }
   }
   // Requests wait here until the owner opens one. None of them ever covers what is on the screen.
@@ -219,7 +230,7 @@
     if (list.dataset.markup === markup) return;  // drawing it again would take the focus away
     const focused = document.activeElement?.dataset?.waiting;
     list.dataset.markup = list.innerHTML = markup;
-    for (const item of items) { const row = list.querySelector(`[data-waiting="${CSS.escape(item.id)}"]`); row.onclick = () => item.kind === 'agent' ? settings('agents') : location.assign(item.url); if (item.id === focused) row.focus(); }
+    for (const item of items) { const row = list.querySelector(`[data-waiting="${CSS.escape(item.id)}"]`); row.onclick = () => item.kind === 'agent' ? settings('agents') : location.assign(item.url); if (item.id === focused) row.focus({preventScroll: true}); }
   }
   setInterval(() => { if (state && !logsPage) renderWaiting(); }, 20000);
   function renderSessions() {
@@ -385,7 +396,7 @@
     const host = details.host.replace(/^\[(.*)\]:22$/, '$1').replace(/^\[([^\]:]*)\]/, '$1');
     const key = profile && authMethod(profile.accounts.find(a => a.id === account) || profile, false) === 'key';
     const file = `${profile?.platform === 'windows' ? 'C:\\ProgramData\\ssh\\' : '/etc/ssh/'}ssh_host_${details.key_type}_key.pub`;
-    openModal(head('Is this your machine?') + `<p>${escaped(host)} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}</p><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p class="error">Previously trusted: ${escaped(details.previous)}</p>` : ''}<p>To compare, run this on the machine itself:</p><div class="code">ssh-keygen -lf ${escaped(file)}</div><div class="actions"><button data-close>No, cancel</button><button id="trust-host" class="primary">Yes, it is my machine</button></div>`, true);
+    openModal(head('Is this your machine?') + `<p>${escaped(host)} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}</p><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p>Previously trusted:</p><div class="code">${escaped(details.previous)}</div>` : ''}<p>To compare, run this on the machine itself:</p><div class="code">ssh-keygen -lf ${escaped(file)}</div><div class="actions"><button data-close>No, cancel</button><button id="trust-host" class="primary">Yes, it is my machine</button></div>`, true);
     $('#trust-host').onclick = () => action(async () => { await api('/api/hosts/trust', 'POST', {host:details.host, fingerprint:details.fingerprint}); closeModal(); await retry(); });
   }
 

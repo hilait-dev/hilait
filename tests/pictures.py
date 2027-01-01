@@ -16,7 +16,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 import browser as chrome  # noqa: E402
 import test_approve_in_browser as approve  # noqa: E402
 
-SCREENS = {"computer": (1440, 900, False), "medium": (1000, 800, False), "phone": (390, 844, True), "small-phone": (360, 640, True)}
+# "zoomed" is the computer with everything at 200 percent.
+SCREENS = {"computer": (1440, 900, False), "zoomed": (720, 450, False),
+           "medium": (1000, 800, False), "phone": (390, 844, True), "small-phone": (360, 640, True)}
 PURPOSE = ("The website shows an error page since the last deployment. I want to read the web server logs and the configuration "
            "in /srv/app, find the line that causes it, correct it, and check that the website answers again. I will not change "
            "anything else and I will not restart the database.")

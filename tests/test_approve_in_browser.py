@@ -6,8 +6,12 @@ from contextlib import asynccontextmanager
 
 import pytest
 
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
 import browser as chrome
 from hilait.server import create_app, run_agent_tool
+from hilait.sessions import SSHConnectionError
 from test_decisions import Machine
 
 pytestmark = [pytest.mark.real_identity, pytest.mark.skipif(
@@ -178,6 +182,10 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         await page.sees("If you reinstalled it, this is normal.")
         await page.click("Check now")
         await page.sees("Is this your machine?", "Previously trusted: SHA256:Ex4mple")
+        boxes = await page.js("""[...document.querySelectorAll('#modal .code')].slice(0, 2).map(box => {
+          const style = getComputedStyle(box); return [style.font, style.color, style.borderColor, box.scrollWidth <= box.clientWidth, box.innerText.slice(0, 7)]; })""")
+        assert boxes[0] == boxes[1] and boxes[0][3:] == [True, "SHA256:"], "both can be read whole, and compared"
+        assert await page.js("document.querySelector('#modal').scrollWidth <= document.querySelector('#modal').clientWidth")
         await page.click("Yes, it is my machine")
         await page.sees("Checked today at")
         await page.click("Claude Code wants to use web-01", "#waiting")
@@ -302,3 +310,93 @@ async def test_a_machine_that_was_never_checked_says_so(tmp_path):
         await page.sees("Not checked yet. Agents cannot use it until you check the login.")
         await hilait.check("web-01")
         assert await hilait.ask()
+
+
+async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
+    async with world(tmp_path, "phone", check=False) as (hilait, page):
+        runtime, unchecked = hilait.app.state.runtime, "Not checked yet. Agents cannot use it until you check the login."
+        saved = runtime.store.profiles()
+
+        def login(**changed) -> None:
+            runtime.store.save_profiles([{**p, **changed} if p["id"] == "web" else p for p in saved])
+        login(secret=runtime.store.encrypt("wrong"))
+        await page.open(hilait.url)
+        await page.click("web-01", "#machine-list")
+        assert await page.js("""getComputedStyle(document.querySelector('#modal .machine-problem')).color
+          === getComputedStyle(document.querySelector('#machine-list .machine-problem')).color"""), "the caution color"
+        await page.click("Check now")
+        await page.click("Yes, it is my machine")
+        await page.sees("web-01 refused this username and password. Check both, then try again.", unchecked)
+        assert await page.js("document.querySelector('#machine-list .machine').innerText.includes('Not checked yet.')")
+        with pytest.raises(PermissionError, match="web-01 is not ready"):
+            await hilait.ask()
+
+        key = Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
+        login(auth_method="key", secret=None, private_key_data=runtime.store.encrypt(key))
+        await page.click("Check now")
+        await page.sees("web-01 refused this key for harbor-test. Check the username, and that the key is allowed there.", unchecked)
+
+        def says(reason):
+            async def check(profile):
+                raise SSHConnectionError("A text for agents.", "unreachable", reason)
+            return check
+        login(host="web-01.example.com")
+        await page.open(hilait.url)
+        await page.click("web-01", "#machine-list")
+        real = runtime.sessions.check
+        for reason, text in {
+            "no_answer": "web-01.example.com did not answer. Check the address and that the machine is on.",
+            "refused": "web-01.example.com is on, but does not accept SSH here. Check that SSH is running. "
+                       "If it uses another port, add it, such as web-01.example.com:2222.",
+            "not_ssh": "Something else than SSH answered at web-01.example.com. Check the port.",
+            "unknown_name": "There is no machine with this address. Check the spelling.",
+        }.items():
+            runtime.sessions.check = says(reason)
+            await page.click("Check now")
+            await page.sees(text, unchecked)
+            assert "save it now" not in await page.text()
+        runtime.sessions.check = real
+        runtime.store.save_profiles(saved)
+        await page.open(hilait.url)
+        await page.click("web-01", "#machine-list")
+        await page.click("Check now")  # the fingerprint was confirmed before
+        await page.sees("Checked today at")
+        assert await hilait.ask()
+
+
+# A phone, a tablet with a terminal open, and a computer with its text at 200 percent.
+@pytest.mark.parametrize("width,height,touch,terminal", [(390, 844, True, False), (360, 640, True, False), (1000, 800, False, True),
+                                                         (720, 450, False, False), (720, 450, False, True), (1440, 900, False, True)])
+async def test_many_requests_do_not_push_the_machines_away(tmp_path, width, height, touch, terminal):
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        login = runtime.store.profiles()[0]
+        runtime.store.save_profiles([login, *({**login, "id": f"m{n}", "name": f"app-{n:02}"} for n in range(12))])
+        working = await hilait.ask()
+        await runtime.agents.approve(working)
+        for n in range(6):
+            runtime.enrollment.create(f"Agent {n}", "I look after the backups of the example website.", f"192.0.2.{n + 1}")
+        await page.size(width, height, touch)
+        await page.open(f"{hilait.url}/#watch={hilait.grant(working).session_id}" if terminal else hilait.url)
+        await page.until("document.querySelectorAll('.waiting-request').length === 6")
+        if terminal:
+            await page.until("Boolean(document.querySelector('#terminal .xterm'))")
+        # One column scrolls, and nothing in it has a scrolling box of its own.
+        assert await page.js("""[...document.querySelectorAll('.machines-pane *')].filter(el => el.getClientRects().length
+          && ['auto', 'scroll'].includes(getComputedStyle(el).overflowY)).map(el => el.id)""") == []
+        # Every row, the search and the notice can be brought in front, and nothing runs over its border.
+        hidden = await page.js("""[...document.querySelectorAll('.waiting-request,#search-profiles,#backup-notice,#machine-list .machine')].filter(el => {
+          el.scrollIntoView({block: 'nearest'});
+          const box = el.getBoundingClientRect(), top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+          return !el.contains(top) || el.scrollHeight > el.clientHeight + 1 || box.bottom > innerHeight;
+        }).map(el => el.innerText || el.id)""")
+        assert hidden == []
+        assert await page.js("document.documentElement.scrollHeight <= innerHeight"), "the page around the column does not scroll"
+        # News does not throw the owner back to the top.
+        place = await page.js("document.querySelector('.machines-pane').scrollTop")
+        assert place > 0
+        runtime.enrollment.create("Another agent", "I look after the certificates of the example website.", "192.0.2.77")
+        runtime.agents._notify({"type": "agent_token_request"})
+        await page.until("document.querySelectorAll('.waiting-request').length === 7")
+        assert await page.js("document.querySelector('.machines-pane').scrollTop") >= place

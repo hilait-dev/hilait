@@ -1,5 +1,6 @@
 """Approving never ends in a dead end: what Hilait knows about a machine and about a request that is over."""
 import asyncio
+import socket
 import sys
 import uuid
 from pathlib import Path
@@ -97,6 +98,98 @@ async def test_a_machine_that_was_never_checked_is_refused_before_the_owner_is_a
     assert approved.status_code == 200 and approved.json()["session"]
 
 
+async def change_login(runtime, secret: str, **more) -> None:
+    runtime.store.save_profiles([{**runtime.store.profiles()[0], "secret": runtime.store.encrypt(secret), **more}])
+
+
+async def test_a_machine_stays_unchecked_until_its_login_worked_once(setup):
+    runtime, client, agent, machine = setup
+    await change_login(runtime, "wrong")
+    refused = await check(client)
+    assert refused.status_code == 502 and refused.json()["reason"] == "login"
+    assert await machine_state(client) == "unchecked", "the fingerprint alone is not enough"
+    with pytest.raises(PermissionError, match="web-01 is not ready"):
+        await ask(runtime, agent)
+    assert runtime.sessions.__class__(runtime.store, runtime.audit).readiness(runtime.store.profiles()[0]) == "unchecked", \
+        "a restart does not forget it"
+
+    await change_login(runtime, "loopback-fixture-only")
+    assert await machine_state(client) == "unchecked"
+    again = await client.post("/api/profiles/web/check", json={})
+    assert again.status_code == 200, "the fingerprint is not asked again"
+    assert await machine_state(client) == "ready"
+    assert await ask(runtime, agent)
+    await change_login(runtime, "wrong")
+    assert (await client.post("/api/profiles/web/check", json={})).status_code == 502
+    assert await machine_state(client) == "ready", "it worked once"
+
+
+async def test_a_machine_that_goes_silent_after_the_fingerprint_stays_unchecked(setup):
+    runtime, client, agent, machine = setup
+    asked = (await client.post("/api/profiles/web/check", json={})).json()
+    await client.post("/api/hosts/trust", json={key: asked[key] for key in ("host", "fingerprint")})
+    assert await machine_state(client) == "unchecked"
+    await machine.stop()
+    off = await client.post("/api/profiles/web/check", json={})
+    assert off.status_code == 502 and off.json()["code"] == "unreachable"
+    assert await machine_state(client) == "unchecked"
+
+
+async def test_a_terminal_of_the_owner_also_shows_that_the_login_works(setup):
+    runtime, client, agent, machine = setup
+    asked = (await client.post("/api/sessions", json={"profile": "web"})).json()
+    await client.post("/api/hosts/trust", json={key: asked[key] for key in ("host", "fingerprint")})
+    assert await machine_state(client) == "unchecked"
+    assert (await client.post("/api/sessions", json={"profile": "web"})).status_code == 200
+    assert await machine_state(client) == "ready"
+
+
+async def test_a_fingerprint_from_an_earlier_version_still_counts(setup):
+    runtime, client, agent, machine = setup
+    asked = (await client.post("/api/profiles/web/check", json={})).json()
+    runtime.store.write("known-hosts.json", {asked["host"]: asked["fingerprint"]})  # all that 1.3.3 saved
+    assert await machine_state(client) == "ready"
+    await client.post("/api/hosts/trust", json={key: asked[key] for key in ("host", "fingerprint")})
+    assert await machine_state(client) == "ready", "confirming the same one again takes nothing away"
+
+
+async def test_the_owner_learns_exactly_why_the_check_failed(setup, monkeypatch):
+    runtime, client, agent, machine = setup
+    await check(client)
+
+    async def why(**changed) -> str:
+        runtime.store.save_profiles([{**runtime.store.profiles()[0], **changed}])
+        answer = await client.post("/api/profiles/web/check", json={})
+        assert answer.status_code == 502
+        for private in ("127.0.0.1", "harbor-test"):
+            assert private not in answer.json()["error"], "agents may get this text"
+        return answer.json()["reason"]
+
+    async def greet(reader, writer):
+        writer.write(b"220 mail.example.com ready\r\n")
+
+    async def hang_up(reader, writer):
+        writer.close()
+    for answers in (greet, hang_up):
+        server = await asyncio.start_server(answers, "127.0.0.1", 0)
+        assert await why(port=server.sockets[0].getsockname()[1]) == "not_ssh"
+        server.close()
+    with socket.socket() as closed:
+        closed.bind(("127.0.0.1", 0))
+        assert await why(port=closed.getsockname()[1]) == "refused"
+
+    def fails(problem):
+        def connect(*args, **kwargs):
+            raise problem
+        return connect
+    from paramiko.ssh_exception import NoValidConnectionsError
+    for problem, reason in ((TimeoutError("timed out"), "no_answer"),
+                            (NoValidConnectionsError({("192.0.2.1", 22): OSError(113, "No route to host")}), "no_answer"),
+                            (socket.gaierror(-2, "Name or service not known"), "unknown_name")):
+        monkeypatch.setattr("paramiko.SSHClient.connect", fails(problem))
+        assert await why() == reason
+
+
 async def test_a_machine_with_another_identity_cannot_be_approved_until_it_is_checked(setup):
     runtime, client, agent, machine = setup
     assert (await check(client)).status_code == 200
@@ -119,6 +212,10 @@ async def test_a_machine_with_another_identity_cannot_be_approved_until_it_is_ch
 
     asked = (await client.post("/api/profiles/web/check", json={})).json()
     assert asked["previous"] == next(iter(known.values())) != asked["fingerprint"]
+    await change_login(runtime, "wrong")
+    assert (await check(client)).status_code == 502
+    assert await machine_state(client) == "unchecked", "the new identity is confirmed, the login did not work yet"
+    await change_login(runtime, "loopback-fixture-only")
     assert (await check(client)).status_code == 200
     assert (await client.get(f"/api/grants/{grant}")).json()["check"] == "ready"
     assert (await client.post(f"/api/grants/{grant}/approve", json={})).json()["state"] == "Approved"

@@ -44,7 +44,10 @@ a { color: var(--accent); }
 .main-pane { grid-area: main; }
 .mobile-only { display: none !important; }
 .machines-pane, .sessions-pane { display: flex; flex-direction: column; min-height: 0; border-right: 1px solid var(--line); }
-.machines-pane { padding: 24px 14px 14px; background: var(--panel); }
+/* The whole column scrolls. Nothing in it is squeezed or scrolls by itself. */
+.machines-pane { position: relative; padding: 24px 14px 14px; overflow: hidden auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent; background: var(--panel); }
+.machines-pane > *, .machines-pane .list { flex: none; }
+.machines-pane > #machine-list { flex: 1 0 auto; }
 .sessions-pane { padding: 26px 12px 14px; background: var(--pane); }
 .brand { display: flex; align-items: center; gap: 11px; margin: 0 5px 24px; }
 .brand-link { display: flex; align-items: center; gap: 11px; color: inherit; text-decoration: none; border-radius: var(--radius); }
@@ -433,15 +436,15 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .pending-requests.hidden { display: none; }
 .pending-requests strong, .pending-requests small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending-requests small { font-weight: 500; }
-.waiting { flex: none; margin-top: 16px; }
+.waiting { margin-top: 16px; }
 .waiting h2 { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
-#waiting-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; max-height: 40dvh; overflow: auto; scrollbar-width: thin; }
+#waiting-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .waiting-request { display: grid; gap: 2px; width: 100%; height: auto; min-height: var(--control); padding: 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--text); background: var(--warning-soft); border-color: var(--warning); border-radius: var(--radius-lg); }
 .waiting-request:hover { background: var(--warning-soft); border-color: var(--text); }
 .waiting-request strong { font-size: 14px; font-weight: 650; }
 .waiting-request small { color: var(--muted); font-size: 13px; font-weight: 400; }
 .waiting-count { min-width: 20px; padding: 0 5px; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: var(--radius-sm); font-size: 13px; font-weight: 650; line-height: 20px; }
-.machine small.machine-problem, .machine-problem { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }
+.machine small.machine-problem, .modal .machine-problem { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }
 
 /* While there is no connection, one line stands above everything else. */
 .connection-lost { position: sticky; top: 0; z-index: var(--z-menu); padding: max(10px, env(safe-area-inset-top)) 16px 10px; color: var(--warning); background: var(--warning-soft); border-bottom: 1px solid var(--warning); font-size: 14px; font-weight: 550; text-align: center; }
