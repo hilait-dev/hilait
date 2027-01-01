@@ -69,10 +69,13 @@ class Grant:
     used_default: bool = False
     extra_checks: bool = False
     sudo_available: bool = False
+    multiple_accounts: bool = False
 
     def notification_title(self):
-        default = " · Default" if self.used_default else ""
-        return f"{self.account} on {self.connection}{default} · {self.agent}"
+        if not self.multiple_accounts:
+            return f"{self.agent} wants access to {self.connection}."
+        account = f"default account {self.account}" if self.used_default else f"{self.account} account"
+        return f"{self.agent} wants the {account} on {self.connection}."
 
     def public(self) -> dict:
         return {"access": self.id, "agentId": self.agent_id, "agent": self.agent,
@@ -81,6 +84,7 @@ class Grant:
                 "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks,
                 "state": self.state, "session": self.session_id, "localFolder": self.local_folder,
                 "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo,
+                "multipleAccounts": self.multiple_accounts,
                 "sudoAvailable": self.sudo_available and self.state not in ENDED}
 
     def context(self) -> dict:
@@ -308,6 +312,7 @@ class AgentRuntime:
         row = logins.account(profile, tier)
         grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, scope, tier,
                       account=row["name"], used_default=omitted, extra_checks=row["extra_checks"],
+                      multiple_accounts=len(logins.accounts(profile)) > 1,
                       sudo_available=logins.sudo_available(profile, row))
         self.audit.write("access_requested", grant.context(), {"purpose": purpose, "fileAccess": scope, "privilege": tier})
         self.grants[grant.id] = grant

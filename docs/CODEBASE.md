@@ -606,12 +606,12 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
 
 ## 11. HTTP API summary
 
-Public: `GET /`, `GET /approve/{grant_id}`, `GET /health`,
+Public: `GET /`, `GET /approve/{grant_id}`, `GET /approve/sudo/{id}`, `GET /approve/secret/{id}`, `GET /health`,
 `GET /.well-known/hilait`, `GET /api/auth/mode` (`configured, locked, origins`),
 `POST /api/agent-enrollment`, `POST /api/agent-enrollment/{id}/status`,
 `/static/*`.
 
-Admin (Bearer session): `/api/notifications/ntfy` (+ `test`), `GET /api/state`,
+Admin (Bearer session): `GET /api/requests/{kind}/{id}` (pending sudo or secret only, no-store), `/api/notifications/ntfy` (+ `test`), `GET /api/state`,
 `/api/agent-enrollment/{id}/approve|reject`, `POST /api/profiles`,
 `POST /api/profiles/order` `{ids, groups?: {connection: group or null}}`, `DELETE /api/profiles/{id}`,
 `POST /api/groups` `{id?, name, connection_ids?}` (the ids are then all its members), `POST /api/groups/order`, `DELETE /api/groups/{id}`,
@@ -739,8 +739,12 @@ model.
 * `terminal-entry.js` is the only bundled source (xterm 6 + fit, search,
   unicode11, unicode-graphemes). After editing it run `npm ci && npm run
   build` and commit `static/vendor/xterm.js` and fonts.
-* `approve.*` is the standalone phone approval page (passkey sign-in, full
-  purpose, duration, elevated confirmation).
+* `approve.*` handles the signed-in phone page. It shares `decision.js` and
+  `decision.css` with workspace dialogs. Each link selects exactly one request.
+  Notifications carry an ID, never a session token. The service worker opens
+  the requested page without navigating a terminal or editor away. Decisions
+  still use the same action-specific passkey challenges. The access snapshot
+  includes whether to name the account. Sudo shows the scope of consent.
 * The connection dialog (`profileDialog`) hides Unix-only fields for
   Windows connections in `updateTier` (account setup forced to single account,
   sudo password and approval hidden); the server separately refuses tiered
