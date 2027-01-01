@@ -33,6 +33,7 @@ from .admin_auth import AdminAuth
 from .enrollment import AgentEnrollment
 from .files import FileService
 from .groups import Groups
+from .machine_setup import MachineSetup, problem, parse_address
 from .push import WebPush
 from .ntfy import NtfyNotifier
 from .review import NothingToReview, AUTO_BATCH, ENDPOINTS, Reviewer, ReviewProviderError
@@ -85,6 +86,7 @@ class Runtime:
         self.files = FileService(self.sessions, self.audit)
         self.transfers = TransferArea(self.store, self.audit)
         self.passkeys = Passkeys(self.store, self.audit)
+        self.setup = MachineSetup(self.store)
         self.agents = AgentRuntime(self.store, self.audit, self.sessions, self.files, self.transfers)
         self.enrollment = AgentEnrollment(self.store, self.audit)
         self.ntfy = NtfyNotifier(self.store, self.audit)
@@ -188,6 +190,7 @@ class Runtime:
                         "lastSeenUtc": self.agents_seen.get(agent["id"])}
                        for agent in self.store.agents()],
             "tokenRequests": self.enrollment.pending(),
+            "blockedRequests": self.agents.notices(),
             "grants": [grant.public() for grant in self.agents.grants.values()],
             "authorizations": self.agents.active_authorizations(),
             "reviewSettings": self.reviewer.public_settings(),
@@ -988,8 +991,47 @@ def create_app(root: Path | None = None) -> FastAPI:
         return await commit_accounts(old, profile, changed, {"account": row["name"], "id": row["id"], "action": event},
                                      session, payload)
 
+    @app.post("/api/machine-address", dependencies=[Depends(admin)])
+    async def machine_address(payload: dict):
+        return parse_address(payload.get("address", ""))
+
+    @app.get("/api/machine-drafts", dependencies=[Depends(admin)])
+    async def drafts(response: Response):
+        response.headers["Cache-Control"] = "no-store"
+        return runtime.setup.listing()
+
+    @app.put("/api/machine-drafts/{key}", dependencies=[Depends(admin)])
+    async def save_draft(key: uuid.UUID, payload: dict):
+        runtime.setup.write(str(key), payload)
+        return {"saved": True}
+
+    @app.post("/api/machine-drafts/{key}/stop")
+    async def stop_check(key: uuid.UUID, session: str = Depends(admin_session)):
+        runtime.setup.stop(session, str(key))
+        return {"stopped": True}
+
+    @app.delete("/api/machine-drafts/{key}")
+    async def discard_draft(key: uuid.UUID, session: str = Depends(admin_session)):
+        runtime.setup.stop(session, str(key))
+        runtime.setup.write(str(key), None)
+        return {"discarded": True}
+
+    @app.delete("/api/blocked-requests/{key}", dependencies=[Depends(admin)])
+    async def dismiss_notice(key: str):
+        runtime.agents.dismiss(key)
+        return {"dismissed": True}
+
     @app.post("/api/profiles")
     async def save_profile(payload: dict, session: str = Depends(admin_session)):
+        draft = str(uuid.UUID(str(payload["draft"]))) if payload.get("draft") else None
+        if payload.get("check_only") and not draft:
+            raise ValueError("Start a new machine check.")
+        if draft:
+            payload = runtime.setup.restore(payload)
+            if not payload.get("id"):
+                created = next((p for p in runtime.store.profiles() if p.get("creation_id") == draft), None)
+                if created:
+                    return runtime.store.public_profile(created)
         name = str(payload.get("name", "")).strip()
         host = str(payload.get("host", "")).strip()
         username = str(payload.get("username", "")).strip()
@@ -999,6 +1041,14 @@ def create_app(root: Path | None = None) -> FastAPI:
         profile_id = payload.get("id") or str(uuid.uuid4())
         profiles = runtime.store.profiles()
         old = next((profile for profile in profiles if profile["id"] == profile_id), {})
+        if draft:
+            if payload.get("id") and not old:
+                raise ValueError("This machine was removed. Start again.")
+            if not old and any(p["host"].lower() == host.lower() and int(p.get("port", 22)) == port
+                               and any(a["username"] == username for a in logins.accounts(p)) for p in profiles):
+                return problem("host", "This machine and login are already saved. Open the existing machine to edit it.")
+            if not old:
+                payload.setdefault("allowed_agent_ids", [])
         if "accounts" in old:
             raise ValueError("Reopen the connection to edit named accounts.")
         if payload.get("group_name"):  # a new group, added together with this connection
@@ -1111,6 +1161,28 @@ def create_app(root: Path | None = None) -> FastAPI:
         if profiles != runtime.store.profiles():
             raise ValueError("Connections changed. Reopen and try again.")
         guard_accounts(session, payload, profiles, old, profile)
+        if old.get("creation_id"):
+            profile["creation_id"] = old["creation_id"]
+        if old.get("unverified"):
+            profile["unverified"] = True
+        if draft:
+            if not old:
+                profile["creation_id"] = draft
+            if payload.get("check_only"):
+                if primary_key.get("generated"):
+                    return problem("private_key", "Save the machine first, then install its public key and check the login.")
+                runtime.audit.write("machine_check", {"connection": name}, {})
+                return await runtime.setup.check(session, payload, old, profile)
+            if payload.get("offline"):
+                profile["unverified"] = True
+            else:
+                endpoint, previous, seen = runtime.setup.consume(session, payload, old)
+                hosts = runtime.store.read("known-hosts.json", {})
+                if previous != hosts.get(endpoint):
+                    raise ValueError("The machine’s identity changed. Check it again.")
+                if seen != previous:
+                    await trust_host({"host": endpoint, "fingerprint": seen})
+                profile.pop("unverified", None)
         if group_name:
             group = runtime.groups.save(group_name)
             profile["group_id"] = group["id"]
@@ -1120,6 +1192,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         else:
             profiles.append(profile)
         runtime.store.save_profiles(profiles)
+        if draft:
+            runtime.setup.write(draft, None)
         hidden = {"id", "credential_revisions"}
         runtime.audit.write("connection_changed" if old else "connection_added",
                             {"profile": profile_id, "connection": name},
@@ -1236,6 +1310,12 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def connect_manual(payload: dict):
         profile = runtime.store.profile(payload["profile"])
         session = await runtime.sessions.open(login_profile(profile, payload.get("privilege")), secret=payload.get("secret"))
+        if profile.get("unverified") and payload.get("secret") is None:
+            profiles = runtime.store.profiles()
+            if profile in profiles:
+                profiles[profiles.index(profile)].pop("unverified")
+                runtime.store.save_profiles(profiles)
+                runtime.audit.write("machine_verified", {"connection": profile["name"]}, {})
         runtime.agents._notify({"type": "session_opened", "session": session.id, "profile": profile["id"]})
         return {"session": session.id}
 

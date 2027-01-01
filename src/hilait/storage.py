@@ -206,7 +206,7 @@ class Store:
 
     @staticmethod
     def _public_login(profile):
-        hidden = {"accounts", *SECRET_FIELDS, "setup_password_hash", "elevated_setup_password_hash"}
+        hidden = {"accounts", "creation_id", *SECRET_FIELDS, "setup_password_hash", "elevated_setup_password_hash"}
         return {**{k: v for k, v in profile.items() if k not in hidden},
                 "has_saved_secret": bool(profile.get("secret")),
                 "has_uploaded_key": bool(profile.get("private_key_data")),

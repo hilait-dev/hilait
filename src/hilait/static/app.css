@@ -681,3 +681,41 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 #primary-account-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 #modal-title,.authorization-row,.request-row,.log-row {overflow-wrap:anywhere;}
 #account-editor .toggle input {flex-shrink:0;}
+
+/* Add and edit a machine. The login and connection stay together. */
+#modal.machine-editor {width:min(704px,100%);padding:0}
+.machine-editor .modal-header {border-bottom:1px solid var(--line);padding:16px 24px;margin:0}
+.machine-editor .modal-header h2 {font-size:22px}
+.machine-page,.machine-selection {display:grid;grid-template-columns:minmax(0,1fr);gap:16px;padding:24px}
+.machine-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+.machine-grid label,.machine-editor .key-choice {font-weight:650;min-width:0;margin:0}
+.machine-editor input:not([type=checkbox],[type=radio]),.machine-editor select {min-height:44px;font-weight:400}
+.machine-help,.machine-feedback {font-weight:400;font-size:13px;color:var(--muted);display:block;margin-top:6px}
+.machine-feedback:empty {display:none}
+.machine-editor details {border-top:1px solid var(--line);padding-top:12px}
+.machine-editor summary {min-height:44px;line-height:44px;cursor:pointer;font-weight:500;color:var(--accent)}
+.machine-editor .machine-login,.machine-actions,.machine-method {display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.machine-login {border-top:1px solid var(--line);padding-top:16px}
+.machine-method {padding:4px;border:1px solid var(--line);background:var(--pane);border-radius:12px;gap:4px}
+.machine-method button {border:1px solid transparent;background:transparent;min-height:36px}
+.machine-method button[aria-pressed=true] {color:var(--accent);background:var(--selected);border-color:var(--accent)}
+.machine-actions {padding:16px 24px;border-top:1px solid var(--line)}
+.machine-actions button:first-child {margin-right:auto}
+.machine-actions button {min-height:44px}
+.machine-confirm {flex-wrap:wrap}
+.machine-confirm small {width:100%}
+.machine-progress,.machine-success {color:var(--accent);font-size:15px}
+.machine-warning,.machine-error,.machine-editor code {display:block;overflow-wrap:anywhere;border-radius:8px;padding:12px;background:var(--pane)}
+.machine-warning {background:var(--warning-soft);color:var(--warning)}
+.machine-error {background:var(--danger-soft);color:var(--danger);margin:4px 0}
+.machine-selection {padding-top:0}
+.machine {position:relative}
+.machine .edit-machine {position:absolute;right:4px;top:4px;min-height:36px;background:var(--pane);color:var(--accent);border:0}
+.machine>strong,.machine>small {padding-right:44px}
+@media(max-width:620px){
+  .machine-grid{grid-template-columns:minmax(0,1fr)}
+  .machine-page,.machine-selection,.machine-actions {padding:16px}
+  .machine-method button,.machine .edit-machine {min-height:44px}
+}
+.machine-actions .text-button {font:500 14px/1.4 var(--font-sans);color:var(--muted)}
+.machine-grid label,.machine-login strong {font-size:14px;color:var(--text)}

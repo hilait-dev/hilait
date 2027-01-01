@@ -101,6 +101,7 @@ class AgentRuntime:
         self.store, self.audit, self.sessions, self.files = store, audit, sessions, files
         self.transfers = transfers or TransferArea(store, audit)
         self.grants: dict[str, Grant] = {}
+        self.blocked = {}
         self.lock = asyncio.Lock()
         self.notifications: set[asyncio.Queue] = set()
         self.on_pending = None
@@ -136,6 +137,33 @@ class AgentRuntime:
         except ValueError:
             return False
         return logins.allowed(logins.account(profile, privilege), agent["id"])
+
+    def notices(self):
+        now = time.monotonic()
+        self.blocked = {k: v for k, v in self.blocked.items() if v["until"] > now}
+        return [v for v in self.blocked.values() if not v["dismissed"]]
+
+    def dismiss(self, key):
+        for notice in self.blocked.values():
+            if notice["id"] == key:
+                notice["dismissed"] = True
+                self._notify({"type": "blocked"})
+
+    def note_blocked(self, agent, profile, privilege):
+        try:
+            row = logins.account(profile, resolve_privilege(profile, privilege))
+        except (ValueError, KeyError):
+            return
+        key = (agent["id"], profile["id"], row["id"])
+        self.notices()
+        if key in self.blocked or len(self.blocked) >= 10 or sum(k[0] == agent["id"] for k in self.blocked) >= 3:
+            return
+        self.blocked[key] = dict(id=str(uuid.uuid4()), until=time.monotonic() + 86400, dismissed=False,
+                                 agent=agent["name"], agentId=agent["id"], profile=profile["id"],
+                                 connection=profile["name"], account=row["name"], accountId=row["id"])
+        self.audit.write("permission_requested", {"agent": agent["name"], "connection": profile["name"],
+                                                  "account": row["name"]}, {})
+        self._notify({"type": "blocked"})
 
     def permitted_profile(self, agent: dict, profile_id: str, privilege: str | None = None) -> dict:
         profile = self.store.profile(profile_id)
@@ -292,7 +320,13 @@ class AgentRuntime:
                 raise ValueError("Choose an account or a legacy privilege, not both.")
             rows = logins.accounts(self.store.profile(profile_id))
             privilege = next((a["id"] for a in rows if a["name"] == account), "")
-        profile = self.permitted_profile(agent, profile_id, privilege)
+        try:
+            profile = self.permitted_profile(agent, profile_id, privilege)
+        except PermissionError:
+            self.note_blocked(agent, self.store.profile(profile_id), privilege)
+            raise
+        if profile.get("unverified"):
+            raise PermissionError("The owner must verify this machine in Hilait first.")
         tier = resolve_privilege(profile, privilege)
         purpose = purpose.strip()
         if not 80 <= len(purpose) <= 8000 or scope not in SCOPES:
@@ -369,6 +403,8 @@ class AgentRuntime:
         if not agent:
             raise PermissionError("Agent access was revoked.")
         saved_profile = self.permitted_profile(agent, grant.profile_id, grant.privilege)
+        if saved_profile.get("unverified"):
+            raise PermissionError("The owner must verify this machine in Hilait first.")
         profile = login_profile(saved_profile, grant.privilege)
         # Hilait chooses the server-side transfer folder; nobody types a path.
         local_folder = (self.transfers.folder_for(agent, saved_profile, grant.privilege)

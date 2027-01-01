@@ -34,7 +34,7 @@
   }
   async function rawApi(path, method = 'GET', body) {
     const headers = {...(token ? {'Authorization': 'Bearer ' + token} : {}), ...(body === undefined ? {} : {'Content-Type': 'application/json'})};
-    const response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)});
+    const response = await fetch(path, {method, headers, keepalive: method === 'PUT' && path.startsWith('/api/machine-drafts/') && JSON.stringify(body).length < 48000, body: body === undefined ? undefined : JSON.stringify(body)});
     const data = await response.json().catch(() => ({}));
     if (!response.ok) { const error = new Error(data.error || data.detail?.message || data.detail || `Request failed (${response.status})`); error.details = data; error.status = response.status; throw error; }
     return data;
@@ -44,7 +44,7 @@
   async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { if (error.details?.fingerprint) { showHostKey(error.details, task); return; } toast(error.message, true); status(error.message); failedStatus = error.message; } }
   let modalReturnFocus = null;
   function openModal(markup, narrow = false, size = '') { const modal = $('#modal'); if ($('#modal-backdrop').classList.contains('hidden')) modalReturnFocus = document.activeElement; modal.innerHTML = markup; modal.className = 'modal' + (narrow ? ' narrow' : '') + (size ? ' ' + size : ''); modal.tabIndex = -1; $('#modal-backdrop').classList.remove('hidden'); document.body.classList.add('modal-open'); modal.scrollTop = 0; modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal)); requestAnimationFrame(() => { const field = modal.querySelector('.decision-body') || modal.querySelector('input:not([type="hidden"]):not([type="checkbox"]), textarea'); (field && !matchMedia('(pointer: coarse)').matches ? field : modal).focus({preventScroll: true}); }); }
-  function closeModal() { if (logsPage) { leaveLogsDialog(); return; } $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
+  function closeModal() { $('#profile-form')?.dispatchEvent(new Event('closing')); if (logsPage) { leaveLogsDialog(); return; } $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
   document.addEventListener('keydown', event => { if ($('#modal-backdrop').classList.contains('hidden')) return; if (event.key === 'Escape') { event.preventDefault(); closeModal(); return; } if (event.key !== 'Tab' || logsPage) return; const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')].filter(el => el.getClientRects().length); if (!controls.length) return; const first = controls[0], last = controls.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } });
   function head(title, subtitle = '') { return `<div class="modal-header"><div><h2 id="modal-title">${escaped(title)}</h2>${subtitle ? `<p>${escaped(subtitle)}</p>` : ''}</div><button class="text-button" data-close aria-label="Close">×</button></div>`; }
   function confirmDialog(title, message, buttonLabel, task, after, refreshState=true, cancelLabel='Cancel') { openModal(head(title) + `<p class="confirm-copy">${escaped(message)}</p><div class="actions"><button data-close>${escaped(cancelLabel)}</button><button id="confirm-action" class="danger">${escaped(buttonLabel)}</button></div>`, true); $('#confirm-action').onclick = async () => { const button=$('#confirm-action');button.disabled=true;try{await task();closeModal();if(refreshState)await refresh();await after?.();}catch(error){toast(error.message,true);if(button.isConnected)button.disabled=false;} }; }
@@ -78,7 +78,7 @@
     if (answered && ![...state.secretRequests, ...state.sudoRequests].some(request => request.id === answered.dataset.request)) closeModal();
     renderPendingRequests();
     const hasProfiles = state.profiles.length > 0;
-    $('#welcome-title').textContent = hasProfiles ? (touch() ? 'Tap a machine to connect' : 'Double-click a machine to connect') : 'Add a connection';
+    $('#welcome-title').textContent = hasProfiles ? (touch() ? 'Tap a machine to connect' : 'Double-click a machine to connect') : 'Add your first machine';
     $('#welcome-copy').classList.toggle('hidden', hasProfiles);
     $('#welcome-new').classList.toggle('hidden', hasProfiles);
     $('#welcome-restore').classList.toggle('hidden', !state.canRestore);
@@ -86,6 +86,25 @@
   }
   function renderMachines() {
     const list = $('#machine-list'); list.innerHTML = '';
+    for(const item of state.blockedRequests||[]) {
+      const p=state.profiles.find(p=>p.id===item.profile);
+      const row=p?.accounts.find(a=>a.id===item.accountId);
+      if(!row?.allowed_agent_ids || row.allowed_agent_ids.includes(item.agentId) ||
+         !state.agents.some(a=>a.active&&a.id===item.agentId))continue;
+      const box=document.createElement('div');
+      box.className='setting-row';
+      box.textContent=item.agent+' asked to use '+(p.accounts.length>1?row.name+' on ':'')+p.name+'.';
+      const allow=document.createElement('button'), hide=document.createElement('button');
+      allow.textContent='Allow to ask…';
+      allow.onclick=()=>{
+        showPermissions(item.agentId);
+        const target=[...document.querySelectorAll('#permissions-form input')].find(el=>el.dataset.machine===item.profile && el.value===item.accountId);
+        if(target){target.checked=true;target.focus();}
+      };
+      hide.textContent='Dismiss';
+      hide.onclick=()=>action(()=>api('/api/blocked-requests/'+item.id,'DELETE'));
+      box.append(allow,hide);list.append(box);
+    }
     const search = $('#search-profiles').value.toLowerCase();
     const groups = shownGroups();
     $('#new-group').classList.toggle('hidden', state.profiles.length === 0);
@@ -163,10 +182,23 @@
       row.onclick = () => { if (touch()) { if (open) machineSheet(profile); else connect(profile.id); return; } selectedProfile = profile.id; selectedSession = state.sessions.filter(s => s.profile === profile.id).at(-1)?.id || null; list.querySelectorAll('.machine').forEach(item => item.classList.toggle('selected', item === row)); renderSessions(); renderSelected(); };
       row.ondblclick = () => connect(profile.id);
       row.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); const existing=state.sessions.filter(item=>item.profile===profile.id).at(-1); if (existing) { selectedProfile=profile.id; selectedSession=existing.id; render(); } else connect(profile.id); } else if (event.key === ' ') { event.preventDefault(); row.click(); } };
-      row.oncontextmenu = event => { event.preventDefault(); selectedProfile = profile.id; render(); menu([...(state.sessions.some(item=>item.profile===profile.id) ? [["Disconnect", () => disconnect(state.sessions.filter(item=>item.profile===profile.id).at(-1).id)], ["New session", () => connect(profile.id)]] : [["Connect", () => connect(profile.id)]]), ["Open in Files", () => { const found = state.sessions.find(s => s.profile === profile.id); if (found) { selectedSession = found.id; render(); showFiles(); } else connect(profile.id); }], ["Edit connection", () => profileDialog(profile)], ...(state.groups.length ? [["Move to group", () => moveDialog(profile)]] : []), ["Delete connection", () => deleteProfile(profile)]], event.clientX, event.clientY); };
+      row.oncontextmenu = event => { event.preventDefault(); selectedProfile = profile.id; render(); menu([...(state.sessions.some(item=>item.profile===profile.id) ? [["Disconnect", () => disconnect(state.sessions.filter(item=>item.profile===profile.id).at(-1).id)], ["New session", () => connect(profile.id)]] : [["Connect", () => connect(profile.id)]]), ["Open in Files", () => { const found = state.sessions.find(s => s.profile === profile.id); if (found) { selectedSession = found.id; render(); showFiles(); } else connect(profile.id); }], ["Edit machine", () => openEditor(profile)], ...(state.groups.length ? [["Move to group", () => moveDialog(profile)]] : []), ["Delete connection", () => deleteProfile(profile)]], event.clientX, event.clientY); };
       row.ondragstart = event => { draggedMachine = profile; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', profile.id); dragPlaceholder = document.createElement('div'); dragPlaceholder.className = 'machine-placeholder'; dragPlaceholder.textContent = profile.name; requestAnimationFrame(() => { row.classList.add('dragging'); row.after(dragPlaceholder); if (state.groups.length && !list.querySelector('.group-heading[data-group=""]')) list.appendChild(groupHeading({id: '', name: 'No group'}, [], false, '')); }); };
       row.ondragover = event => { if (!draggedMachine || draggedMachine.id === profile.id) return; event.preventDefault(); const before = event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2; row.parentNode.insertBefore(dragPlaceholder, before ? row : row.nextSibling); };
       row.ondragend = () => { draggedMachine = null; dragPlaceholder?.remove(); dragPlaceholder = null; row.classList.remove('dragging'); renderMachines(); };
+      const edit = document.createElement('button');
+      edit.className='edit-machine';
+      edit.textContent='Edit';
+      edit.setAttribute('aria-label','Edit '+profile.name);
+      edit.onclick=e=>{e.stopPropagation();openEditor(profile);};
+      edit.onkeydown=edit.ondblclick=e=>e.stopPropagation();
+      row.append(edit);
+      const unavailable=profile.accounts.every(a=>!a.has_saved_secret && !a.has_uploaded_key && !a.private_key);
+      if(unavailable||profile.unverified){
+        const reason=document.createElement('small');
+        reason.textContent=unavailable?'No login saved. Agents can’t connect.':'Check the login before agents can connect.';
+        row.append(reason);
+      }
       return row;
   }
   function sessionRow(session, withMachine) {
@@ -187,7 +219,7 @@
     const list = $('#sheet-sessions');
     for (const session of sessions) list.appendChild(sessionRow(session, false));
     $('#sheet-new').onclick = () => { closeModal(); connect(profile.id); };
-    $('#sheet-edit').onclick = () => { closeModal(); profileDialog(profile); };
+    $('#sheet-edit').onclick = () => { closeModal(); openEditor(profile); };
   }
   // Requests made while this page was closed or reconnecting never got a live "request" event,
   // so pending ones stay listed here and the oldest unseen one opens once when no dialog is open.
@@ -463,11 +495,11 @@
     const clear = form.clear_sudo_secret;
     if (clear) clear.onchange = () => { form.sudo_secret.disabled = clear.checked; };
   }
-  function profileDialog(profile, access=false) {
+  function profileDialog(profile, access=false, draft=null) {
     if (!state) return;
     const existing = !!profile; const p = profile || {};
     const agentChoices=(ids)=>state.agents.filter(a=>a.active).map(a=>`<label class="toggle setting-row">${escaped(a.name)}<input type="checkbox" value="${escaped(a.id)}" ${ids?.includes(a.id) ? 'checked' : ''}></label>`).join('') || '<small>No agents registered yet.</small>';
-    openModal(head(existing ? `Edit connection · ${p.name}` : 'New connection') + `<form id="profile-form" novalidate>
+    openModal(head(existing ? 'Edit '+p.name : 'Add machine') + `<form id="profile-form" novalidate>
       <nav class="modal-tabs" role="tablist" aria-label="Connection settings">
         <button type="button" id="connection-tab-details" role="tab" data-connection-tab="details" aria-controls="connection-details">Connection</button>
         <button type="button" id="connection-tab-access" role="tab" data-connection-tab="access" aria-controls="connection-access">Authentication &amp; access</button>
@@ -511,6 +543,13 @@
     form.querySelector('.modal-tabs').onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const tabs=[...form.querySelectorAll('[data-connection-tab]')];const current=tabs.indexOf(document.activeElement);const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(current+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;showTab(tabs[next].dataset.connectionTab);tabs[next].focus();};
     showTab(access?'access':'details');
     if(existing && (p.access_mode==='named' || p.access_mode==='tiered')){
+      form.closest('#modal').classList.add('machine-accounts');
+      $('#connection-tab-details').textContent='Machine';
+      $('#connection-tab-access').textContent='Accounts';
+      form.host.closest('label').firstChild.textContent='Address';
+      form.host.placeholder='studio.example.com';
+      form.name.placeholder='Studio';
+      form.querySelector('[type=submit]').textContent='Save machine';
       $('#connection-access').innerHTML=accountList(p);
       const footer=form.querySelector(':scope > .actions');
       const syncFooter=()=>footer.classList.toggle('hidden',!$('#connection-access').classList.contains('hidden'));
@@ -535,7 +574,7 @@
     setupSudoField(form);
     form.sudo_policy.value = p.sudo_policy || 'per_request';
     form.auth_method.value = authMethod(p,false);
-    form.key_source.value = p.private_key_info?.generated?'generate':p.has_uploaded_key?'upload':p.private_key?'path':'generate';
+    form.key_source.value = p.private_key_info?.generated?'generate':p.has_uploaded_key?'upload':p.private_key?'path':'upload';
     form.querySelectorAll('[data-copy-public]').forEach(button => button.onclick = () => action(async () => { await navigator.clipboard.writeText(button.dataset.copyPublic); toast('Public key copied'); }));
     form.querySelectorAll('[data-setup-script]').forEach(button => button.onclick = () => setupDialog(p, button.dataset.setupScript));
     const updateAuth = () => {
@@ -569,35 +608,34 @@
       form.agent_access.value='selected';
       $('#agent-choices').classList.remove('hidden');
     }
-    form.onsubmit = event => {
-      event.preventDefault();
-      const invalid=[...form.elements].find(input=>input.willValidate&&!input.checkValidity());
-      if(invalid){showTab(invalid.closest('[data-connection-panel]')?.dataset.connectionPanel||'details');invalid.reportValidity();return;}
-      const data=formData(form);
-      data.id=p.id;
-      data.extra_checks=form.extra_checks.checked;
-      data.port=Number(data.port);
-      if(data.group_id!=='new')delete data.group_name;else delete data.group_id;
-      data.agent_idle_timeout_minutes=Number(data.agent_idle_timeout_minutes);
-      data.allowed_agent_ids=data.agent_access==='all'?null:[...$('#agent-choices').querySelectorAll('input:checked')].map(el=>el.value);
-      delete data.agent_access;
-      delete data.private_key_file;
-      action(async()=>{
-        const file=form.private_key_file.files[0];
-        if(data.auth_method==='key'&&data.key_source==='upload'&&file){
-          if(file.size>32768)throw new Error('That file is too large to be an SSH private key.');
-          data.private_key_upload=await file.text();
-        }
-        data.generate_key=!!form.generate_key?.checked;
-        const saved=await api('/api/profiles','POST',data);
-        selectedProfile=saved.id;
-        closeModal();
-        return saved;
-      },saved=>{
-        if(saved.private_key_info?.generated&&saved.private_key_info.fingerprint!==p.private_key_info?.fingerprint)setupDialog(saved,'login');
-      });
-    };
+    window.machineEditor(form, p, draft, api, async saved => {
+      selectedProfile=saved.id;
+      closeModal();
+      await refresh();
+      if(saved.private_key_info?.generated&&saved.private_key_info.fingerprint!==p.private_key_info?.fingerprint) {
+        setupDialog(saved,'login');
+        return;
+      }
+      const allowed = state.agents.filter(a=>a.active&&(!saved.allowed_agent_ids||saved.allowed_agent_ids.includes(a.id)));
+      const text = saved.unverified ? 'Agents can’t connect until you verify the machine and its login.' :
+        !allowed.length?'No agent can ask to use this machine yet.':allowed.map(a=>a.name).join(', ')+' can ask to use '+saved.name+'.';
+      openModal(head(saved.name+(saved.unverified?' saved for later':' is ready'), text)+
+        '<div class="actions"><button id="edit-saved">Edit machine</button><button class="primary" data-close>Done</button></div>',true);
+      $('#edit-saved').onclick=()=>profileDialog(saved);
+    },()=>settings('agents'),closeModal);
   }
+  async function editMachine(profile) {
+    await window.pendingMachineDraft;
+    const drafts=await api('/api/machine-drafts');
+    const draft=drafts.find(d=>d.values.id===profile?.id);
+    if(!draft) {profileDialog(profile);return;}
+    openModal(head('Resume your draft?',draft.values.name||'Unfinished machine')+
+      '<p>Hilait keeps an encrypted draft for 24 hours. Saved credentials stay on the server.</p>'+
+      '<div class="actions"><button id="discard-machine" class="danger">Discard draft</button><button class="primary" id="resume-machine">Resume</button></div>',true);
+    $('#resume-machine').onclick=()=>profileDialog(profile,false,draft);
+    $('#discard-machine').onclick=()=>action(()=>api('/api/machine-drafts/'+draft.id,'DELETE'),()=>profileDialog(profile));
+  }
+  function openEditor(profile) { editMachine(profile).catch(e=>toast(e.message,true)); }
 
   function showFiles() { if (!selectedSession) return; $('#files-pane').classList.remove('hidden'); loadFiles(); }
   function fileExtras(entry, full) {
@@ -1551,7 +1589,7 @@ if(data.type==='session_opened')follow(data.profile,data.session,'Session opened
   }
   $('#back-to-list').onclick=()=>{selectedSession=null;render();};
   $('#sign-out').onclick=async()=>{try{await rawApi('/api/auth/logout','POST',{});}catch{}sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
-  $('#new-profile').onclick=()=>profileDialog();$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=()=>profileDialog();$('#open-settings').onclick=()=>settings();$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#welcome-restore').onclick=()=>settings('backup');
+  $('#new-profile').onclick=()=>openEditor();$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=()=>openEditor();$('#open-settings').onclick=()=>settings();$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#welcome-restore').onclick=()=>settings('backup');
   $('#search-profiles').oninput=()=>state&&renderMachines();
   $('#terminal-close').onclick=()=>selectedSession&&disconnect(selectedSession);
   $('#sudo-password').onclick=typeSudoPassword;
@@ -1567,7 +1605,7 @@ if(data.type==='session_opened')follow(data.profile,data.session,'Session opened
   $('#upload-input').onchange=e=>{for(const file of e.target.files)action(()=>uploadFile(file));e.target.value='';};
   $('#files-download').onclick=()=>action(downloadFile);
   document.addEventListener('keydown',e=>{
-    if(e.ctrlKey&&e.key.toLowerCase()==='n'&&$('#modal-backdrop').classList.contains('hidden')){e.preventDefault();profileDialog();}
+    if(e.ctrlKey&&e.key.toLowerCase()==='n'&&$('#modal-backdrop').classList.contains('hidden')){e.preventDefault();openEditor();}
   });
   if(linkToken)showSetup(linkToken,fragment.has('setup'));else login();
 })();
