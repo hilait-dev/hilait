@@ -234,7 +234,9 @@
       if (raw!==item.host) {dirty=true;clearTimeout(timer);timer=setTimeout(remember,300);}
       sync();
     }
-    f.host.onchange=()=>address().catch(e=>error('host',e.message));
+    // On blur only fill pasted details. A late error must never take focus
+    // from the next field. Check connection and offline save report it.
+    f.host.onchange=()=>address().catch(()=>{});
     function stop() {
       edit();
       delete form.dataset.checking;
@@ -253,7 +255,10 @@
       errorsOff();
       const version=++revision;
       offline=skip;
-      try { await address(); } catch(e) {error('host',e.message);return;}
+      try { await address(); } catch(e) {
+        if(version===revision) error('host',e.message);
+        return;
+      }
       if(version!==revision || !form.isConnected) return;
       for (const input of [f.name,f.host,f.username,f.port,f.agent_idle_timeout_minutes,f.group_name]) {
         if (!input.checkValidity() || (input.required && !input.value.trim())) {

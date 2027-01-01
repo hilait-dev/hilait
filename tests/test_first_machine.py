@@ -241,3 +241,21 @@ async def test_key_hint_never_returns_key_material(owner):
         assert reply.json() == {"encrypted": needs_password}
     assert (await client.post("/api/machine-key", json={"key": "x" * 32769})).status_code == 400
     assert not rt.store.profiles()
+
+
+def test_address_error_cannot_move_focus_while_typing_login():
+    """An address check finishing on blur must not redirect the next keystrokes."""
+    import subprocess
+    from pathlib import Path
+    js = (Path(__file__).parents[1] / 'src/hilait/static/machine.js').read_text(encoding='utf-8')
+    handler = js[js.index("f.host.onchange="):js.index("function stop()")]
+    runner = """
+    const f = {host:{value:'wrong address'}};
+    let focus = 'password';
+    function error() {focus='host';}
+    async function address() {throw new Error('Invalid address');}
+    """ + handler + """
+    f.host.onchange();
+    setImmediate(() => require('node:assert').strictEqual(focus,'password'));
+    """
+    subprocess.run(['node', '-e', runner], check=True)
