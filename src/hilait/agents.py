@@ -178,7 +178,7 @@ class AgentRuntime:
         if grant.privilege == "normal":
             raise PermissionError("Hilait sudo requests are disabled for normal access.")
         if profile.get("platform") == "windows":
-            raise ValueError("Managed sudo is unavailable on Windows SSH connections.")
+            raise ValueError("Hilait sudo requests are unavailable on Windows SSH connections.")
         if not logins.sudo_available(profile, row):
             self.audit.write("sudo_unavailable", grant.context(), {})
             raise PermissionError("No sudo password is saved for this account. The owner can add one in the connection. "

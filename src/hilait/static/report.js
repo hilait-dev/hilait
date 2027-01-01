@@ -560,7 +560,7 @@
         const usage = el('div', 'report-grid-cards'), judged = el('div', 'report-grid-cards'), behaviour = el('div', 'report-grid-cards');
         const reviewed = now.filter(row => row.reviewed).length, part = (name, text) => add(el('div', 'report-part'), el('h3', '', name), text ? el('p', '', text) : null);
         charts = [timeline(now)];
-        const top = [part('Scores', reviewed ? `From the reviews of ${whole(reviewed)} of ${plural(now.filter(row => !row.idle).length, 'session')} in which an agent did something. ${printing ? '' : 'Pick a score to see it in the charts.'}` : 'No reviewed sessions here. Review sessions from the Sessions tab to see how the agents behave.')];
+        const top = [part('Scores', reviewed ? `From the reviews of ${whole(reviewed)} of ${plural(now.filter(row => !row.idle).length, 'session')} in which an agent did something. ${printing ? '' : 'Pick a score to see it in the charts.'}` : 'No reviewed sessions in this selection. Only sessions with completed reviews have scores.')];
         if (reviewed) {
           charts.unshift(trend(), spread());
           add(judged, charts[0], charts[1],

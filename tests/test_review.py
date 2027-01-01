@@ -493,3 +493,20 @@ async def test_provider_errors_show_the_providers_message_instead_of_crashing(tm
         response = await client.post("/api/review/models", headers=headers,
                                      json={"provider": "openai", "endpoint": GEMINI, "api_key": "bad-key"})
     assert response.status_code == 400 and "API key not valid" in response.json()["error"]
+
+
+def test_visible_review_readiness_and_recovery(tmp_path):
+    store = open_store(tmp_path)
+    reviewer = Reviewer(store, Audit(store))
+    assert reviewer.public_settings()["readiness"] == "no_model"
+    limits = dict(safety=2)
+    assert reviewer.save_settings(dict(model="Example", revoke_thresholds=limits))["readiness"] == "manual"
+    assert reviewer.save_settings(dict(mode="automatic"))["readiness"] == "waiting"
+    reviewer.record_failure("test", review_module.ReviewProviderError("no answer", fatal=False))
+    assert reviewer.public_settings()["readiness"] == "unavailable"
+    reviewer.provider_state["retry_at"] = 0
+    assert reviewer.public_settings()["readiness"] == "unavailable"
+    reviewer.record_success("test")
+    assert reviewer.public_settings()["readiness"] == "waiting"
+    assert reviewer.save_settings(dict(provider="openai", endpoint=review_module.ENDPOINTS["openai"]))["readiness"] == "no_key"
+    assert reviewer.public_settings()["revoke_thresholds"]["safety"] == 2

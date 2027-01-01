@@ -727,3 +727,9 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
   .machine-login {padding-top:10px}
   .machine-help {margin-top:2px}
 }
+.settings-nav strong {font-size:12px;letter-spacing:.04em;color:var(--muted);padding:8px 14px 2px}
+.settings-nav strong:first-child {padding-top:0}
+#review-readiness {margin-top:0}
+@media(max-width:760px){
+  .settings-nav strong,.settings-nav strong:first-child {display:flex;align-items:center;padding:0 6px;white-space:nowrap}
+}

@@ -356,7 +356,7 @@ elevated}`.
   `request_agent_token(name, reason)` → `POST /api/agent-enrollment`
   (requires Hilait unlocked; 20–1000-char reason; 5 req / 10 min per IP, 20
   pending max) → the agent tells its user the returned six-digit `code` → admin
-  types it in Agent Access (`check_code`, before the passkey check) and chooses
+  types it in Agents (`check_code`, before the passkey check) and chooses
   visible machines → `agent_token_status()` retrieves the token with the claim
   (`wait: true` holds the answer up to `ENROLLMENT_WAIT_SECONDS`). The bridge stores
   it locally; the hosted endpoint returns it with the `client_setups` texts so the
@@ -553,6 +553,8 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
 ---
 
 ## 10. Activity review (`review.py`)
+
+The public settings include a readiness summary for the configured reviewer. A successful score confirms only the last response in this process. A changed provider, key, model or depth needs fresh evidence. A failed provider stays unavailable in the display while waiting to retry. On-demand reviews still apply the saved thresholds when someone runs one. Display state never authorizes or revokes access.
 
 * Providers: `local` (Ollama/OpenAI-compatible; native `/api/chat` when the
   endpoint ends in `/api` or is `:11434` without `/v1`), `openai`,

@@ -373,6 +373,7 @@ class Reviewer:
         self._evidence_hash_cache: dict[tuple[str, str], tuple[tuple[str, int], str]] = {}
         # Automatic-review health: a provider-wide pause or backoff, and per-session backoff.
         self.provider_state: dict = {}
+        self.last_answer = None
         self.grant_backoff: dict[str, tuple[int, float]] = {}
 
     def _fingerprint(self, settings: dict | None = None) -> str:
@@ -405,6 +406,7 @@ class Reviewer:
 
     def record_failure(self, grant_id: str, exc: Exception) -> bool:
         """Record a failed review; return True when the whole provider should stop for now."""
+        self.last_answer = None
         if isinstance(exc, ReviewProviderError):
             previous = self.provider_state if self.provider_state.get("fingerprint") == self._fingerprint() else {}
             failures = previous.get("failures", 0) + 1
@@ -429,10 +431,25 @@ class Reviewer:
                 "elevated_revoke_thresholds": {**defaults["elevated_revoke_thresholds"],
                                                 **saved.get("elevated_revoke_thresholds", {})}}
 
+    def readiness(self, saved: dict) -> str:
+        """Describe evidence of a working reviewer without contacting a provider."""
+        if not saved["model"]:
+            return "no_model"
+        if saved["provider"] != "local" and not saved["api_key"]:
+            return "no_key"
+        identity = self._fingerprint(saved)
+        if self.provider_state.get("fingerprint") == identity:
+            return "unavailable"
+        if saved["mode"] == "on_demand":
+            return "manual"
+        if self.grant_backoff:
+            return "incomplete"
+        return "answered" if self.last_answer == identity else "waiting"
+
     def public_settings(self) -> dict:
         saved = self.settings()
         return ({k: v for k, v in saved.items() if k != "api_key"} |
-                {"has_api_key": bool(saved["api_key"]), "automatic_status": self.automatic_status()})
+                {"readiness": self.readiness(saved), "has_api_key": bool(saved["api_key"]), "automatic_status": self.automatic_status()})
 
     def save_settings(self, values: dict) -> dict:
         old = self.settings()
@@ -564,6 +581,7 @@ class Reviewer:
         scored = await self.score(job, self.audit.iter_session(grant_id), update)
         if scored is None:  # nothing changed since the saved review
             return saved
+        self.last_answer = self._fingerprint(settings)
         result = {**scored, "schema_version": REVIEW_SCHEMA_VERSION, "level": level, "provider": settings["provider"],
                   "model": settings["model"], "reviewed_utc": utc_now(), "through": through}
         all_results = self.results()
