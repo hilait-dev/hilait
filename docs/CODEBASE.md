@@ -812,6 +812,8 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   authorized_keys path for key login), `test_decisions` (readiness, and how requests end).
 * `test_approve_in_browser` uses the real pages in Chrome on Linux, with `tests/browser.py`: DevTools over `websockets`, a virtual
   passkey, and a `Wire` that cuts the connection without closing it. Without Chrome it is skipped, but in CI Chrome must be there.
+* `python tests/pictures.py <folder> [computer|medium|phone|small-phone]` takes pictures of every state of a request, in dark and
+  light mode, with invented data. The `ui-ux` stage checks a change with them. `test_pictures` runs it.
 * Versioning: bump `version` in `pyproject.toml` **and** `__version__` in
   `src/hilait/__init__.py` together on each user-visible change (history
   shows one bump per feature commit). `package.json`'s version is

@@ -1,0 +1,283 @@
+"""Pictures of the real pages in every state of a request, for the check of the design and for the notes of a release.
+
+    python tests/pictures.py <folder> [screen ...]
+
+Everything in them is invented: a throwaway Hilait, and a small SSH server on this computer that answers for every
+machine. The files are called <state>-<width>-<dark|light>.png.
+"""
+import asyncio
+import socket
+import sys
+import tempfile
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+import browser as chrome  # noqa: E402
+import test_approve_in_browser as approve  # noqa: E402
+
+SCREENS = {"computer": (1440, 900, False), "medium": (1000, 800, False), "phone": (390, 844, True), "small-phone": (360, 640, True)}
+PURPOSE = ("The website shows an error page since the last deployment. I want to read the web server logs and the configuration "
+           "in /srv/app, find the line that causes it, correct it, and check that the website answers again. I will not change "
+           "anything else and I will not restart the database.")
+LONG_AGENT = "Nightly maintenance agent of the example website for backups and certificates"
+COMMAND = "systemctl reload nginx"
+LONG_COMMAND = ("for site in /srv/sites/*/; do tar --create --gzip --file \"/srv/backup/$(basename \"$site\").tar.gz\" --exclude=cache "
+                "--exclude=node_modules \"$site\" || exit 1; done\n") * 6
+OTHER = "SHA256:Ex4mpleEx4mpleEx4mpleEx4mpleEx4mpleEx4mple0"
+
+
+@asynccontextmanager
+async def example_names(machine):
+    """web-01.example.com and its neighbours answer on this computer. Nothing leaves it."""
+    real = socket.getaddrinfo
+
+    def local(host, port, *args, **kwargs):
+        name = host.decode() if isinstance(host, bytes) else host
+        return real("127.0.0.1", machine.port, *args, **kwargs) if str(name).endswith(".example.com") else real(host, port, *args, **kwargs)
+    socket.getaddrinfo = local
+    try:
+        yield
+    finally:
+        socket.getaddrinfo = real
+
+
+class Camera:
+    def __init__(self, folder: Path, screen: str, only=None) -> None:
+        self.folder, self.screen, self.only, self.taken = folder, screen, only, []
+        folder.mkdir(parents=True, exist_ok=True)
+
+    async def take(self, page, name: str) -> None:
+        if self.only and name not in self.only:
+            return
+        for theme in ("dark", "light"):
+            await page.js(f"HilaitTheme.set('{theme}'), new Promise(done => setTimeout(done, 350))")
+            path = self.folder / f"{name}-{SCREENS[self.screen][0]}-{theme}.png"
+            await page.picture(path)
+            self.taken.append(path)
+        wide = await page.js("document.documentElement.scrollWidth - innerWidth")
+        if wide > 0:
+            print(f"{name} on {self.screen}: {wide} pixels wider than the screen")
+
+
+async def machines(hilait) -> None:
+    """Five machines: two ready, one never checked, one with another identity, one with two accounts."""
+    store = hilait.app.state.runtime.store
+    saved = {key: value for key, value in store.profiles()[0].items() if key not in ("id", "name", "host", "port")}
+    saved["username"] = "harbor-test"
+    login = {key: saved[key] for key in ("username", "secret", "sudo_secret")}
+    account = {**login, "description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": False, "sudo_policy": "per_request"}
+    rows = [{**saved, "id": name, "name": name, "host": f"{name}.example.com", "port": 22} for name in ("web-01", "backup-01", "db-01", "build-01", "files-01")]
+    shared = {key: value for key, value in rows[1].items() if key not in login}
+    rows[1] = {**shared, "accounts": [{**account, "id": "deploy", "name": "deploy"}, {**account, "id": "admin", "name": "admin"}], "default_account": "deploy"}
+    store.save_profiles(rows)
+    known = next(iter(store.read("known-hosts.json", {}).values()))
+    store.write("known-hosts.json", {f"[{name}.example.com]:22": known for name in ("web-01", "backup-01", "files-01")} | {"[db-01.example.com]:22": OTHER})
+
+
+async def job(hilait, agent, tool, kind, **payload):
+    """Start a command that waits for the owner, and return it with the address of its request."""
+    task = asyncio.create_task(hilait.agent(agent, tool, **payload))
+    runtime = hilait.app.state.runtime
+    for _ in range(200):
+        items = [item for item, future in runtime.sudo_requests.values() if not future.done()] if kind == "sudo" else runtime.secret_use.pending()
+        if items:
+            return task, items[-1]["id"]
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"The request did not arrive: {task}")
+
+
+async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
+    chrome.SCREENS[screen] = SCREENS[screen]
+    camera = Camera(folder, screen, only)
+    approve.PURPOSE = PURPOSE
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as data:
+        async with approve.world(Path(data), screen) as (hilait, page), example_names(hilait.machine):
+            runtime = hilait.app.state.runtime
+            store = runtime.store
+            take = lambda name: camera.take(page, name)  # noqa: E731
+            await machines(hilait)
+            store.create_agent(LONG_AGENT)
+            for name, value in (("DEPLOY_TOKEN", "invented-value-1"), ("TAILSCALE_KEY", "invented-value-2")):
+                runtime.secrets.save({"name": name, "service": "example.com", "value": value, "profile_ids": [p["id"] for p in store.profiles()],
+                                      "agent_ids": [a["id"] for a in store.agents()]})
+
+            async def ask(agent="Claude Code", machine="web-01", purpose=PURPOSE, **more):
+                return (await hilait.agent(agent, "request_access", connection=machine, purpose=purpose, **more))["access"]
+
+            async def show(access, kind=""):
+                await hilait.notification(page, access, kind)
+                await page.sees("Deny")
+
+            # ---- Machines ----
+            await page.open(hilait.url)
+            await page.sees("build-01")
+            await take("machines")
+            await page.click("Connection build-01", "#machine-list")
+            await page.sees("Check now")
+            await take("machine-not-checked")
+            await page.click("Check now")
+            await page.sees("Is this your machine?")
+            await take("fingerprint")
+            await page.click("No, cancel")
+            await page.open(hilait.url)
+            await page.click("Connection build-01", "#machine-list")
+            good = store.profiles()
+            store.save_profiles([{**p, "secret": store.encrypt("wrong")} if p["id"] == "build-01" else p for p in good])
+            await page.click("Check now")
+            await page.click("Yes, it is my machine")
+            await page.until("document.querySelector('#sheet-error,.toast')?.innerText || document.querySelector('.toast,#toast')?.innerText")
+            await asyncio.sleep(1)
+            await take("check-refused")
+            store.save_profiles(good)
+            try:  # Hilait notices the other identity at the next sign-in
+                await runtime.sessions.check(next(p for p in good if p["id"] == "db-01"))
+            except Exception:
+                pass
+            await page.open(hilait.url)
+            await page.sees("Identity changed.")
+            await page.click("Connection db-01", "#machine-list")
+            await page.sees("If you reinstalled it, this is normal.")
+            await take("machine-identity-changed")
+            await page.click("Check now")
+            await page.sees("Previously trusted")
+            await take("fingerprint-changed")
+            await page.click("Yes, it is my machine")
+            await page.sees("Checked today at")
+            await take("machine-checked")
+
+            # ---- Waiting for you ----
+            working = await ask("Codex", "backup-01", account="deploy")
+            await runtime.agents.approve(working)
+            other = await ask(machine="files-01")
+            await runtime.agents.approve(other)
+            first = await ask()
+            second = await ask("Codex", "backup-01", account="admin")
+            sudo, sudo_id = await job(hilait, "Codex", "request_sudo", "sudo", access=working, command=COMMAND,
+                                      reason="The corrected configuration is only used after a reload.")
+            secret, secret_id = await job(hilait, "Claude Code", "use_secret", "secret", access=other, secrets=["DEPLOY_TOKEN"],
+                                          command="./deploy.sh --site example.com --token \"$DEPLOY_TOKEN\"",
+                                          purpose="Publish the corrected website. The script needs the token to sign in.")
+            runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
+            await page.open(hilait.url)
+            await page.sees("Gemini CLI wants to connect")
+            await take("waiting")
+            hilait.wire.cut()
+            await page.sees("No connection to Hilait.")
+            await take("machines-no-connection")
+            hilait.wire.repair()
+            await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
+            await page.open(f"{hilait.url}/#watch={runtime.agents.grants[working].session_id}")
+            await page.until("Boolean(document.querySelector('#terminal .xterm'))")
+            await asyncio.sleep(1)
+            await take("terminal-with-waiting")
+            await page.open(hilait.url)
+            await page.sees("Gemini CLI wants to connect")
+            await page.click("Gemini CLI wants to connect", "#waiting")
+            await page.sees("I look after the backups")
+            await take("new-agent")
+
+            # ---- One request ----
+            await show(first)
+            await page.sees("How long")
+            await take("approve-access")
+            await show(second)
+            await take("approve-account")
+            await show(sudo_id, "sudo/")
+            await take("approve-sudo")
+            await page.click("Approve")
+            await page.sees("The command is running.", "Next request")
+            await take("approved-sudo")
+            await sudo
+            await show(secret_id, "secret/")
+            await take("approve-secret")
+            await page.click("Deny")
+            await page.sees("Denied", "Next request")
+            await take("denied-secret")
+            await asyncio.gather(secret, return_exceptions=True)
+            await hilait.agent("Claude Code", "release_access", access=other)
+            await show(first)
+            hilait.wire.cut()
+            await page.sees("Nothing was sent.")
+            await take("approve-no-connection")
+            hilait.wire.repair()
+            await page.until("!document.body.innerText.includes('No connection')")
+            await page.click("Approve")
+            await page.sees("Approved", "Next request")
+            await take("approved")
+            await show(second)
+            await page.click("Deny")
+            await page.sees("Denied")
+            await asyncio.sleep(0.5)
+            await take("denied")
+            await page.js("localStorage.removeItem('hilait-decided')")
+            await hilait.notification(page, second)
+            await page.sees("Already denied", "another device")
+            await take("already-denied")
+            await hilait.agent("Claude Code", "release_access", access=first)
+            access = await ask()
+            await show(access)
+            await hilait.agent("Claude Code", "release_access", access=access)
+            await page.sees("took it back")
+            await take("taken-back")
+            access = await ask()
+            await show(access)
+            runtime.agents.grants[access].requested_utc = "2026-01-01T00:00:00+00:00"
+            await page.sees("It waited longer")
+            await take("too-late")
+
+            long = await ask(LONG_AGENT, purpose=(PURPOSE + "\n\n") * 8)
+            await show(long)
+            await take("approve-long")
+            await runtime.agents.approve(long)
+            task, long_id = await job(hilait, LONG_AGENT, "request_sudo", "sudo", access=long, command=LONG_COMMAND,
+                                      reason="Pack every website before the move, without the folders that can be made again.")
+            await show(long_id, "sudo/")
+            await take("approve-sudo-long")
+            await page.click("Deny")
+            await asyncio.gather(task, return_exceptions=True)
+
+            # ---- Why it cannot be approved ----
+            access = await ask("Claude Code", "files-01")
+            good = store.profiles()
+            runtime.passkeys.set_policy("off")
+            store.save_profiles([{**p, "secret": store.encrypt("wrong")} if p["id"] == "files-01" else p for p in good])
+            await show(access)
+            await page.click("Approve")
+            await page.sees("refused the saved login")
+            await take("approve-login-refused")
+            store.save_profiles(good)
+            await hilait.machine.stop()
+            await show(access)
+            await page.click("Approve")
+            await page.sees("did not answer")
+            await take("approve-no-answer")
+            await hilait.machine.start()  # with another fingerprint
+            await show(access)
+            await page.click("Approve")
+            await page.sees("does not identify itself as before")
+            await take("approve-identity-changed")
+            await page.open(hilait.url)
+            await page.sees("Identity changed.")
+            await take("machines-identity-changed")
+
+            # ---- After a restart ----
+            await show(access)
+            await hilait.restart()
+            await page.sees("Hilait restarted")
+            await take("restarted-approval")
+            await page.open(hilait.url)
+            await page.sees("Hilait restarted")
+            await take("restarted")
+    return camera.taken
+
+
+async def main(folder: Path, screens: list[str]) -> None:
+    for screen in screens or SCREENS:
+        print(screen, len(await take_all(folder, screen)), "pictures")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        raise SystemExit(__doc__)
+    asyncio.run(main(Path(sys.argv[1]), sys.argv[2:]))
