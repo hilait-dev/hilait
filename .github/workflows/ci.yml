@@ -128,7 +128,9 @@ jobs:
           function Test-Up($name) { curl.exe -fsSk "https://${name}:8765/health"; if ($LASTEXITCODE) { throw "no answer at $name" } }
           .\install.ps1 --yes --domain hilait.example.com --lan --source $PWD.Path
           if ($LASTEXITCODE) { exit 1 }
-          Test-Up (Get-NetIPConfiguration | Where-Object IPv4DefaultGateway | Select-Object -First 1).IPv4Address.IPAddress
+          # Not Get-NetIPConfiguration: it fails when Windows lists a network adapter twice.
+          $route = Get-NetRoute -DestinationPrefix 0.0.0.0/0 | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+          Test-Up (Get-NetIPAddress -InterfaceIndex $route.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).IPAddress
           .\install.ps1 --yes --source "$PWD\missing"
           if (-not $LASTEXITCODE) { throw 'the update should fail' }
           Test-Up localhost
