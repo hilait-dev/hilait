@@ -80,13 +80,14 @@
     secretField.append(loginHint);
     const loginGrid = group(user,secretField);
     more.append(summary,make('h3','Connection'),group(port,platform,f.group_id.closest('label'),timeout),
-      groupName,make('h3','Approvals'),check,sudo);
+      groupName,make('h3','Approvals'),make('p','Only the machine can limit what this account does.','machine-help'),check,sudo);
     if (account) more.append(account);
     page.append(group(name,host),login,loginGrid,methodLabel,keyBox,more,feedback);
     const selection = make('div','','machine-selection');
     const agentOptions = make('details');
+    const everyone = make('p','','machine-warning');
     agentOptions.append(make('summary','More options'),access);
-    selection.append(agents,agentOptions);
+    selection.append(agents,everyone,agentOptions);
     const offlineButton = button('Save without connecting',()=>start(true),'text-button');
     const test = button('Check connection',()=>start(false),'primary');
     const discard = button('Cancel',async()=>{
@@ -229,6 +230,7 @@
       f.host.value=item.host;
       if(item.username) f.username.value=item.username;
       if(item.port) f.port.value=item.port;
+      if (raw!==item.host) {dirty=true;clearTimeout(timer);timer=setTimeout(remember,300);}
       sync();
     }
     f.host.onchange=()=>address().catch(e=>error('host',e.message));
@@ -257,10 +259,14 @@
           error(input.name, input===f.port?'Enter a port from 1 to 65535.':'Check this field. '+input.validationMessage);return;
         }
       }
+      if (methods.value==='key'&&f.key_source.value==='path'&&!f.private_key.value.trim()) {
+        error('private_key','Enter the path to the key on the Hilait server.');return;
+      }
       if(!test.classList.contains('hidden') && methods.value==='key' && f.key_source.value==='upload' &&
          !f.private_key_file.files.length && !profile.has_uploaded_key && !kept.has('private_key_upload')) {
         error('private_key','Choose a private key file.');return;
       }
+      remember();
       if(skip) {ask();return;}
       form.dataset.checking='true';
       waiting(fingerprint?'Checking the login…':'Connecting to '+f.host.value+'…');
@@ -291,7 +297,11 @@
     }
     const save=button('Save machine',finish,'primary');
     function updateAgents(){
-      const none=selected()?.length===0;
+      const all=selected()===null;
+      const names=[...agents.querySelectorAll('label')].map(l=>l.textContent.trim());
+      everyone.textContent='All agents, including future agents, can ask.'+(names.length?' This includes '+names.join(', ')+'.':'');
+      show(everyone,all);
+      const none=!names.length || selected()?.length===0;
       warning.textContent='No agent can ask to use '+f.name.value+' yet.';
       show(warning,none);
       save.textContent=none?'Save for myself':'Save machine';
@@ -299,6 +309,7 @@
     function ask() {
       show(page,false);show(stage,true);show(selection,true);
       const statusLine=offline?'Agents can’t connect until you verify the machine and its login.':'Connected to '+f.name.value+' as '+f.username.value;
+      agentOptions.open=f.agent_access.value==='all';
       stage.replaceChildren(make('p',statusLine,offline?'machine-warning':'machine-success'),
         make('h2','Which agents may ask to use '+f.name.value+'?'),
         make('p','Each agent needs your approval before it can connect.'));
@@ -312,6 +323,7 @@
     }
     async function finish() {
       if(saving) return;
+      remember();
       saving=true;save.disabled=true;
       clearTimeout(timer);
       try {

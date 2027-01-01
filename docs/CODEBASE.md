@@ -281,6 +281,8 @@ POST /api/profiles/{profile_id}/accounts adds a row, edits by id, or takes defau
 
 Before saving or deleting a profile, guard_accounts compares the persisted protected logins with the proposed identities. Removing protection, replacing or deleting a protected login, or introducing an unchecked copy at the same host, port and SSH username uses the elevated approval policy. Saved-password moves still require a passkey under every policy. A 403 with detail.step gives the browser the action and target for a single authenticated retry, including a JSON body on DELETE. The server recalculates both before writing.
 
+The owner editor in `static/machine.js` uses `machine_setup.py` for address parsing, encrypted drafts (`machine-drafts.enc`, 24 h, pruned on access) and cancellable SSH login checks. Only the credential presence flags return to the owner. Reuse requires the same draft and identity. Check before committing with a one-use receipt bound to the owner session, machine, old record, address, login material and host identity for ten minutes. No terminal or agent grant opens during checks. A creation ID deduplicates retries. Offline saves are marked unverified and cannot start agent sessions until checked. Blocked requests have a bounded, in-memory owner notice for one day without a push or implicit permission.
+
 ### Legacy format and compatibility routes
 
 A profile (in `connections.json`) contains: `id, name, group_id, host, port, username,

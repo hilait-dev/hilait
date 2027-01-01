@@ -197,3 +197,16 @@ def test_edit_after_failed_check_allows_retry():
     js=(Path(__file__).parents[1]/'src/hilait/static/machine.js').read_text(encoding='utf-8')
     edit=js.split("function edit() {",1)[1].split("function error",1)[0]
     assert "delete form.dataset.checking" in edit
+
+
+async def test_repeated_save_after_restoring_draft(owner):
+    client, rt = owner
+    data = form()
+    await client.put("/api/machine-drafts/" + data["draft"], json=data)
+    data.pop("secret")
+    body = dict(data, offline=True, reuse=["secret"])
+    first = await client.post("/api/profiles", json=body)
+    again = await client.post("/api/profiles", json=body)
+    assert again.status_code == first.status_code == 200
+    assert again.json()["id"] == first.json()["id"]
+    assert len(rt.store.profiles()) == 1

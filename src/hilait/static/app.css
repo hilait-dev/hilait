@@ -719,3 +719,11 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 }
 .machine-actions .text-button {font:500 14px/1.4 var(--font-sans);color:var(--muted)}
 .machine-grid label,.machine-login strong {font-size:14px;color:var(--text)}
+@media(max-width:620px){
+  .machine-actions {position:sticky;bottom:0;background:var(--panel,var(--bg));z-index:2;gap:6px;padding:10px 12px}
+  .machine-actions button {flex:1 1 auto;padding:8px}
+  .machine-actions .text-button {order:3;width:100%}
+  .machine-page,.machine-grid {gap:10px}
+  .machine-login {padding-top:10px}
+  .machine-help {margin-top:2px}
+}

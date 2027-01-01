@@ -1027,11 +1027,11 @@ def create_app(root: Path | None = None) -> FastAPI:
         if payload.get("check_only") and not draft:
             raise ValueError("Start a new machine check.")
         if draft:
-            payload = runtime.setup.restore(payload)
             if not payload.get("id"):
                 created = next((p for p in runtime.store.profiles() if p.get("creation_id") == draft), None)
                 if created:
                     return runtime.store.public_profile(created)
+            payload = runtime.setup.restore(payload)
         name = str(payload.get("name", "")).strip()
         host = str(payload.get("host", "")).strip()
         username = str(payload.get("username", "")).strip()
