@@ -151,7 +151,9 @@ class MachineSetup:
                     return problem("private_key", "The key was refused. Check the username, key and passphrase.")
                 return problem("secret", "The machine rejected this login. Check the username and password, then try again.")
             except (OSError, EOFError, paramiko.SSHException):
-                return problem("host", "No SSH response. Check the power, address and network, try again or save for later.")
+                return problem("port" if port != 22 else "host",
+                               f"No SSH response on port {port}. Check the address, port, power and network. "
+                               "Try again or save for later.")
             if cancelled.is_set() or not policy.seen:
                 raise ValueError("Connection check stopped.")
             receipt = str(uuid.uuid4())

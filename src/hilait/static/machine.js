@@ -71,6 +71,7 @@
         methods.value = value;
         methods.dispatchEvent(new Event('change',{bubbles:true}));
         password.value=typed[value]||'';
+        sync();
       }
     }
     const pass = button('Password',()=>choose('password')), key = button('Key',()=>choose('key'));

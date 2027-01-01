@@ -210,3 +210,34 @@ async def test_repeated_save_after_restoring_draft(owner):
     assert again.status_code == first.status_code == 200
     assert again.json()["id"] == first.json()["id"]
     assert len(rt.store.profiles()) == 1
+
+
+@pytest.mark.parametrize("port,field", [(22, "host"), (2222, "port")])
+async def test_no_reply_is_not_proof_the_machine_is_off(owner, monkeypatch, port, field):
+    import paramiko
+    client, rt = owner
+
+    def timeout(*args, **kwargs):
+        raise TimeoutError()
+
+    monkeypatch.setattr(paramiko.SSHClient, "connect", timeout)
+    result = await client.post("/api/profiles", json=dict(form(port), check_only=True))
+    assert result.status_code == 422 and result.json()["field"] == field
+    assert str(port) in result.json()["error"] and "power" in result.json()["error"]
+    assert not rt.store.profiles()
+
+
+async def test_key_hint_never_returns_key_material(owner):
+    from hilait.keys import generate_keypair
+    from cryptography.hazmat.primitives.serialization import (
+        BestAvailableEncryption, Encoding, PrivateFormat, load_ssh_private_key,
+    )
+    client, rt = owner
+    key, _ = generate_keypair("Studio")
+    private = load_ssh_private_key(key.encode(), password=None)
+    protected = private.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, BestAvailableEncryption(b"example"))
+    for value, needs_password in [(key, False), (protected.decode(), True)]:
+        reply = await client.post("/api/machine-key", json={"key": value})
+        assert reply.json() == {"encrypted": needs_password}
+    assert (await client.post("/api/machine-key", json={"key": "x" * 32769})).status_code == 400
+    assert not rt.store.profiles()

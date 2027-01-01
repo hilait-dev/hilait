@@ -9,7 +9,7 @@
   // One-time link that adds a passkey: the first one (#setup=) or another (#add=).
   const linkToken = fragment.get('setup') || fragment.get('add') || '';
   // Notification links such as /#settings=agents open a settings tab after sign-in.
-  let pendingSettingsTab = ['agents','authorizations','secrets','updates','passkeys','backup'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
+  let pendingSettingsTab = ['agents','authorizations','secrets','updates','passkeys','backup','review'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
   if (location.hash && !logsPage) history.replaceState(null, '', location.pathname);
   let state = null, selectedProfile = null, selectedSession = null, terminal = null, terminalSocket = null, eventsSocket = null, currentFile = null, currentFilePath = '/', contextMenu = null;
   const authorizationFilters = {agent: '', machine: ''};
@@ -57,8 +57,13 @@
   const touch = () => matchMedia('(pointer: coarse), (max-width: 700px)').matches;
   const sessionsFor = profileId => state.sessions.filter(s => s.profile === profileId).sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
   const sessionTime = session => new Date(session.createdUtc).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
-  // "Your session · 3fa2c1": the short id matches the terminal title, so two sessions on one machine differ.
-  const sessionLabel = session => `${session.owner === 'You' ? 'Your session' : session.owner}${state.profiles.find(p => p.id === session.profile)?.accounts.length > 1 ? ` · ${(session.account || tierLabel(session.privilege))}` : ''} · ${session.id.slice(0, 6)}`;
+  const sessionLabel = session => {
+    const owner=session.owner==='You'?'Your session':session.owner;
+    const machine=state.profiles.find(p=>p.id===session.profile);
+    const account=machine?.accounts.length>1?' · '+(session.account||tierLabel(session.privilege)):'';
+    const peers=state.sessions.filter(s=>s.profile===session.profile&&s.owner===session.owner&&s.account===session.account);
+    return owner+account+(peers.length>1?' · '+(peers.findIndex(s=>s.id===session.id)+1):'');
+  };
   function openSession(session) { selectedProfile = session.profile; selectedSession = session.id; closeModal(); render(); }
   function selectedMachine() { return state?.profiles.find(p => p.id === selectedProfile); }
   function selectedConnection() { return state?.sessions.find(s => s.id === selectedSession); }
@@ -298,6 +303,36 @@
     current.onResize = (columns, rows) => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'resize', columns, rows})); };
     current.onStatus = status;
   }
+  function checkKeyHint(form, row, container, restored=false) {
+    const input=form.private_key_file;
+    const show=()=>{
+      const upload=form.key_source.value==='upload';
+      const file=input.files[0];
+      const encrypted=file?input.dataset.protected==='true':restored||row.private_key_info?.encrypted;
+      const hidden=form.auth_method.value==='key'&&(form.key_source.value==='generate'||(upload&&!encrypted));
+      container.classList.toggle('hidden',hidden);
+      form.secret.disabled=hidden;
+    };
+    input.addEventListener('change',async()=>{
+      const file=input.files[0];
+      delete input.dataset.protected;
+      show();
+      if(!file||file.size>32768)return;
+      try {
+        const result=await api('/api/machine-key','POST',{key:await file.text()});
+        if(input.files[0]!==file||!form.isConnected)return;
+        input.dataset.protected=String(result.encrypted);
+      }catch {
+        // Still allow a passphrase if the network interrupted the hint.
+        if(input.files[0]!==file)return;
+        input.dataset.protected='true';
+      }
+      show();
+    });
+    form.auth_method.addEventListener('change',show);
+    form.key_source.addEventListener('change',show);
+    show();
+  }
   function authMethod(profile, elevated) {
     return elevated ? (profile.elevated_auth_method || (profile.elevated_private_key || profile.has_uploaded_elevated_key ? 'key' : 'password'))
       : (profile.auth_method || (profile.private_key || profile.has_uploaded_key ? 'key' : 'password'));
@@ -470,6 +505,7 @@
       f.secret.parentElement.closest('label').firstChild.textContent=key?'Private-key passphrase':'SSH password';
     };
     f.auth_method.onchange=()=>{f.secret.value='';sync();}; f.key_source.onchange=sync;sync();
+    checkKeyHint(f,a,f.secret.closest('label'));
     f.querySelectorAll('[data-setup-script]').forEach(b=>b.onclick=()=>setupDialog(p,a.id));
     f.querySelectorAll('[data-copy-public]').forEach(b=>b.onclick=()=>navigator.clipboard.writeText(b.dataset.copyPublic));
     f.onsubmit=async e=>{
@@ -630,6 +666,7 @@
         '<div class="actions"><button id="edit-saved">Edit machine</button><button class="primary" data-close>Done</button></div>',true);
       $('#edit-saved').onclick=()=>profileDialog(saved);
     },()=>settings('agents'),closeModal);
+    checkKeyHint(form,p,$('#primary-login-secret'),draft?.kept?.includes('private_key_upload'));
   }
   async function editMachine(profile) {
     await window.pendingMachineDraft;
@@ -649,7 +686,7 @@
     const choices = state.sessions.some(s=>s.id!==selectedSession)&&!entry.symlink?[["Copy to another session", () => {
       const available=state.sessions.filter(s=>s.id!==selectedSession);
       if(!available.length){toast('Open another session first',true);return;}
-      inputDialog('Copy remote file', [{label:'Destination session',name:'target',options:available.map(s=>[s.id,`${s.connection} · ${s.id.slice(0,8)}`])},{label:'Absolute destination path',name:'destination',value:full}], 'Copy file', async data => {await api(`/api/sessions/${selectedSession}/copy`,'POST',{direction:'remote',path:full,destination:data.destination,destinationSession:data.target});toast('Remote copy completed');});
+      inputDialog(entry.directory?'Copy folder':'Copy file', [{label:'Destination session',name:'target',options:available.map(s=>[s.id,`${s.connection} · ${sessionLabel(s)} · ${sessionTime(s)}`])},{label:'Absolute destination path',name:'destination',value:full}], entry.directory?'Copy folder':'Copy file', async data => {await api(`/api/sessions/${selectedSession}/copy`,'POST',{direction:'remote',path:full,destination:data.destination,destinationSession:data.target});toast('Remote copy completed');});
     }]]:[];
     const session=selectedConnection();
     if(session && state.profiles.find(p=>p.id===session.profile)?.platform!=='windows') choices.push(["Change permissions",()=>inputDialog('Change file permissions',[{label:'POSIX mode (octal)',name:'mode',value:entry.mode?.replace('0o','')||'644',extra:'required pattern="[0-7]{3,4}"'}],'Change permissions',data=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'chmod',path:full,mode:data.mode}))]);
@@ -782,7 +819,7 @@
       box.innerHTML=`<h3 class="settings-heading">Approvals</h3>
         <p class="setting-hint">See who can start a session without asking again. Revoke an approval to end the sessions it covers.</p>
         <div class="actions"><button id="add-authorization" class="primary">＋ New approval</button><button id="show-revocation-settings">Activity review settings</button></div>
-        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Until I revoke it':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button class="danger" data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No approvals match these filters.</p>`:'<p class="empty-message">No active approvals. Timed and ongoing approvals will appear here.</p>'}`;
+        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(loggedMachine(a))}</strong><small>${a.permanent?'Until I revoke it':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button class="danger" data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No approvals match these filters.</p>`:'<p class="empty-message">No active approvals. Timed and ongoing approvals will appear here.</p>'}`;
       const canAsk=(agent,p)=>agent.active && !p.unverified && p.accounts.some(a=>
         (!a.allowed_agent_ids||a.allowed_agent_ids.includes(agent.id))&&(a.has_saved_secret||a.has_uploaded_key||a.private_key));
       const add=$('#add-authorization');
@@ -1245,7 +1282,7 @@
     duration.onchange=updateButton;updateButton();
     form.onsubmit=async e=>{e.preventDefault();const selected=duration.value;const payload=selected==='permanent'?{permanent:true,...(elevated?{elevated_confirmed:confirmation.checked}:{})}:{hours:Number(selected)};try{await api(`/api/authorizations/${id}/extend`,'POST',payload);await refresh();settings('authorizations');}catch(error){toast(error.message,true);}};
   }
-  function authorizationDialog(canAsk){openModal(head('New approval','Future requests are approved only for this agent, machine and account.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>state.profiles.some(p=>canAsk(a,p))).map(a=>`<option value="${escaped(a.id)}">${escaped(a.name)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Account<select name="privilege"></select></label><label>How long<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I authorize standing SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create approval</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{
+  function authorizationDialog(canAsk){openModal(head('New approval','Future requests are approved only for this agent, machine and account.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>state.profiles.some(p=>canAsk(a,p))).map(a=>`<option value="${escaped(a.id)}">${escaped(a.name)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Account<select name="privilege"></select></label><label>How long<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I approve ongoing access for this agent and account<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create approval</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{
       const agent=state.agents.find(a=>a.id===form.agent_id.value);
       for(const option of form.profile_id.options){
         const machine=state.profiles.find(p=>p.id===option.value);
@@ -1301,6 +1338,24 @@
     row.classList.remove('reviewing');row.querySelector('[data-log-review]').innerHTML=logReview(done.review,'Review failed')+(done.error?`<p class="review-summary">${escaped(done.error)}</p>`:'');
   }
   function seconds(since){const passed=Math.max(0,Math.round((Date.now()-new Date(since))/1000));return passed<60?`${passed} s`:`${Math.floor(passed/60)} min ${passed%60} s`;}
+  function reviewHint(){
+    const configured=state?.reviewSettings;
+    if(!configured?.model)return 'Nothing is reviewed. Connect and save a model in Activity review.';
+    if(configured.readiness==='no_key')return 'Add the missing API key in Activity review.';
+    if(configured.readiness==='unavailable')return 'The model did not answer. Check Activity review before retrying.';
+    if(configured.mode==='on_demand')return 'Reviews run only when you start one from Sessions.';
+    return '';
+  }
+  function reviewNotice(){
+    if(!reviewHint())return '';
+    return '<p class="setting-hint">'+escaped(reviewHint())+' <a href="/#settings=review">Activity review settings</a></p>';
+  }
+  function loggedMachine(item){
+    const account=item.account||tierLabel(item.privilege);
+    const label=item.connection||'Machine';
+    return !account||(!item.multipleAccounts && (account==='main'||item.privilege==='legacy')&&
+      !state.profiles.some(p=>p.name===label&&p.accounts.length>1))?label:account+' on '+label;
+  }
   function canReview(){return state?.reviewSettings?.model && state.reviewSettings.readiness!=='no_key';}
   function paintReviewJob(){
     const job=reviewJob||{},box=$('#review-job'),finished=(job.done||0)+(job.failed||0),count=n=>`${n} session${n===1?'':'s'}`;
@@ -1379,22 +1434,22 @@
   async function showReport(place){
     const first=await api('/api/report');
     logsAddress('#report','Agent report');
-    openModal(head('Agent session logs')+logTabs('report')+'<div id="logs-report"></div>',false,'tall report-modal');
+    openModal(head('Agent session logs')+logTabs('report')+reviewNotice()+'<div id="logs-report"></div>',false,'tall report-modal');
     bindLogTabs();
-    window.HilaitReport.show($('#logs-report'),first,{load:()=>api('/api/report'),open:grant=>action(()=>showLogDetail(grant))});
+    window.HilaitReport.show($('#logs-report'),first,{reviewHint:reviewHint(),load:()=>api('/api/report'),open:grant=>action(()=>showLogDetail(grant))});
     if(place?.scroll)$('#modal').scrollTop=place.scroll;
   }
   async function showLogs(place){
     const [first,job]=await Promise.all([api('/api/logs?limit='+Math.min(100,Math.max(25,place?.shown||0))),api('/api/review-all')]);
     logsAddress('','Agent session logs');
     reviewJob=job;let page=first,busy=false;
-    openModal(head('Agent session logs')+logTabs('sessions')+`<div id="review-job" data-pending="${page.pending??''}"></div>${state.activityProblems?.length?`<div class="review-status" role="alert"><strong>Part of the activity log is damaged or missing.</strong><ul>${state.activityProblems.map(item=>`<li>${escaped(item)}</li>`).join('')}</ul></div>`:''}<div id="logs-list"></div><div id="logs-more"></div>`, false, 'tall');
+    openModal(head('Agent session logs')+logTabs('sessions')+reviewNotice()+`<div id="review-job" data-pending="${page.pending??''}"></div>${state.activityProblems?.length?`<div class="review-status" role="alert"><strong>Part of the activity log is damaged or missing.</strong><ul>${state.activityProblems.map(item=>`<li>${escaped(item)}</li>`).join('')}</ul></div>`:''}<div id="logs-list"></div><div id="logs-more"></div>`, false, 'tall');
     bindLogTabs();
     const list=$('#logs-list'),more=$('#logs-more');
     const add=log=>{
       if(logRow(log.grant))return;
       const row=document.createElement('div');row.className='log-row';row.tabIndex=0;row.setAttribute('role','button');row.dataset.log=log.grant;
-      row.innerHTML=`<strong>${escaped(log.agent||'Agent')} · ${escaped(log.connection||'Connection')} · ${escaped((log.account||tierLabel(log.privilege)))}</strong><small>${escaped(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
+      row.innerHTML=`<strong>${escaped(log.agent||'Agent')} · ${escaped(loggedMachine(log))}</strong><small>${escaped(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
       row.onclick=()=>action(()=>showLogDetail(log.grant));
       row.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click();}};
       row.oncontextmenu=e=>{e.preventDefault();menu([...(canReview()&&(log.needsReview||log.review?.schema_version!==3)?[[`${log.review?'Update':'Run'} ${state.reviewSettings.review_level||'deep'} review`,()=>reviewSession(log.grant)]]:[]),["Export for analysis",()=>exportLog(log.grant)],["Delete log",()=>deleteLog(log.grant)]],e.clientX,e.clientY);};
@@ -1568,7 +1623,7 @@
     const closed=events.find(event=>event.kind==='session_closed');
     return `<div class="detail-section"><h3>Connection</h3><dl class="detail-grid">${line('Machine',context.connection)}${line('Endpoint',opened?.data?.endpoint)}${line('Session ID',opened?.context?.session||context.session)}${line('Connection ID',context.profile)}</dl></div>
       <div class="detail-section"><h3>Request</h3><dl class="detail-grid">${line('Agent',context.agent)}${line('Agent ID',context.agentId)}${line('Requested',logTime(first.utc))}${line('Request ID',context.grant)}</dl><div class="detail-purpose"><strong>Reason for request</strong><p>${escaped(request.purpose||context.purpose||'None recorded')}</p></div></div>
-      <div class="detail-section"><h3>Authorization</h3><dl class="detail-grid">${line('Last recorded state',lastState?.data?.state||(closed?'Closed':'Pending'))}${line('Session closed',closed?logTime(closed.utc):null)}${line('Close reason',closed?.data?.reason)}</dl>${timeline?`<ol class="detail-timeline">${timeline}</ol>`:'<p>No authorization decision was recorded.</p>'}</div>`;
+      <div class="detail-section"><h3>Approval</h3><dl class="detail-grid">${line('Last recorded state',lastState?.data?.state||(closed?'Closed':'Pending'))}${line('Session closed',closed?logTime(closed.utc):null)}${line('Close reason',closed?.data?.reason)}</dl>${timeline?`<ol class="detail-timeline">${timeline}</ol>`:'<p>No authorization decision was recorded.</p>'}</div>`;
   }
   async function showLogDetail(grantId, tab='activity'){
     rememberLogs(grantId);
@@ -1577,7 +1632,7 @@
     logsAddress('#session='+grantId,'Agent session');
     const back=logsPlace.view==='report'?'Report':'Sessions';
     const context=detail.events.find(e=>e.context?.account)?.context;
-    openModal(head('Agent session',context?`${context.account} on ${context.connection}`:'').replace('<div class="modal-header">',`<div class="modal-header"><button type="button" id="log-back" aria-label="Back to ${back.toLowerCase()}">← ${back}</button>`)+
+    openModal(head('Agent session',context?loggedMachine(context):'').replace('<div class="modal-header">',`<div class="modal-header"><button type="button" id="log-back" aria-label="Back to ${back.toLowerCase()}">← ${back}</button>`)+
       `<nav class="modal-tabs" aria-label="Session sections"><button type="button" data-tab="activity">Activity</button>${detail.review?'<button type="button" data-tab="review">Review</button>':''}<button type="button" data-tab="details">Details</button></nav><div id="log-detail"></div>`, false, 'tall');
     $('#log-back').onclick=()=>action(backToLogs);
     const paint=which=>{

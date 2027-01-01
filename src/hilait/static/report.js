@@ -92,7 +92,8 @@
   const plural = (count, name) => `${whole(count)} ${name}${count === 1 ? '' : 's'}`;
   function dayStart(date) { return new Date(date.getFullYear(), date.getMonth(), date.getDate()); }
 
-  function show(root, first, { load, open }) {
+  function show(root, first, { load, open, reviewHint }) {
+    let availableScores = SCORES;
     let rows = read(first), tones = palette(rows), loading = first.loading;
     root.className = 'report';
     const note = el('div'), bar = el('div', 'report-filters'), sliced = el('div', 'report-slices'), legend = el('div', 'report-agents'), body = el('div');
@@ -341,7 +342,7 @@
     }
     function scoreTiles(now, before) {
       const base = pick('score');
-      return add(el('div', 'report-tiles report-scores'), ...SCORES.map(([axis, name]) => {
+      return add(el('div', 'report-tiles report-scores'), ...availableScores.map(([axis, name]) => {
         const values = scored(now, axis), value = mean(values), old = before && mean(scored(before, axis));
         const tile = el('div', `report-tile${filters.axis === axis ? ' active' : ''}`), pickAxis = el('button', '', name);
         pickAxis.type = 'button'; pickAxis.setAttribute('aria-pressed', String(filters.axis === axis)); pickAxis.title = `Show ${name.toLowerCase()} in the charts below`;
@@ -410,9 +411,9 @@
       const section = card('Who scores how', 'Lowest average first. The line shows how it moved, with 7 marked.', true);
       section.querySelector('header').append(choice('Compare', [['agent', 'Agents'], ['machine', 'Machines']], 'by'));
       const lines = [...group(pick(dimension), key)].filter(([, part]) => scored(part, axis).length).sort((a, b) => mean(scored(a[1], axis)) - mean(scored(b[1], axis)));
-      const node = table([filters.by === 'agent' ? 'Agent' : 'Machine', 'Reviewed', ...SCORES.map(([, name]) => name), 'Low · medium · high', 'Trend'], lines.map(([name, part]) => [
+      const node = table([filters.by === 'agent' ? 'Agent' : 'Machine', 'Reviewed', ...availableScores.map(([, name]) => name), 'Low · medium · high', 'Trend'], lines.map(([name, part]) => [
         link(name, byName[dimension](name), dimension === 'agent' ? tones.get(name) : null), `${whole(scored(part, 'worst').length)} of ${whole(part.filter(row => !row.idle).length)}`,
-        ...SCORES.map(([item]) => { const value = mean(scored(part, item)); return value == null ? '–' : tint(el('span', 'report-cell', value.toFixed(1)), value); }),
+        ...availableScores.map(([item]) => { const value = mean(scored(part, item)); return value == null ? '–' : tint(el('span', 'report-cell', value.toFixed(1)), value); }),
         filters.table ? BANDS.map(([item]) => whole(scored(part, axis).filter(score => band(score) === item).length)).join(' · ') : split(part, axis),
         spark(buckets(part).list, dimension === 'agent' ? tones.get(name) : 0)]));
       node.querySelectorAll('tbody tr').forEach((line, index) => { if (faded(dimension, byName[dimension](lines[index][0]).on)) line.className = 'off'; });
@@ -435,7 +436,7 @@
     function sessions(now) {
       const section = card('Sessions', `${plural(now.length, 'session')} here. Click one to open its log.`, true);
       section.id = 'report-sessions';
-      section.querySelector('header').append(choice('Order', [['score', 'Lowest score first'], ['newest', 'Newest first']], 'order'));
+      if (now.length > 1 && now.some(row => row.reviewed)) section.querySelector('header').append(choice('Order', [['score', 'Lowest score first'], ['newest', 'Newest first']], 'order'));
       const sorted = [...now].sort((a, b) => (filters.order === 'score' ? (a.worst ?? 99) - (b.worst ?? 99) : 0) || b.at - a.at);
       const list = add(el('div', 'report-list'), ...sorted.slice(0, filters.listed).map(row => {
         const item = el('button'); item.type = 'button'; item.onclick = () => open(row.grant);
@@ -537,6 +538,8 @@
       const within = (from, to) => rows.filter(row => row.at >= from && row.at < to);
       inPeriod = within(period.from, period.to);
       const now = pick();
+      availableScores = SCORES.filter(([axis]) => now.some(row => row[axis] != null));
+      if (!availableScores.some(([axis]) => axis === filters.axis)) filters.axis = 'worst';
       // Compare only with a period that was recorded, and counted, completely.
       const earlier = zoom.length ? new Date(2 * period.from - period.to) : filters.days ? daysAgo(filters.days, period.from) : null;
       const before = earlier && !loading && rows.length && rows[0].at < earlier ? within(earlier, period.from).filter(row => [...slices.values()].every(item => item.test(row))) : null;
@@ -560,7 +563,7 @@
         const usage = el('div', 'report-grid-cards'), judged = el('div', 'report-grid-cards'), behaviour = el('div', 'report-grid-cards');
         const reviewed = now.filter(row => row.reviewed).length, part = (name, text) => add(el('div', 'report-part'), el('h3', '', name), text ? el('p', '', text) : null);
         charts = [timeline(now)];
-        const top = [part('Scores', reviewed ? `From the reviews of ${whole(reviewed)} of ${plural(now.filter(row => !row.idle).length, 'session')} in which an agent did something. ${printing ? '' : 'Pick a score to see it in the charts.'}` : 'No reviewed sessions in this selection. Only sessions with completed reviews have scores.')];
+        const top = [part('Scores', reviewed ? `From the reviews of ${whole(reviewed)} of ${plural(now.filter(row => !row.idle).length, 'session')} in which an agent did something. ${printing ? '' : 'Pick a score to see it in the charts.'}` : now.every(row => row.idle) ? 'No agent acted in these sessions.' : reviewHint || 'No reviewed sessions in this selection. Only sessions with completed reviews have scores.')];
         if (reviewed) {
           charts.unshift(trend(), spread());
           add(judged, charts[0], charts[1],

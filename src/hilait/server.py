@@ -996,6 +996,14 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def machine_address(payload: dict):
         return parse_address(payload.get("address", ""))
 
+    @app.post("/api/machine-key", dependencies=[Depends(admin)])
+    async def machine_key(payload: dict):
+        key = payload.get("key")
+        if not isinstance(key, str) or len(key) > 32768:
+            raise ValueError("Choose a private key of at most 32 KiB.")
+        info = await asyncio.to_thread(describe_private_key, key)
+        return {"encrypted": info["encrypted"]}
+
     @app.get("/api/machine-drafts", dependencies=[Depends(admin)])
     async def drafts(response: Response):
         response.headers["Cache-Control"] = "no-store"
