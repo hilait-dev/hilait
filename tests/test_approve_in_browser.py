@@ -1,5 +1,6 @@
 """Approve or deny, from the first click to the result, in a real browser on a phone and on a computer."""
 import asyncio
+import json
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -119,7 +120,7 @@ async def test_from_the_notification_to_the_working_agent(tmp_path, screen):
         command = asyncio.create_task(hilait.agent("Claude Code", "request_sudo", access=once, command="systemctl reload nginx",
                                                    reason="The corrected configuration is only used after a reload."))
         await page.click("Claude Code wants to run a sudo command on web-01", "#waiting")
-        await page.sees("The corrected configuration is only used after a reload.", "systemctl reload nginx")
+        await page.sees("The corrected configuration is only used after a reload.", "systemctl reload nginx Approve runs this command once.")
         await page.click("Approve")
         await page.sees("Approved", "The command is running.")
         assert (await command)["exitCode"] == 0
@@ -166,7 +167,8 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         saved = runtime.store.profiles()
         runtime.store.save_profiles([{**p, "secret": runtime.store.encrypt("wrong")} for p in saved])
         await page.click("Approve")
-        await page.sees("You cannot approve this now. web-01 refused the saved login of harbor-test.", "Open web-01")
+        await page.sees("You cannot approve this now. web-01 refused the saved login of harbor-test. Open web-01 to correct the login, "
+                        "then come back and approve. A request waits 10 minutes at most.", "Open web-01")
         assert await page.js("![...document.querySelectorAll('button')].some(b => b.innerText === 'Approve' && b.getClientRects().length)")
         await page.click("Open web-01")
         await page.sees("Edit account · web-01")
@@ -177,11 +179,14 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         await hilait.notification(page, access)
         await page.click("Approve")
         await page.sees("You cannot approve this now. web-01 does not identify itself as before. It was reinstalled, or "
-                        "something else answers at its address. Your password was not sent.")
+                        "something else answers at its address. Your password was not sent. If you reinstalled it, open web-01 "
+                        "and check it. If not, deny.")
         await page.click("Open web-01")
-        await page.sees("If you reinstalled it, this is normal.")
+        await page.sees("If you reinstalled it, this is normal. If not, somebody else may be answering at its address. "
+                        "Check now compares the fingerprint first. If it is a new one, your password is not sent before you say yes.")
         await page.click("Check now")
-        await page.sees("Is this your machine?", "Previously trusted: SHA256:Ex4mple")
+        await page.sees("Is this your machine?", "The fingerprint before, which is different: SHA256:Ex4mple",
+                        "Press Yes only if it shows the same fingerprint.")
         boxes = await page.js("""[...document.querySelectorAll('#modal .code')].slice(0, 2).map(box => {
           const style = getComputedStyle(box); return [style.font, style.color, style.borderColor, box.scrollWidth <= box.clientWidth, box.innerText.slice(0, 7)]; })""")
         assert boxes[0] == boxes[1] and boxes[0][3:] == [True, "SHA256:"], "both can be read whole, and compared"
@@ -218,7 +223,7 @@ async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
         assert await page.js("document.querySelector('#modal-backdrop').classList.contains('hidden')"), "nothing opens by itself"
         if screen == "phone":
             await page.click("Back to connections · Waiting for you: 2")
-        await page.sees("Waiting for you", "Codex wants to use web-01", "Gemini CLI wants to connect", "Asked just now")
+        await page.sees("Waiting for you Open a request to read it. Then approve or deny.", "Codex wants to use web-01", "Gemini CLI wants to connect", "Asked just now")
         await page.click("Gemini CLI wants to connect", "#waiting")
         await page.sees("I look after the backups of the example website.")
         await page.click("Close", "#modal")
@@ -315,6 +320,7 @@ async def test_a_machine_that_was_never_checked_says_so(tmp_path):
 async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
     async with world(tmp_path, "phone", check=False) as (hilait, page):
         runtime, unchecked = hilait.app.state.runtime, "Not checked yet. Agents cannot use it until you check the login."
+        failed = "Agents cannot use it until the login works."
         saved = runtime.store.profiles()
 
         def login(**changed) -> None:
@@ -326,7 +332,8 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
           === getComputedStyle(document.querySelector('#machine-list .machine-problem')).color"""), "the caution color"
         await page.click("Check now")
         await page.click("Yes, it is my machine")
-        await page.sees("web-01 refused this username and password. Check both, then try again.", unchecked)
+        await page.sees("web-01 refused this username and password. Check both, then try again.", failed)
+        assert unchecked not in await page.js("document.querySelector('#modal').innerText")
         assert await page.js("document.querySelector('#machine-list .machine').innerText.includes('Not checked yet.')")
         with pytest.raises(PermissionError, match="web-01 is not ready"):
             await hilait.ask()
@@ -335,7 +342,7 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
             serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
         login(auth_method="key", secret=None, private_key_data=runtime.store.encrypt(key))
         await page.click("Check now")
-        await page.sees("web-01 refused this key for harbor-test. Check the username, and that the key is allowed there.", unchecked)
+        await page.sees("web-01 refused this key for harbor-test. Check the username, and that the key is allowed there.", failed)
 
         def says(reason):
             async def check(profile):
@@ -354,7 +361,7 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
         }.items():
             runtime.sessions.check = says(reason)
             await page.click("Check now")
-            await page.sees(text, unchecked)
+            await page.sees(text, failed)
             assert "save it now" not in await page.text()
         runtime.sessions.check = real
         runtime.store.save_profiles(saved)
@@ -363,6 +370,59 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
         await page.click("Check now")  # the fingerprint was confirmed before
         await page.sees("Checked today at")
         assert await hilait.ask()
+
+
+async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_path):
+    async with world(tmp_path, "phone") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        login, other = runtime.store.profiles()
+        shared = {key: value for key, value in login.items() if key not in ("username", "secret", "sudo_secret")}
+        accounts = [{"id": name, "name": name, "description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": False,
+                     "sudo_policy": "per_request", **{key: login[key] for key in ("username", "secret", "sudo_secret")}} for name in ("deploy", "admin")]
+        runtime.store.save_profiles([{**shared, "accounts": accounts, "default_account": "deploy"}, other])
+        for decision, text in {"Approve": "Codex can use the account admin on web-01 now, this once.",
+                               "Deny": "Codex cannot use the account admin on web-01."}.items():
+            access = (await hilait.agent("Codex", "request_access", connection="web", purpose=PURPOSE, account="admin"))["access"]
+            await page.open(hilait.url)
+            await page.click("Codex wants to use the account admin on web-01", "#waiting")
+            await page.sees("Codex wants to use the account admin on web-01", "How long")
+            assert await page.js("[...document.querySelectorAll('h1 bdi')].map(el => el.innerText)") == ["Codex", "admin", "web-01"]
+            await page.click(decision)
+            await page.sees(text)
+            await hilait.agent("Codex", "release_access", access=access) if decision == "Approve" else None
+        await page.open(hilait.url)
+        await page.sees("web-01")
+
+        async def drawn(kind, **item) -> str:
+            item = {"agent": "Codex", "account": "deploy", "connection": "web-01", "multipleAccounts": True, "command": "uptime",
+                    "secrets": [{"name": "DEPLOY_TOKEN"}], "exposed": [], "scope": "once", **item}
+            return await page.js(f"""(() => {{ const box = document.createElement('div');
+              HilaitRequests.show(box, {json.dumps(kind)}, {json.dumps(item)}, () => {{}}, () => {{}}); return box.textContent; }})()""")
+        once = "Approve runs this command once."
+        assert (await drawn("sudo")).startswith("Codex wants to run a sudo command with the account deploy on web-01")
+        assert (await drawn("sudo", multipleAccounts=False)).startswith("Codex wants to run a sudo command on web-01")
+        assert once in await drawn("sudo") and "without another request" not in await drawn("sudo")
+        for scope in ("approval", "connection"):
+            assert once not in await drawn("sudo", scope=scope) and "without another request" in await drawn("sudo", scope=scope)
+        assert (await drawn("secret")).startswith("Codex wants to use DEPLOY_TOKEN with the account deploy on web-01")
+        assert (await drawn("secret", sudo=True)).startswith("Codex wants to use DEPLOY_TOKEN with sudo and the account deploy on web-01")
+        assert (await drawn("secret", sudo=True, multipleAccounts=False)).startswith("Codex wants to use DEPLOY_TOKEN with sudo on web-01")
+
+
+async def test_a_changed_machine_with_a_key_says_that_the_key_is_not_used(tmp_path):
+    async with world(tmp_path, "phone") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        key = Ed25519PrivateKey.generate().private_bytes(
+            serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
+        runtime.store.save_profiles([{**p, "auth_method": "key", "secret": None, "private_key_data": runtime.store.encrypt(key)}
+                                     for p in runtime.store.profiles()])
+        known = runtime.store.read("known-hosts.json", {})
+        runtime.store.write("known-hosts.json", {name: "SHA256:Ex4mpleEx4mpleEx4mpleEx4mpleEx4mpleEx4mple0" for name in known})
+        with pytest.raises(Exception):  # Hilait notices the other identity at the next sign-in
+            await runtime.sessions.check(runtime.store.profiles()[0])
+        await page.open(hilait.url)
+        await page.click("web-01", "#machine-list")
+        await page.sees("Check now compares the fingerprint first. If it is a new one, your key is not used before you say yes.")
 
 
 # A phone, a tablet with a terminal open, and a computer with its text at 200 percent.

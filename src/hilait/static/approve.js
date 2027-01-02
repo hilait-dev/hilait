@@ -92,7 +92,7 @@
   function paint() {
     const machine = item.connection;
     const open = {label: 'Open ' + machine, go: () => location.assign(`/#machine=${encodeURIComponent(item.profile)}&account=${encodeURIComponent(item.privilege)}`)};
-    const identity = {changed: `You cannot approve this now. ${machine} does not identify itself as before. It was reinstalled, or something else answers at its address. Your password was not sent.`,
+    const identity = {changed: `You cannot approve this now. ${machine} does not identify itself as before. It was reinstalled, or something else answers at its address. Your password was not sent. If you reinstalled it, open ${machine} and check it. If not, deny.`,
       unchecked: 'Not checked yet. Agents cannot use it until you check the login.'}[item.check];
     const off = lost || sending || item.deciding;
     const stopped = identity || problem?.stops;
@@ -128,7 +128,7 @@
         sent = null;
         const code = error.details?.code;
         if (error.cancelled) problem = {text: 'Not approved. Your passkey was not confirmed.'};
-        else if (code === 'login') problem = {stops: true, text: `You cannot approve this now. ${item?.connection} refused the saved login of ${item?.multipleAccounts ? item.account : item?.login}.`};
+        else if (code === 'login') problem = {stops: true, text: `You cannot approve this now. ${item?.connection} refused the saved login of ${item?.multipleAccounts ? item.account : item?.login}. Open ${item?.connection} to correct the login, then come back and approve. A request waits 10 minutes at most.`};
         else if (code === 'unreachable') problem = {text: `${item?.connection} did not answer. Try again, or deny.`};
         else if (!error.details?.fingerprint) problem = {text: error.message};
       }

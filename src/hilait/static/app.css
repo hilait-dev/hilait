@@ -437,7 +437,8 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .pending-requests strong, .pending-requests small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending-requests small { font-weight: 500; }
 .waiting { margin-top: 16px; }
-.waiting h2 { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
+.waiting h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.waiting-hint { margin: 0 0 8px; color: var(--muted); font-size: 13px; }
 #waiting-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .waiting-request { display: grid; gap: 2px; width: 100%; height: auto; min-height: var(--control); padding: 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--text); background: var(--warning-soft); border-color: var(--warning); border-radius: var(--radius-lg); }
 .waiting-request:hover { background: var(--warning-soft); border-color: var(--text); }

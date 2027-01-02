@@ -189,7 +189,9 @@
   const machineProblem = profile => ({unchecked: 'Not checked yet. Agents cannot use it until you check the login.', changed: 'Identity changed. Agents cannot use it until you check it.'})[profile.check] || '';
   function machineSheet(profile, account = profile.default_account, error = '') {
     const sessions = sessionsFor(profile.id), unchecked = profile.check !== 'ready';
-    const why = profile.check === 'changed' ? `${profile.name} does not identify itself as before. If you reinstalled it, this is normal. If not, somebody else may be answering at its address.` : machineProblem(profile);
+    const key = authMethod(profile.accounts.find(a => a.id === account) || profile, false) === 'key';
+    const why = profile.check === 'changed' ? `${profile.name} does not identify itself as before. If you reinstalled it, this is normal. If not, somebody else may be answering at its address. Check now compares the fingerprint first. If it is a new one, your ${key ? 'key is not used' : 'password is not sent'} before you say yes.`
+      : unchecked && error ? 'Agents cannot use it until the login works.' : machineProblem(profile);
     openModal(head(profile.name, sessions.length ? `${sessions.length} open session${sessions.length === 1 ? '' : 's'}` : '') + `${why ? `<p class="machine-problem">${escaped(why)}</p>` : ''}<div id="sheet-sessions" class="list sheet-sessions"></div><p id="sheet-error" class="form-error${error ? '' : ' hidden'}" role="alert">${escaped(error)}</p><div class="actions"><button type="button" id="sheet-edit">Edit connection</button><button type="button" class="${unchecked ? '' : 'primary'}" id="sheet-new">New session</button>${unchecked ? '<button type="button" class="primary" id="sheet-check">Check now</button>' : ''}</div>`, true);
     const list = $('#sheet-sessions');
     for (const session of sessions) list.appendChild(sessionRow(session, false));
@@ -396,7 +398,7 @@
     const host = details.host.replace(/^\[(.*)\]:22$/, '$1').replace(/^\[([^\]:]*)\]/, '$1');
     const key = profile && authMethod(profile.accounts.find(a => a.id === account) || profile, false) === 'key';
     const file = `${profile?.platform === 'windows' ? 'C:\\ProgramData\\ssh\\' : '/etc/ssh/'}ssh_host_${details.key_type}_key.pub`;
-    openModal(head('Is this your machine?') + `<p>${escaped(host)} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}</p><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p>Previously trusted:</p><div class="code">${escaped(details.previous)}</div>` : ''}<p>To compare, run this on the machine itself:</p><div class="code">ssh-keygen -lf ${escaped(file)}</div><div class="actions"><button data-close>No, cancel</button><button id="trust-host" class="primary">Yes, it is my machine</button></div>`, true);
+    openModal(head('Is this your machine?') + `<p>${escaped(host)} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}</p><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p>The fingerprint before, which is different:</p><div class="code">${escaped(details.previous)}</div>` : ''}<p>To compare, run this on the machine itself:</p><div class="code">ssh-keygen -lf ${escaped(file)}</div><p>Press Yes only if it shows the same fingerprint.</p><div class="actions"><button data-close>No, cancel</button><button id="trust-host" class="primary">Yes, it is my machine</button></div>`, true);
     $('#trust-host').onclick = () => action(async () => { await api('/api/hosts/trust', 'POST', {host:details.host, fingerprint:details.fingerprint}); closeModal(); await retry(); });
   }
 

@@ -142,7 +142,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.sees("If you reinstalled it, this is normal.")
             await take("machine-identity-changed")
             await page.click("Check now")
-            await page.sees("Previously trusted")
+            await page.sees("The fingerprint before, which is different:")
             await take("fingerprint-changed")
             await page.click("Yes, it is my machine")
             await page.sees("Checked today at")

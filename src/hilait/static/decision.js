@@ -3,14 +3,15 @@
 (() => {
   'use strict';
   const name = value => ({name: String(value ?? '')});
-  const target = item => item.multipleAccounts ? [name(item.account), ' on ', name(item.connection)] : [name(item.connection)];
+  const target = item => item.multipleAccounts ? ['the account ', name(item.account), ' on ', name(item.connection)] : [name(item.connection)];
   const plain = parts => parts.map(part => part.name ?? part).join('');
   function sentence(kind, item) {
     if (kind === 'agent') return [name(item.name), ' wants to connect'];
     if (kind === 'access') return [name(item.agent), ' wants to use ', ...target(item)];
-    if (kind === 'sudo') return [name(item.agent), ' wants to run a sudo command on ', ...target(item)];
+    const on = item.multipleAccounts ? 'with ' : 'on ';
+    if (kind === 'sudo') return [name(item.agent), ' wants to run a sudo command ', on, ...target(item)];
     return [name(item.agent), ' wants to use ', name(item.secrets.map(secret => secret.name).join(', ')),
-      item.sudo ? ' with sudo on ' : ' on ', ...target(item)];
+      !item.sudo ? ' ' + on : item.multipleAccounts ? ' with sudo and ' : ' with sudo on ', ...target(item)];
   }
   /** Everything that waits for the owner, the oldest first. */
   function waiting(state) {
@@ -65,7 +66,8 @@
     add(block, 'strong', 'Command');
     add(block, 'code', item.command);
     if (kind === 'sudo') {
-      if (item.scope !== 'once') add(body, 'p', 'Approving also allows later sudo commands ' +
+      if (item.scope === 'once') add(body, 'small', 'Approve runs this command once.');
+      else add(body, 'p', 'Approving also allows later sudo commands ' +
         (item.scope === 'approval' ? 'under this access approval' : 'in this connection') + ' without another request.', 'caution');
       return;
     }

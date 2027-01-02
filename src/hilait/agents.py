@@ -74,7 +74,7 @@ class Grant:
     withdrawn: bool = False  # the agent ended it itself
 
     def notification_title(self):
-        account = f"{self.account} on " if self.multiple_accounts else ""
+        account = f"the account {self.account} on " if self.multiple_accounts else ""
         return f"{self.agent} wants to use {account}{self.connection}"
 
     def public(self) -> dict:

@@ -32,7 +32,13 @@ async def test_one_notification_one_private_request(tmp_path, unlock, kind, monk
         await getattr(rt.push, "notify_" + kind)(item)
     path = f"/approve/{kind}/{key}"
     assert messages[-1]["url"] == path
-    assert "videos" in messages[-1]["title"] and "Studio" in messages[-1]["title"]
+    wants = "run a sudo command" if kind == "sudo" else "use Archive key"
+    assert messages[-1]["title"] == f"Frame Finch wants to {wants} with the account videos on Studio"
+    await getattr(rt.push, "notify_" + kind)({**item, "sudo": True, "multipleAccounts": False})
+    assert messages[-1]["title"] == f"Frame Finch wants to {wants}{' with sudo' if kind == 'secret' else ''} on Studio"
+    if kind == "secret":
+        await rt.push.notify_secret({**item, "sudo": True})
+        assert messages[-1]["title"] == "Frame Finch wants to use Archive key with sudo and the account videos on Studio"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         page = await client.get(path)
         assert page.status_code == 200 and 'approve.js' in page.text and 'Frame Finch' not in page.text
@@ -60,7 +66,7 @@ async def test_only_name_an_account_when_there_is_a_choice(tmp_path, unlock):
     one = await rt.agents.request(agent, "one", purpose)
     two = await rt.agents.request(agent, "two", purpose)
     assert one.notification_title() == "Frame Finch wants to use Studio"
-    assert two.notification_title() == "Frame Finch wants to use normal on Studio"
+    assert two.notification_title() == "Frame Finch wants to use the account normal on Studio"
     assert not one.public()["multipleAccounts"] and two.public()["multipleAccounts"]
 
 
