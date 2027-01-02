@@ -75,13 +75,12 @@ async def test_passwordless_sudo_never_sends_the_saved_password(machine):
 
 
 @pytest.mark.parametrize("approved", [True, False])
-@pytest.mark.parametrize("action", ["pause", "takeover"])
-async def test_answering_sudo_does_not_undo_a_pause_or_takeover(machine, action, approved):
+async def test_answering_sudo_does_not_undo_a_pause(machine, approved):
     task = sudo(machine)
     request = await pending_sudo(machine)
     with pytest.raises(PermissionError, match="sudo request"):
         await run_agent_tool(machine.runtime, machine.agent, "terminal_write", {"access": machine.grant.id, "text": "x"})
-    assert (await machine.client.post(f"/api/grants/{machine.grant.id}/{action}", headers=machine.headers, json={})).status_code == 200
+    assert (await machine.client.post(f"/api/grants/{machine.grant.id}/pause", headers=machine.headers, json={})).status_code == 200
     await decide(machine, request, approved)
     if approved:
         with pytest.raises(PermissionError, match="was not run"):
@@ -101,10 +100,11 @@ async def test_unanswered_sudo_gives_the_agent_its_access_back(machine, monkeypa
     await run_agent_tool(machine.runtime, machine.agent, "terminal_write", {"access": machine.grant.id, "text": "ok\r"})
 
 
-async def test_revoking_ends_a_waiting_sudo_request(machine):
+async def test_stop_ends_a_waiting_sudo_request(machine):
     task = sudo(machine)
     await pending_sudo(machine)
-    await machine.client.post(f"/api/grants/{machine.grant.id}/revoke", headers=machine.headers, json={})
+    await machine.client.post(f"/api/agents/{machine.agent['id']}/stop", headers=machine.headers,
+                              json={"profile": machine.grant.profile_id, "privilege": machine.grant.privilege})
     assert (await asyncio.wait_for(task, 5))["cancelled"] is True
     assert not machine.runtime.sudo_requests
 
@@ -114,11 +114,11 @@ async def test_release_always_closes_the_session(machine):
     assert machine.grant.session_id not in machine.runtime.sessions.sessions
 
 
-async def test_resume_needs_paused_access(machine):
+async def test_continue_needs_paused_access(machine):
     waiting = await machine.runtime.agents.request(machine.agent, machine.profile["id"], PURPOSE)
-    for action in ("resume", "pause", "takeover"):
+    for action in ("continue", "pause"):
         refused = await machine.client.post(f"/api/grants/{waiting.id}/{action}", headers=machine.headers, json={})
-        assert refused.status_code == 400 and waiting.state == "Pending" and not waiting.human_controlled
+        assert refused.status_code == 400 and waiting.state == "Pending"
 
 
 async def test_browser_copies_cannot_leave_the_transfer_folder(machine, tmp_path):

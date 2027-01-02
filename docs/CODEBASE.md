@@ -407,10 +407,13 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    it as `grant.local_folder` (agent sees `localFolder`). It optionally
    creates/updates a timed (≤8760 h) or permanent authorization. Elevated
    approval requires `elevated_confirmed: true`.
-5. Human controls: pause, takeover (sets `human_controlled`, pauses idle
-   timer), resume (only from `Paused` with a session), revoke (closes session). Revoke keeps any standing
-   authorization; its response carries `authorization` (`id`, `expires_utc`,
-   `permanent`, or null) so app.js can offer to revoke that too.
+5. Human controls: `pause` (the idle timer stops), `continue` (only from `Paused` with a session),
+   and one Stop: `POST /api/agents/{id}/stop` with `profile` and `privilege` → `AgentRuntime.stop`.
+   It ends every session of this agent on this account, denies its pending requests there and
+   revokes the standing authorization. It names the account and no grant, so it also works late,
+   twice, or after a restart. `DELETE /api/sessions/{id}` of an agent's session does the same.
+   The terminal socket takes the owner's input in an agent's session only while it is `Paused`
+   (`server._terminal_input`). `Grant.ending()` (stopped, finished or idle) is only in the state for the owner.
 6. Agent finishes with `release_access`, which always closes the SSH session.
 7. `idle_loop` closes sessions idle longer than the profile timeout (no
    agent tool call; `owned(active=True)` refreshes `last_activity`). Agents
@@ -458,7 +461,7 @@ again when the width changes or when a request that could not be approved can be
 `tests/test_read_before_approve.py` tries it in a real Chrome (`tests/browser.py`, Linux only).
 
 Managed sudo sets `grant.waiting_for_sudo` (never `Paused`: finishing a
-request must not undo a pause or takeover), emits a `sudo_request` UI event, waits up to
+request must not undo a pause), emits a `sudo_request` UI event, waits up to
 `SUDO_WAIT_SECONDS` for `/api/sudo/{id}/decide`, then re-checks that the grant is still `Approved`.
 Ending a grant cancels its waiting requests (`agents.on_ended`).
 
@@ -526,6 +529,10 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
 * Cross-tier remote copies by agents are refused.
 
 ---
+
+`Session.note()` keeps what Hilait did for an agent beside the terminal (sudo, commands with secrets, files) with its
+place in the output. Only the owner's browser gets these notes (`Session.replay()` and the live socket); `drawNote()` in
+app.js draws them. Agents read the output alone with `terminal_read`; a rendered `terminal_screen` can contain them.
 
 ## 9. Audit log (`storage.Audit`)
 
@@ -655,7 +662,7 @@ Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-stor
 `POST /api/hosts/trust`, `POST /api/profiles/{id}/check` `{account}`, `POST|DELETE /api/sessions[/{id}]`,
 `POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `{id}/revoke`, `DELETE {id}`), `/api/authorizations`
 (+ `{id}/extend|file-access|revoke`), `GET /api/grants/{id}`,
-`POST /api/grants/{id}/{approve|reject|pause|takeover|resume|revoke}`,
+`POST /api/grants/{id}/{approve|reject|pause|continue}`, `POST /api/agents/{id}/stop`,
 `/api/logs?limit=&before=` (one page; + `{id}`, `DELETE {id}`, `{id}/export`), `GET /api/report`,
 `GET|PUT /api/activity/settings`, `POST /api/activity/export` `{days, encrypted, passphrase, passkey}` (sets a
 one-minute, single-use cookie) then `GET /api/activity/export/download`, `GET|PUT /api/transfers/settings`,
@@ -778,22 +785,23 @@ model.
 * **The connection to Hilait** (`askHilait`, `connectionLost`, `setOffline`): the page asks over `/ws/events` every 4 s, and at
   once when it becomes visible, because on a phone that was asleep a dead socket still looks open. Without an answer within 4 s it shows
   `#connection-lost`, switches off the buttons in `SENDS`, and tries again. `--offline` on the body is the height of that line; anything
-  that fills the window must subtract it. Nothing that changes something is sent while offline, or repeated by itself.
+  that fills the window must subtract it. Nothing that changes something is sent while offline, or repeated by itself, except Stop.
 * **Taking access away never waits for that connection.** `stop()` sends it as an ordinary request, also while offline, and gives up
   after 10 s; what was given up must not arrive later, so no `keepalive` except for signing out. The buttons have `data-stops`, which keeps
-  them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` in the strip for every new one, never `action(() => api(…))`. This includes
+  them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` or `pauseAgent` for an agent, for every new one, never `action(() => api(…))`. This includes
   deleting a secret, an account or a machine, removing a passkey, and the notifications of a device. What can also give access waits, such as
   **Allowed connections**. `tests/test_taking_access_away.py` lists every request that the workspace can send and what was decided for it: a
   new one fails there until it is decided. `listFrom` reads what is not in the state (passkeys, devices). Success is shown only if the
-  state or that list shows that it happened (or, for the strip, the grant in the answer): a proxy or a Wi-Fi can answer 200 with a page of its own. For
+  state or that list shows that it happened (or, for Stop and Pause, if the answer names the agent and account, or the access): a proxy or a Wi-Fi can answer 200 with a page of its own. For
   every request, a 200 that is not JSON, and a state without grants, count as no answer. Without an
   answer (also a 502 to 504 from a proxy) a red text with `role="alert"` stays until a press is answered or the state shows that it
-  happened. While the connection is lost, the strip also names the buttons that can still be pressed (`paintStillPossible`): a new
-  button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.
-* **Drawing again does not lose a press in the strip.** From the moment a button in `#agent-strip` is pressed until its click, `render()` only remembers that
+  happened. **Stop is the only one that is sent again**: every 1.5 s, at once when the connection is back, and after a sign-in, until
+  no session of that press and no standing authorization is left (`stops`, `sendStop`, `seeStops`). It lives in the memory of the page.
+  While the connection is lost, `renderWatch` also names the buttons that can still be pressed: a new button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.
+* **Drawing again does not lose a press.** From the moment a button in `#watch` or `#working` is pressed until its click, `render()` only remembers that
   there is something to draw (`pressBegins`, `pressEnds`). Otherwise the button would be replaced or move under the finger, and the press would
   do nothing, or something else. Without a click it is drawn 0.5 s after the release, and 10 s after the press at the latest. So do not
-  rely on `render()` having drawn when it returns, and never change the buttons of the strip in another way.
+  rely on `render()` having drawn when it returns, and never change these buttons in another way.
 * **Sign-in hides an open form** (`.signed-out`) and brings it back afterwards, without what is secret in it: `HilaitReveal.empty()` empties
   passwords, passphrases, keys, secrets, API keys and chosen files before the sign-in page appears, also when signing out. A new box for
   something secret must be found by its selector. Nothing may cover the sign-in page.

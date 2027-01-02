@@ -231,6 +231,11 @@ async def test_an_approval_covers_one_exact_command_until_the_connection_closes(
     assert (await world.use(access, command))["approved"] and world.asked is None
     for other in ({"command": command + " "}, {"command": command, "delivery": "env"}):  # anything else is asked again
         assert (await world.use(access, approve=False, **other))["approved"] is False and world.asked
+    notes = [item for _, item in next(iter(world.runtime.sessions.sessions.values())).notes]
+    first, second, third = [item for item in notes if item["type"] == "command"]
+    assert first["command"] == command and first["secrets"] == ["TOKEN"] and not first["sudo"]
+    assert first["approvedUtc"] < second["approvedUtc"] == third["approvedUtc"], "the time when the owner said yes"
+    assert len([item for item in notes if item == {"type": "result", "exitCode": 0}]) == 3
     # A new value keeps the approval, and the old one stays hidden.
     item = world.runtime.secrets.public()[0]
     await world.save(id=item["id"], value="another-Value-123456")
@@ -282,7 +287,7 @@ async def test_only_the_allowed_agent_machine_and_time(world):
 
 
 @unix
-async def test_revoking_access_ends_a_waiting_request(world):
+async def test_stop_ends_a_waiting_request(world):
     await world.save()
     access = await world.connect()
     job = asyncio.create_task(world.tool("use_secret", access=access, command="touch ran", purpose=WHY, secrets=["TOKEN"]))
@@ -290,7 +295,8 @@ async def test_revoking_access_ends_a_waiting_request(world):
         await asyncio.sleep(0.02)
     with pytest.raises(PermissionError):  # nothing else runs meanwhile
         await world.tool("terminal_write", access=access, text="x")
-    await world.call("POST", f"/api/grants/{access}/revoke", {})
+    grant = world.runtime.agents.grants[access]
+    await world.call("POST", f"/api/agents/{grant.agent_id}/stop", {"profile": grant.profile_id, "privilege": grant.privilege})
     assert (await job)["approved"] is False and not (world.folder / "ran").exists()
 
 

@@ -28,7 +28,7 @@ If you connected Claude Code to Hilait before, remove that entry: `claude mcp re
 - "Check on db-primary whether last night's backup finished, and show me the end of its log."
 - "Compare the nginx configuration of web-01 and web-02, and tell me what is different."
 
-Claude asks for access with a stated purpose. In Hilait you approve or reject it, and you can pause, take over or end the session at any time.
+Claude asks for access with a stated purpose. In Hilait you approve or reject it, and you can pause or stop it at any time.
 
 ## If something does not work
 

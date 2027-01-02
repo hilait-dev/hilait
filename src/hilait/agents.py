@@ -62,7 +62,6 @@ class Grant:
     session_id: str | None = None
     local_folder: str | None = None
     last_activity: float = field(default_factory=time.monotonic)
-    human_controlled: bool = False
     active_ops: int = 0
     waiting_for_sudo: bool = False
     account: str = ""
@@ -72,10 +71,17 @@ class Grant:
     multiple_accounts: bool = False
     answer: str | None = None  # how the request ended, for the owner: Approved, Denied, Expired, Withdrawn or Ended
     withdrawn: bool = False  # the agent ended it itself
+    idle_minutes: int | None = None  # it was ended after this long without doing anything
 
     def notification_title(self):
         account = f"the account {self.account} on " if self.multiple_accounts else ""
         return f"{self.agent} wants to use {account}{self.connection}"
+
+    def ending(self) -> str | None:
+        """How the work ended, for the owner."""
+        if self.state not in ENDED:
+            return None
+        return "idle" if self.idle_minutes else "finished" if self.withdrawn or self.state == "Closed" else "stopped"
 
     def public(self) -> dict:
         return {"access": self.id, "agentId": self.agent_id, "agent": self.agent,
@@ -428,6 +434,22 @@ class AgentRuntime:
         if state in ENDED and self.on_ended:
             self.on_ended(grant)
 
+    async def stop(self, agent_id: str, profile_id: str, privilege: str, reason: str = "Stopped by user") -> None:
+        """End the sessions, the requests and the standing authorization of one agent for one account.
+
+        It needs no session that is still open: a press can arrive late, twice, or after a restart."""
+        mine = [grant for grant in self.grants.values() if grant.state not in ENDED
+                and (grant.agent_id, grant.profile_id, grant.privilege) == (agent_id, profile_id, privilege)]
+        try:
+            for grant in mine:
+                self.change(grant, "Denied" if grant.state == "Pending" else "Revoked", reason)
+            while authorization := self.active_authorization(agent_id, profile_id, privilege):
+                self.revoke_authorization(authorization["id"], reason)
+        finally:
+            for grant in mine:
+                if grant.session_id:
+                    await self.sessions.close(grant.session_id, reason)
+
     def _session_closed(self, session) -> None:
         if session.grant_id and (grant := self.grants.get(session.grant_id)) and grant.state not in ENDED:
             self.change(grant, "Closed", "SSH session closed")
@@ -466,11 +488,12 @@ class AgentRuntime:
     async def close_idle(self) -> None:
         self.expire_pending()
         for grant in list(self.grants.values()):
-            if (grant.state not in {"Approved", "Paused"} or not grant.session_id or grant.human_controlled
-                    or grant.active_ops or grant.waiting_for_sudo):
+            # Paused: the agent can do nothing, and the owner may be typing.
+            if grant.state != "Approved" or not grant.session_id or grant.active_ops or grant.waiting_for_sudo:
                 continue
             minutes = self.idle_timeout_minutes(grant.profile_id)
             if minutes > 0 and time.monotonic() - grant.last_activity > 60 * minutes:
+                grant.idle_minutes = minutes
                 try:
                     self.audit.write("agent_idle_timeout", grant.context(), {"minutes": minutes})
                 finally:

@@ -16,9 +16,10 @@ AWAY = "only takes access away"
 # Request -> how many places send it, and AWAY or the reason why it waits for the connection.
 DECIDED = {
     # Who can use a machine, an account or a secret
-    "POST /api/grants/{}/{}": (1, AWAY),  # Pause, Take over, Revoke
+    "POST /api/agents/{}/stop": (1, AWAY),
+    "POST /api/grants/{}/pause": (1, AWAY),
     "DELETE /api/sessions/{}": (1, AWAY),
-    "POST /api/authorizations/{}/revoke": (2, AWAY),
+    "POST /api/authorizations/{}/revoke": (1, AWAY),
     "POST /api/secret-approvals/{}/revoke": (1, AWAY),
     "POST /api/agents/{}/revoke": (1, AWAY),
     "DELETE /api/agents/{}": (1, AWAY),
@@ -26,7 +27,7 @@ DECIDED = {
     "DELETE /api/secrets/{}": (1, AWAY),
     "DELETE /api/profiles/{}": (1, AWAY),
     "POST /api/profiles/{}/accounts {delete}": (1, AWAY),
-    "POST /api/grants/{}/resume": (1, "gives access"),
+    "POST /api/grants/{}/continue": (1, "gives access"),
     "POST /api/agent-enrollment/{}/approve": (1, "gives access"),
     "POST /api/authorizations": (1, "gives access"),
     "POST /api/authorizations/{}/extend": (1, "gives access"),

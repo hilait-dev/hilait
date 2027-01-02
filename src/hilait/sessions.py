@@ -166,6 +166,7 @@ class Session:
     file_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     screen_waiters: dict[str, asyncio.Future] = field(default_factory=dict)
     output_lock: threading.Lock = field(default_factory=threading.Lock)
+    notes: list[tuple[int, dict]] = field(default_factory=list)  # (cursor, note): see `note`
 
     def context(self) -> dict:
         return {"session": self.id, "grant": self.grant_id, "profile": self.profile["id"],
@@ -188,6 +189,32 @@ class Session:
                 extra = len(self.output) - 2 * 1024 * 1024
                 del self.output[:extra]
                 self.base_cursor += extra
+                self.notes = [item for item in self.notes if item[0] >= self.base_cursor]
+        self._send(data)
+
+    def note(self, item: dict) -> None:
+        """Show the owner what Hilait did for the agent beside the terminal, at this place in it. Agents do not read it."""
+        with self.output_lock:
+            entry = (self.base_cursor + len(self.output), item)
+            if self.notes[-1:] == [entry]:  # a long file is read and written in several pieces
+                return
+            self.notes = [*self.notes[-999:], entry]
+        self._send(item)
+
+    def replay(self) -> list[dict]:
+        """Everything that a browser has to draw, in order."""
+        with self.output_lock:
+            found, start, end = [], 0, len(self.output)
+            for cursor, item in [*self.notes, (self.base_cursor + end, None)]:
+                place = cursor - self.base_cursor
+                if place > start:
+                    found.append({"type": "output", "base64": base64.b64encode(self.output[start:place]).decode()})
+                    start = place
+                if item:
+                    found.append(item)
+        return found
+
+    def _send(self, data: bytes | dict) -> None:
         for queue in list(self.listeners):
             if queue.qsize() < 100:
                 queue.put_nowait(data)

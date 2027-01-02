@@ -67,7 +67,7 @@ class SecretUse:
         item, future = self.requests.get(request_id, (None, None))
         if future is None or future.done():
             raise KeyError("That request was already answered or has expired.")
-        future.set_result({"approved": bool(payload.get("approved")), "scope": payload.get("scope")})
+        future.set_result({"approved": bool(payload.get("approved")), "scope": payload.get("scope"), "utc": utc_now()})
         self.runtime.answered("secret", item, "Approved" if payload.get("approved") else "Denied")
         self.runtime.agents._notify({"type": "secrets"})
 
@@ -110,7 +110,8 @@ class SecretUse:
         names = [item["name"] for item in chosen]
         covers = (grant.id, tuple(ids), command, delivery, as_root)
         record = {"secrets": names, "command": command, "purpose": purpose, "delivery": delivery, "sudo": as_root}
-        if not any(item["covers"] == covers for item in self.approvals.values()):
+        approval = next((item for item in self.approvals.values() if item["covers"] == covers), None)
+        if approval is None:
             decision = await self._ask(grant, chosen, record, covers)
             if decision is None:
                 return {"approved": None, "exitCode": None, "output": "", "note": "Still waiting for the owner's decision. Tell your "
@@ -123,9 +124,9 @@ class SecretUse:
                 runtime.audit.write("secret_rejected", grant.context(), record)
                 return {"approved": False, "exitCode": None, "output": "",
                         "note": "The access ended." if decision.get("ended") else "The owner said no. The command was not run."}
-            scope = decision["scope"]
+            scope, approved = decision["scope"], decision["utc"]
         else:
-            scope = None
+            scope, approved = None, approval["utc"]
         # The owner may have changed something while the request was open.
         if grant.state != "Approved":
             raise PermissionError(f"Access is {grant.state}; the command was not run.")
@@ -135,12 +136,14 @@ class SecretUse:
         if scope == "connection" and not any(item["covers"] == covers for item in self.approvals.values()):
             approval_id = str(uuid.uuid4())
             self.approvals[approval_id] = {
-                "id": approval_id, "covers": covers, "grant": grant.id, "session": grant.session_id, "agent": grant.agent,
+                "id": approval_id, "covers": covers, "utc": approved, "grant": grant.id, "session": grant.session_id, "agent": grant.agent,
                 "connection": grant.connection, "command": command, "secrets": [{"id": i["id"], "name": i["name"]} for i in chosen]}
         if scope:
             runtime.audit.write("secret_approved", grant.context(), {**record, "scope": scope})
         session = runtime.sessions.get(grant.session_id)
         runtime.audit.write("secret_used", grant.context(), record)
+        session.note({"type": "command", "command": runtime.hiding.text(command), "sudo": as_root, "secrets": names, "approvedUtc": approved})
+        code = None
         values = list(zip(names, runtime.secrets.payload(ids), strict=True))
         try:
             code, output, truncated = await asyncio.to_thread(
@@ -149,6 +152,8 @@ class SecretUse:
         except Exception as exc:
             runtime.audit.write("secret_output", grant.context(), {"secrets": names, "exitCode": None, "error": str(exc)})
             raise
+        finally:
+            session.note({"type": "result", "exitCode": code})
         deleted = runtime.secrets.used(ids, grant.agent, worked=code == 0)
         for item in chosen:
             if item["name"] in deleted:
@@ -159,8 +164,7 @@ class SecretUse:
         shown = [name for name in names if f"[secret {name}]".encode() in output]
         if shown:
             runtime.sessions.hidden(session, set(shown), "the output of a command that used it")
-        session.append(f"\r\n[Hilait ran a command with {', '.join(names)}: exit code {code}]\r\n".encode()
-                       + output.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        session.append(output.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         runtime.agents._notify({"type": "secrets"})
         return {"approved": True, "exitCode": code, "output": output.decode("utf-8", "replace"), "truncated": truncated,
                 **({"deleted": deleted} if deleted else {})}

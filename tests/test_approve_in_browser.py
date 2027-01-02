@@ -237,7 +237,7 @@ async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
         await page.until("document.querySelector('#waiting-count').textContent === '2'")
         assert await page.js("document.querySelector('#modal-backdrop').classList.contains('hidden')"), "nothing opens by itself"
         if screen == "phone":
-            await page.click("Back to connections · Waiting for you: 2")
+            await page.click("Machines · Waiting for you: 2")
         await page.sees("Waiting for you Open a request to read it. Then approve or deny.", "Codex wants to use web-01", "A new agent named Gemini CLI wants to connect", "Asked just now")
         await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
         await page.sees("I look after the backups of the example website.")
@@ -501,7 +501,9 @@ async def test_many_requests_do_not_push_the_machines_away(tmp_path, width, heig
 
 
 LINE = "No connection to Hilait. Trying again… What you see may be old."
-SILENT = "Hilait did not answer, so Codex may still be working. Press {} again."
+SILENT = "Hilait did not answer, so Codex may still be working. "
+RETRY, PAUSE_AGAIN = SILENT + "Trying again…", SILENT + "Press Pause again."
+WORKS, IS_PAUSED, STOPPED = "Codex is working on web-01", "Codex is paused on web-01", "Codex is stopped"
 
 
 async def watch(hilait, page, name: str = "Codex", machine: str = "web") -> str:
@@ -509,29 +511,147 @@ async def watch(hilait, page, name: str = "Codex", machine: str = "web") -> str:
     access = await hilait.ask(name, machine)
     await hilait.app.state.runtime.agents.approve(access)
     await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
-    await page.sees(f"{name} · Approved")
+    await page.sees(f"{name} is working on ")
     return access
 
 
-STILL = "You can still press {} and Disconnect. Do not wait for the connection."
-APPROVED, PAUSED = STILL.format("Pause, Take over, Revoke"), STILL.format("Revoke")
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_watch_an_agent_and_stop_it_at_once(tmp_path, screen):
+    """From the list of machines to the end: what it does, Pause, Continue, and one press of Stop."""
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime, terminal = hilait.app.state.runtime, "document.querySelector('#terminal .xterm-screen')?.innerText || ''"
+        long = " ".join([PURPOSE] * 6)
+        access = await hilait.ask("Codex", purpose=long)
+        await runtime.agents.approve(access, permanent=True)
+        await page.sees("Working now", "Codex on web-01", "· since")
+        await page.click("Watch", "#working")
+        await page.sees(WORKS, long)
+        assert await page.js("document.documentElement.scrollWidth <= innerWidth")
+        for button in ("Pause", "Stop"):
+            box = await page.js(f"(({{top, bottom}}) => [top, bottom, innerHeight])([...document.querySelectorAll('#watch button')].find(b => b.innerText === '{button}').getBoundingClientRect())")
+            assert 0 <= box[0] < box[1] <= box[2], "always visible"
+        cut = "(text => text.scrollHeight > text.clientHeight + 1)(document.querySelector('.watch-text'))"
+        if screen == "phone":
+            assert await page.js(cut)
+            await page.click("Show all", "#watch")
+            await page.until("!document.querySelector('.watch-text').classList.contains('cut')")
+
+        async def typed(key: str) -> None:
+            await page.js("document.querySelector('.xterm-helper-textarea').focus()")
+            for kind in ({"type": "keyDown", "text": key}, {"type": "keyUp"}):
+                await page.send("Input.dispatchKeyEvent", key=key, code="Key" + key.upper(), windowsVirtualKeyCode=ord(key.upper()), **kind)
+            await asyncio.sleep(0.5)
+        session = runtime.sessions.get(hilait.grant(access).session_id)
+        written = lambda: [event for event in runtime.audit.session(access) if event["kind"] == "human_terminal_input"]  # noqa: E731
+        await typed("x")
+        assert not written(), "while the agent works, the owner cannot type"
+
+        async def sudo(command: str) -> None:
+            job = asyncio.create_task(hilait.agent("Codex", "request_sudo", access=access, command=command, reason="Use the new file."))
+            while not runtime.sudo_requests:
+                await asyncio.sleep(0.02)
+            next(iter(runtime.sudo_requests.values()))[1].set_result({"approved": True})
+            await job
+        await sudo("systemctl reload nginx")
+        await page.until(f"/Sudo, approved by you at \\d+:\\d\\d/.test({terminal})")
+        await page.until(f"({terminal}).includes('systemctl reload nginx') && /Finished without an error|Ended with error \\d+/.test({terminal})")
+        assert "Running…" not in await page.js(terminal)
+        assert "approved by you" not in session.read()["text"]
+
+        await page.click("Pause", "#watch")
+        await page.sees(IS_PAUSED, "It cannot do anything until you continue. You can type in the terminal.")
+        await typed("x")
+        assert written()
+        await page.click("Continue", "#watch")
+        await page.sees(WORKS)
+        assert hilait.grant(access).state == "Approved"
+
+        waiting = asyncio.create_task(hilait.agent("Codex", "request_sudo", access=access, command="id", reason="Look who I am."))
+        await page.until("document.querySelector('#waiting-count').textContent === '1'")
+        await page.click("Stop", "#watch")
+        await page.sees(STOPPED, "It has to ask you again before it can use web-01.")
+        assert (await waiting)["cancelled"]
+        assert hilait.grant(access).state == "Revoked" and not runtime.sessions.sessions
+        assert runtime.agents.active_authorizations() == []
+        assert "systemctl reload nginx" in await page.js(terminal), "what it did is still there to read"
+        assert hilait.grant(await hilait.ask("Codex")).state == "Pending"
+        await page.click("Open the log", "#watch")
+        await page.sees("systemctl reload nginx", "Agent session")
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
-async def test_without_the_live_channel_the_strip_says_that_stopping_is_possible(tmp_path, screen):
+async def test_stop_from_the_list_takes_one_press(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await hilait.ask("Codex")
+        await runtime.agents.approve(access, permanent=True)
+        if screen == "computer":  # it follows the new session; go back to the machines
+            await page.sees(WORKS)
+        await page.click("Stop", "#working")
+        await page.until("document.querySelector('#working').classList.contains('hidden')")
+        if screen == "phone":
+            await page.sees("Codex is stopped. It has to ask you again before it can use web-01.")
+        assert hilait.grant(access).state == "Revoked" and runtime.agents.active_authorizations() == []
+
+
+async def test_the_page_says_how_the_work_ended_by_itself(tmp_path):
+    async with world(tmp_path, "phone") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await watch(hilait, page)
+        await hilait.agent("Codex", "release_access", access=access)
+        await page.sees("Codex is finished", "Open the log")
+        assert "ask you again" not in await page.text()
+        await page.click("Machines", "#session-view")
+        await page.sees("Claude Code" if await hilait.ask() else "", "web-01")
+        access = await watch(hilait, page)
+        hilait.grant(access).last_activity -= 3600
+        await runtime.agents.close_idle()
+        await page.sees("Codex was stopped after 10 minutes without doing anything")
+
+
+async def test_stop_is_sent_after_a_restart_too(tmp_path):
+    """A press that Hilait never heard is sent after the restart."""
+    async with world(tmp_path, "phone") as (hilait, page):
+        access = await hilait.ask("Codex")
+        await hilait.app.state.runtime.agents.approve(access, permanent=True)
+        await page.click("Watch", "#working")
+        await page.sees(WORKS)
+        hilait.wire.cut()
+        await page.click("Stop", "#watch")
+        await page.sees(RETRY, seconds=14)
+        await hilait.restart()
+        hilait.wire.repair()
+        await page.sees("Hilait restarted", seconds=14)
+        runtime = hilait.app.state.runtime
+        await page.click("Unlock with passkey")
+        await page.sees("Codex is stopped. It has to ask you again before it can use web-01.")
+        assert runtime.agents.active_authorizations() == []
+        assert runtime.agents.grants == {}
+
+
+STILL = "You can still press {}. Do not wait for the connection."
+APPROVED, PAUSED = STILL.format("Pause and Stop"), STILL.format("Stop")
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_without_the_live_channel_the_page_says_that_stopping_is_possible(tmp_path, screen):
     async with world(tmp_path, screen) as (hilait, page):
         access = await watch(hilait, page)
         assert "You can still press" not in await page.text()
+        await page.js("""new MutationObserver(() => { window.drawnAt ??= document.querySelector('#watch .still') && document.querySelector('#watch .danger').getBoundingClientRect().top; })
+          .observe(document.querySelector('#watch'), {childList: true})""")
         hilait.wire.cut_live()
         await page.sees(LINE, APPROVED, seconds=14)
+        await page.js("new Promise(done => requestAnimationFrame(() => setTimeout(done, 50)))")
+        assert await page.js("window.drawnAt === document.querySelector('#watch .danger').getBoundingClientRect().top"), "the buttons stay where they were drawn"
         hilait.wire.cut()
-        await page.click("Revoke", "#agent-strip")
-        await page.sees(APPROVED, SILENT.format("Revoke"), seconds=14)
+        await page.click("Pause", "#watch")
+        await page.sees(APPROVED, PAUSE_AGAIN, seconds=14)
         places = await page.js("""['.actions', '.still', '[role=alert]'].map(part => (({top, bottom}) => [top, bottom])(
-          document.querySelector('#agent-strip ' + part).getBoundingClientRect())).flat()""")
+          document.querySelector('#watch ' + part).getBoundingClientRect())).flat()""")
         assert places == sorted(places), "buttons, this text, and the red one below it"
         assert await page.js("""(({fontSize, color}) => fontSize === '14px' && color === getComputedStyle(document.body).color)(
-          getComputedStyle(document.querySelector('#agent-strip .still')))""")
+          getComputedStyle(document.querySelector('#watch .still')))""")
         assert await page.js("document.documentElement.scrollWidth <= innerWidth")
         hilait.wire.repair()
         await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
@@ -540,49 +660,17 @@ async def test_without_the_live_channel_the_strip_says_that_stopping_is_possible
         # The buttons that are there now, also after a press without the live channel.
         hilait.wire.cut_live()
         await page.sees(LINE, APPROVED, seconds=14)
-        await page.click("Pause", "#agent-strip")
-        await page.sees("Codex · Paused", PAUSED)
-        await page.click("Revoke", "#agent-strip")
-        await page.until("!document.querySelector('.agent-strip')?.getClientRects().length")
-        await page.sees(LINE)
-        assert hilait.grant(access).state == "Revoked"
+        await page.click("Pause", "#watch")
+        await page.sees(IS_PAUSED, PAUSED)
+        assert not await enabled(page, "Continue"), "what gives access waits for the connection"
+        await page.click("Stop", "#watch")
+        await page.sees(STOPPED, LINE)
+        assert hilait.grant(access).state == "Revoked" and not hilait.app.state.runtime.sessions.sessions
         assert "You can still press" not in await page.text()
 
 
 async def enabled(page, label: str) -> bool:
     return await page.js(f"[...document.querySelectorAll('button')].some(b => b.innerText === {json.dumps(label)} && b.getClientRects().length && !b.disabled)")
-
-
-@pytest.mark.parametrize("screen", ["phone", "computer"])
-async def test_an_agent_can_be_stopped_without_the_live_channel(tmp_path, screen):
-    async with world(tmp_path, screen) as (hilait, page):
-        runtime = hilait.app.state.runtime
-        access = await watch(hilait, page)
-        await hilait.ask("Claude Code", "web")
-        hilait.wire.cut_live()
-        await page.sees(LINE, "Codex · Approved", seconds=10)
-        await page.click("Pause", "#agent-strip")
-        await page.sees("Codex · Paused", LINE)
-        assert hilait.grant(access).state == "Paused"
-        assert not await enabled(page, "Resume"), "what gives access waits for the connection"
-        await page.click("Revoke", "#agent-strip")
-        await page.until("!document.querySelector('.agent-strip')?.getClientRects().length")
-        assert hilait.grant(access).state == "Revoked" and not runtime.sessions.sessions
-        assert await page.js("[...document.querySelectorAll('.waiting-request')].every(b => b.disabled)")
-        await page.sees(LINE)
-
-        hilait.wire.repair()
-        await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
-        access = await watch(hilait, page)
-        hilait.wire.cut_live()
-        await page.sees(LINE, seconds=10)
-        await page.click("Take over", "#agent-strip")
-        await page.sees("Codex · Paused")
-        assert hilait.grant(access).human_controlled
-        await page.click("Disconnect", ".terminal-top")
-        await page.click("Disconnect", "#modal")
-        await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
-        assert not runtime.sessions.sessions
 
 
 # Counts how often the page has read the state and had the time to draw it.
@@ -591,9 +679,9 @@ READS = """(() => { const real = Response.prototype.json; window.reads = 0;
     return real.call(this).then(data => { if (state) setTimeout(() => { window.reads++; }); return data; }); }; })()"""
 
 
-@pytest.mark.parametrize("label", ["Pause", "Take over", "Resume", "Revoke", "Secrets · 1"])
+@pytest.mark.parametrize("label", ["Pause", "Continue", "Stop", "Secrets · 1"])
 @pytest.mark.parametrize("screen,change", [("phone", "moved"), ("computer", "same"), ("computer", "moved"), ("computer", "other-session")])
-async def test_a_press_in_the_strip_is_not_lost_when_it_is_drawn_again(tmp_path, screen, label, change):
+async def test_a_press_is_not_lost_when_the_page_is_drawn_again(tmp_path, screen, label, change):
     """News arrives after the finger went down, and before it goes up: the press still does what the button said."""
     async with world(tmp_path, screen) as (hilait, page):
         runtime = hilait.app.state.runtime
@@ -603,18 +691,18 @@ async def test_a_press_in_the_strip_is_not_lost_when_it_is_drawn_again(tmp_path,
                   "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
         if label.startswith("Secrets"):
             runtime.secret_use.approvals["one"] = secret
-        if label == "Resume":
-            await page.click("Pause", "#agent-strip")
-            await page.sees("Codex · Paused")
+        if label == "Continue":
+            await page.click("Pause", "#watch")
+            await page.sees(IS_PAUSED)
         runtime.agents._notify({"type": "secrets"})
-        await page.until("[...document.querySelectorAll('#agent-strip button')].some(b => b.innerText === " + json.dumps(label) + ")")
+        await page.until("[...document.querySelectorAll('#watch button')].some(b => b.innerText === " + json.dumps(label) + ")")
         await page.js(READS)
-        let_go = await page.press(label, "#agent-strip", touch=screen == "phone")
+        let_go = await page.press(label, "#watch", touch=screen == "phone")
         if change == "moved":  # one more button in front of the others
             runtime.secret_use.approvals["two"] = {**secret, "id": "two"}
             if label.startswith("Secrets"):
                 runtime.agents.change(grant, "Paused", "On the computer")
-        if change == "other-session":  # a computer follows it, and the strip is then about Claude Code
+        if change == "other-session":  # the page stays with the agent that it shows
             await runtime.agents.approve(await hilait.ask("Claude Code", "backup"))
         runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
         runtime.agents._notify({"type": "agent_token_request"})
@@ -624,13 +712,12 @@ async def test_a_press_in_the_strip_is_not_lost_when_it_is_drawn_again(tmp_path,
         if label.startswith("Secrets"):
             await page.sees("DEPLOY_TOKEN")
         else:
-            wanted = {"Pause": "Paused", "Take over": "Paused", "Resume": "Approved", "Revoke": "Revoked"}[label]
+            wanted = {"Pause": "Paused", "Continue": "Approved", "Stop": "Revoked"}[label]
             for _ in range(100):
                 if grant.state == wanted:
                     break
                 await asyncio.sleep(0.05)
             assert grant.state == wanted
-            assert grant.human_controlled is (label == "Take over")
         assert all(other.state == "Approved" for other in runtime.agents.grants.values() if other is not grant), "only the agent that was named"
         await page.until("document.querySelector('#waiting-count').textContent === '1'")  # the news is drawn now
 
@@ -644,11 +731,11 @@ async def test_a_press_that_is_given_up_does_nothing_and_keeps_no_news_back(tmp_
         async def news(number: int) -> None:
             runtime.enrollment.create(f"Agent {number}", "I look after the backups of the example website.", f"192.0.2.{number}")
             runtime.agents._notify({"type": "agent_token_request"})
-        let_go = await page.press("Revoke", "#agent-strip", touch=screen == "phone")
+        let_go = await page.press("Stop", "#watch", touch=screen == "phone")
         await news(1)
         await let_go(away=200)
         await page.until("document.querySelector('#waiting-count').textContent === '1'", 5)
-        let_go = await page.press("Revoke", "#agent-strip", touch=screen == "phone")
+        let_go = await page.press("Stop", "#watch", touch=screen == "phone")
         await news(2)  # the end of the press never comes: the page is old for 10 seconds at most
         await page.until("document.querySelector('#waiting-count').textContent === '2'", 14)
         await let_go(away=200)
@@ -660,7 +747,7 @@ async def test_the_space_bar_is_a_press_too(tmp_path):
         runtime = hilait.app.state.runtime
         access = await watch(hilait, page)
         await page.js(READS)
-        await page.js("[...document.querySelectorAll('#agent-strip button')].find(b => b.innerText === 'Revoke').focus()")
+        await page.js("[...document.querySelectorAll('#watch button')].find(b => b.innerText === 'Stop').focus()")
         key = {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32}
         await page.send("Input.dispatchKeyEvent", type="keyDown", text=" ", **key)
         runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
@@ -668,7 +755,7 @@ async def test_the_space_bar_is_a_press_too(tmp_path):
         await page.until("window.reads")
         await page.send("Input.dispatchKeyEvent", type="keyUp", **key)
         await page.sees("A new agent named Gemini CLI wants to connect")
-        await page.until("!document.querySelector('.agent-strip')?.getClientRects().length")
+        await page.sees(STOPPED)
         assert hilait.grant(access).state == "Revoked"
 
 
@@ -679,7 +766,7 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
         await runtime.agents.approve(access, permanent=True)
         runtime.agents.create_authorization(runtime.store.agents()[1]["id"], "backup", 1, "None")
         await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
-        await page.sees("Codex · Approved")
+        await page.sees(WORKS)
         runtime.secret_use.approvals["one"] = {"id": "one", "grant": access, "session": hilait.grant(access).session_id, "command": "uptime",
                                                "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
         runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
@@ -692,10 +779,8 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
         await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
         assert not runtime.secret_use.approvals
 
-        await page.click("Revoke", "#agent-strip")
-        await page.sees("Session revoked")
-        await page.click("Revoke authorization")
-        await page.sees("Authorization revoked")
+        await page.click("Stop", "#watch")
+        await page.sees(STOPPED)
         assert [item["profile_id"] for item in runtime.agents.active_authorizations()] == ["backup"]
 
         await page.click("Settings")
@@ -722,7 +807,7 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
-async def test_a_stop_without_an_answer_says_so_until_it_happened(tmp_path, screen):
+async def test_a_stop_without_an_answer_is_sent_until_it_happened(tmp_path, screen):
     async with world(tmp_path, screen) as (hilait, page):
         runtime = hilait.app.state.runtime
         access = await watch(hilait, page)
@@ -730,40 +815,53 @@ async def test_a_stop_without_an_answer_says_so_until_it_happened(tmp_path, scre
             hilait.wire.cut_live()
             await page.sees(LINE, seconds=10)
         hilait.wire.cut()
-        await page.click("Revoke", "#agent-strip")  # on a phone, before the page noticed that the connection is lost
-        await page.sees(LINE, SILENT.format("Revoke"), seconds=14)
-        place = await page.js("""(() => { const text = document.querySelector('#agent-strip [role=alert]').getBoundingClientRect();
-          const buttons = document.querySelector('#agent-strip .actions').getBoundingClientRect();
+        await page.click("Stop", "#watch")  # on a phone, before the page noticed that the connection is lost
+        await page.sees(LINE, RETRY, seconds=14)
+        place = await page.js("""(() => { const text = document.querySelector('#watch [role=alert]').getBoundingClientRect();
+          const buttons = document.querySelector('#watch .actions').getBoundingClientRect();
           return [text.top >= buttons.bottom, document.documentElement.scrollWidth <= innerWidth]; })()""")
         assert place == [True, True]
-        assert await enabled(page, "Revoke")
-        await page.click("Disconnect", ".terminal-top")
-        await page.click("Disconnect", "#modal")
-        await page.sees("Hilait did not answer, so this session may still be open. Press Disconnect again.", seconds=14)
-        assert await enabled(page, "Disconnect")
-        await page.click("Cancel", "#modal")
-        assert hilait.grant(access).state == "Approved"
+        assert await enabled(page, "Stop") and hilait.grant(access).state == "Approved"
+        if screen == "phone":
+            await page.click("Machines", "#session-view")
+            await page.sees(RETRY)  # the list says it too
         hilait.wire.repair()
+        await page.sees(STOPPED)
+        assert hilait.grant(access).state == "Revoked"
         await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
-        await page.sees(SILENT.format("Revoke"))  # the agent still works: a press that was given up does not arrive later
-        await page.click("Pause", "#agent-strip")
-        await page.sees("Codex · Paused")
         assert "did not answer" not in await page.text()
 
         # A way through another server that does not reach Hilait is no answer either.
-        await page.js("""window.fetch = (real => (path, options) => options?.method === 'POST' ? Promise.resolve(new Response('', {status: 502})) : real(path, options))(window.real = window.fetch)""")
-        await page.click("Revoke", "#agent-strip")
-        await page.sees(SILENT.format("Revoke"))
-        # It arrived after all, or somebody else did it: the text goes as soon as the state shows that.
-        runtime.agents.change(hilait.grant(access), "Revoked", "On the computer")
-        await page.sees("Codex · Revoked")
+        access = await watch(hilait, page)
+        lost = """window.fetch = (real => (path, options) => options?.method === 'POST' ? Promise.resolve(new Response('', {status: 502})) : real(path, options))(window.real = window.fetch)"""
+        await page.js(lost)
+        await page.click("Pause", "#watch")
+        await page.sees(PAUSE_AGAIN)
+        # It happened after all, or somebody else did it: the text goes as soon as the state shows that.
+        runtime.agents.change(hilait.grant(access), "Paused", "On the computer")
+        await page.sees(IS_PAUSED)
         assert "did not answer" not in await page.text()
-        await page.click("Disconnect", ".terminal-top")
-        await page.js("window.fetch = () => Promise.reject(new TypeError('Failed to fetch'))")
-        await page.click("Disconnect", "#modal")
-        await page.sees("this session may still be open")
+        await page.click("Stop", "#watch")
+        await page.sees(RETRY)
+        await runtime.agents.stop(hilait.grant(access).agent_id, "web", hilait.grant(access).privilege)
+        await page.sees(STOPPED)
+        assert "did not answer" not in await page.text()
+
+        # A later request of the agent is a new one: nothing of the old press is sent again.
         await page.js("window.fetch = window.real")
-        await runtime.sessions.close(hilait.grant(access).session_id)
+        access = await hilait.ask("Codex")
+        await asyncio.sleep(3)
+        assert hilait.grant(access).state == "Pending"
+
+        # Your own session keeps its Disconnect, with its question.
+        session = await runtime.sessions.open({**runtime.store.profile("web"), "privilege": "legacy"})
+        await page.open(f"{hilait.url}/#watch={session.id}")
+        await page.click("Disconnect", ".terminal-top")
+        await page.js("window.fetch = (real => (path, options) => options?.method === 'DELETE' ? Promise.reject(new TypeError('Failed to fetch')) : real(path, options))(window.real = window.fetch)")
+        await page.click("Disconnect", "#modal")
+        await page.sees("Hilait did not answer, so this session may still be open. Press Disconnect again.")
+        await page.js("window.fetch = window.real")
+        await runtime.sessions.close(session.id)
         await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
 
 
@@ -968,36 +1066,27 @@ async def test_an_answer_that_is_not_from_hilait_is_no_answer(tmp_path, answer, 
         runtime.secret_use.approvals["one"] = {"id": "one", "grant": access, "session": hilait.grant(access).session_id, "command": "uptime",
                                                "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
         await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
-        await page.sees("Codex · Approved", "Secrets · 1")
+        await page.sees(WORKS, "Secrets · 1")
         foreign = FOREIGN % (state_too, answer)
-        for label in ("Pause", "Take over", "Revoke"):
-            await page.js(foreign)
-            await page.click(label, "#agent-strip")
-            await page.sees(SILENT.format(label), "Codex · Approved")
-            await page.js("window.back()")
-        for opens, button, text in (
-                ("#terminal-close", "Disconnect", "Hilait did not answer, so this session may still be open. Press Disconnect again."),
-                ("#agent-strip .actions button", "Revoke", "Hilait did not answer, so this may not have happened. Press Revoke again.")):
-            await page.js(f"document.querySelector({json.dumps(opens)}).click()")
-            await page.js(foreign)
-            await page.click(button, "#modal")
-            await page.sees(text)
-            assert await page.js(DIALOG_OPEN) and "Approval revoked" not in await page.text()
-            await page.js("window.back()")
-            await page.click("Close", "#modal")
+        await page.js(foreign)
+        await page.click("Pause", "#watch")
+        await page.sees(PAUSE_AGAIN, WORKS)
+        await page.js("window.back()")
+        await page.click("Secrets · 1", "#watch")
+        await page.js(foreign)
+        await page.click("Revoke", "#modal")
+        await page.sees("Hilait did not answer, so this may not have happened. Press Revoke again.")
+        assert await page.js(DIALOG_OPEN) and "Approval revoked" not in await page.text()
+        await page.js("window.back()")
+        await page.click("Close", "#modal")
         assert hilait.grant(access).state == "Approved" and runtime.secret_use.approvals
 
-        # The session is revoked, and then the second question gets a foreign answer.
-        await page.click("Revoke", "#agent-strip")
-        await page.sees("Session revoked")
         await page.js(foreign)
-        await page.click("Revoke authorization")
-        await page.sees("Hilait did not answer, so this may not have happened. Press Revoke authorization again.")
-        assert await page.js(DIALOG_OPEN) and "Authorization revoked" not in await page.text()
+        await page.click("Stop", "#watch")
+        await page.sees(RETRY, WORKS)
         assert len(runtime.agents.active_authorizations()) == 1
         await page.js("window.back()")
-        await page.click("Revoke authorization")
-        await page.sees("Authorization revoked")
+        await page.sees(STOPPED)
         assert runtime.agents.active_authorizations() == []
 
 
@@ -1203,14 +1292,17 @@ async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp
         await own_place(".decision fieldset label:last-child span", name)
 
         await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
-        await page.click("Revoke", "#agent-strip")
-        await page.sees("Session revoked")
-        await own_place("#modal .confirm-copy", name, "web-01", "main")
-        await page.click("Keep authorization")
+        await own_place("#watch h1", name, "web-01")
+        await own_place("#working-list strong", name, "web-01")
+        await page.click("Stop", "#watch")
+        await page.sees("It has to ask you again")
+        await own_place("#watch .watch-text", "web-01")
 
         # A press without an answer, after the owner went on to another page: the message that disappears.
         access = await hilait.ask(name)
-        await page.sees("· Approved")
+        await runtime.agents.approve(access)
+        await page.click("Watch", "#working")
+        await page.sees("is working on")
         await page.js(FOREIGN % ("false", PAGE))
-        await page.js("document.querySelector('#agent-strip [data-stops]').click(), document.querySelector('#back-to-list').click()")
+        await page.js("[...document.querySelectorAll('#watch button')].find(b => b.innerText === 'Pause').click(), document.querySelector('#back-to-list').click()")
         await own_place("#toast", name)

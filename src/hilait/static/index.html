@@ -60,6 +60,10 @@
         <p class="waiting-hint">Open a request to read it. Then approve or deny.</p>
         <div id="waiting-list" aria-live="polite"></div>
       </section>
+      <section id="working" class="hidden" aria-labelledby="working-title">
+        <h2 id="working-title">Working now</h2>
+        <div id="working-list"></div>
+      </section>
       <label class="search-label"><span class="sr-only">Search connections</span><input id="search-profiles" type="search" placeholder="Search connections"></label>
       <section id="open-sessions" class="open-sessions hidden" aria-labelledby="open-sessions-title">
         <h2 class="eyebrow" id="open-sessions-title">Open sessions</h2>
@@ -77,8 +81,9 @@
     <main class="main-pane">
       <div id="welcome" class="welcome"><h1 id="welcome-title">Double-click a machine to connect</h1><p id="welcome-copy" class="hidden">Save a machine to start a terminal session.</p><div class="actions"><button id="welcome-new" class="primary hidden">New connection</button><button id="welcome-restore" class="hidden">Restore from a backup</button></div></div>
       <div id="session-view" class="session-view hidden">
-        <div id="agent-strip" class="agent-strip hidden"></div>
-        <div class="terminal-top"><button id="back-to-list" class="icon mobile-only" type="button" aria-label="Back to connections" title="Back to connections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span id="waiting-count" class="waiting-count hidden" aria-hidden="true"></span></button><div class="terminal-title"><strong id="terminal-title"></strong><span id="terminal-subtitle"></span></div><div class="toolbar"><button id="sudo-password" class="hidden" type="button" title="Type this account's saved sudo password at the password prompt">Sudo password</button><button id="files-toggle">Files</button><button id="terminal-close">Disconnect</button></div></div>
+        <button id="back-to-list" class="mobile-only" type="button" aria-label="Machines"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>Machines<span id="waiting-count" class="waiting-count hidden" aria-hidden="true"></span></button>
+        <div id="watch" class="watch hidden"></div>
+        <div id="own-session" class="terminal-top"><div class="terminal-title"><strong id="terminal-title"></strong><span id="terminal-subtitle"></span></div><div class="toolbar"><button id="sudo-password" class="hidden" type="button" title="Type this account's saved sudo password at the password prompt">Sudo password</button><button id="files-toggle">Files</button><button id="terminal-close">Disconnect</button></div></div>
         <div class="terminal-and-files"><div id="terminal" class="terminal"></div><section id="files-pane" class="files-pane hidden"><div class="files-head"><strong>Remote files</strong><button id="files-close" class="text-button" aria-label="Close files">×</button></div><div class="path-row"><input id="files-path" value="/" aria-label="Remote path"><button id="files-refresh" title="Refresh">↻</button></div><div class="file-actions"><button id="files-up">Up</button><button id="files-new-folder">New folder</button><button id="files-new-file">New file</button><button id="files-new-link">New link</button><button id="files-upload">Upload</button><input id="upload-input" type="file" hidden><button id="files-download">Download</button></div><div id="files-list" class="scroll"></div></section></div>
       </div>
     </main>

@@ -228,7 +228,7 @@ def test_phone_session_navigation_is_wired():
     script, page = (root / "app.js").read_text(encoding="utf-8"), (root / "index.html").read_text(encoding="utf-8")
     assert 'id="open-sessions"' in page and 'id="open-session-list"' in page
     for marker in ("function renderOpenSessions()", "function machineSheet(profile, ", "if (open) machineSheet(profile); else connect(profile.id)",
-                   "'+ New session'", "if (narrow())"):
+                   "'+ New session'", "if (narrow() || watched())"):
         assert marker.replace("'+ New session'", "+ New session") in script, marker
 
 

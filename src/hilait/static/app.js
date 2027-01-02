@@ -56,12 +56,12 @@
   }
   // News from Hilait that changes nothing is not drawn again: a tap just then would hit a row that is gone.
   let drawn = '';
-  async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !state.sessions.some(s => s.id === selectedSession)) selectedSession = null; render(); }
+  async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !selectedConnection() && !(watched() && terminal?.sessionId === selectedSession)) selectedSession = null; render(); }
   let failedStatus = '';
   async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { if (error.details?.fingerprint) { showHostKey(error.details, task); return; } toast(error.message, true); status(error.message); failedStatus = error.message; } }
   // ---- Taking access away. These buttons stay on without the live channel, and a press without an answer says so. ----
   const stop = (path, method = 'POST', body = method === 'POST' ? {} : undefined) => api(path, method, body, true);
-  const {write, name} = window.HilaitRequests;
+  const {write, name, target} = window.HilaitRequests;
   const notAnswered = (about, label) => ['Hilait did not answer, so ', ...about, `. Press ${label} again.`];
   async function stopRefused(error) { if (error.status === 401 || error.status === 423) await showSignIn(); else toast(error.message, true); }
   let unseen = null;  // {gone, finish, look} of a press that was not answered, until Hilait shows that it happened
@@ -95,36 +95,131 @@
     confirmDialog(title, message, label, null, null, true, cancelLabel);
     stopButton($('#confirm-action'), {...request, finish: async () => { closeModal(); await after?.(); }});
   }
-  const unanswered = new Map();  // a press in the strip of an agent without an answer: access → {kind, label}
-  const stopHappened = (kind, grant) => kind === 'revoke' ? !['Approved', 'Paused'].includes(grant.state) : grant.state !== 'Approved';
-  const stillWorking = (agent, label) => notAnswered([name(agent), ' may still be working'], label);
-  function paintUnanswered(grant) {
-    const press = unanswered.get(grant.access), line = $('#agent-strip [role="alert"]');
-    line.textContent = ''; if (press) write(line, stillWorking(grant.agent, press.label));
+  const working = grant => ['Approved', 'Paused'].includes(grant.state);
+  const watched = () => selectedSession && state?.grants.find(grant => grant.session === selectedSession);
+  const silent = (agent, next) => ['Hilait did not answer, so ', name(agent), ' may still be working. ', next];
+  const unpaused = new Set();  // the access of each agent for which a press of Pause got no answer
+  // Each Stop that Hilait has not confirmed: agent and account → {grant, ids, text, timer, round, again}. It is sent until it happened.
+  const stops = new Map();
+  const stopKey = grant => [grant.agentId, grant.profile, grant.privilege].join('/');
+  const sameAccount = grant => item => item.agent_id === grant.agentId && item.profile_id === grant.profile && (item.privilege || 'legacy') === grant.privilege;
+  const stopHappened = ({grant, ids}) => !state.grants.some(item => ids.includes(item.access) && working(item)) && !state.authorizations.some(sameAccount(grant));
+  const agentProblem = grant => stops.get(stopKey(grant))?.text || (unpaused.has(grant.access) ? silent(grant.agent, 'Press Pause again.') : '');
+  function stopAgent(grant) {
+    const key = stopKey(grant), press = stops.get(key) || {text: '', round: 0};
+    press.grant = grant; press.ids = state.grants.filter(item => stopKey(item) === key && working(item)).map(item => item.access);
+    stops.set(key, press);
+    return sendStop(key, press);
   }
-  /** While the connection is lost, the strip says which buttons need not wait for it. */
-  function paintStillPossible(grant) {
-    const strip = $('#agent-strip'), buttons = {Approved: 'Pause, Take over, Revoke', Paused: 'Revoke'}[grant?.state];
-    strip.querySelector('.still')?.remove();
-    if (!offline || !buttons) return;
-    const text = document.createElement('p');
-    text.className = 'still';
-    text.textContent = `You can still press ${buttons} and Disconnect. Do not wait for the connection.`;
-    strip.querySelector('.actions').after(text);
+  async function sendStop(key, press) {
+    clearTimeout(press.timer); press.timer = null;
+    const {grant} = press, round = ++press.round;
+    let answer = null, problem = null;
+    try { answer = await stop(`/api/agents/${grant.agentId}/stop`, 'POST', {profile: grant.profile, privilege: grant.privilege}); } catch (error) { problem = error; }
+    if (stops.get(key) !== press) return;
+    if (answer?.stopped === grant.agentId && answer.profile === grant.profile && answer.privilege === grant.privilege) {  // true already, also if the state cannot be read now
+      for (const item of state.grants) if (press.ids.includes(item.access) && working(item)) Object.assign(item, {state: 'Revoked', ending: 'stopped'});
+      state.authorizations = state.authorizations.filter(item => !sameAccount(grant)(item));
+      render(); await refresh().catch(() => {}); return;
+    }
+    if (round !== press.round) return;
+    if (problem?.status === 401 || problem?.status === 423) { press.again = true; await showSignIn(); return; }  // sent after the sign-in
+    if (problem && !problem.offline) { stops.delete(key); render(); toast(problem.message, true); return; }
+    if (!problem) await refresh().catch(() => {});
+    if (stops.get(key) !== press || round !== press.round) return;
+    press.text = silent(grant.agent, 'Trying again…');
+    press.timer = setTimeout(() => sendStop(key, press), TRY_EVERY);
+    render();
   }
-  async function stopAgent({access, agent}, kind, label) {
+  /** Forget what happened, and go on with what has to be sent again. */
+  function seeStops() {
+    for (const access of unpaused) if (state.grants.find(grant => grant.access === access)?.state !== 'Approved') unpaused.delete(access);
+    for (const [key, press] of stops) {
+      if (stopHappened(press)) {
+        clearTimeout(press.timer); stops.delete(key);
+        if (!press.ids.includes(watched()?.access)) toast([name(press.grant.agent), ' is stopped. It has to ask you again before it can use ', ...target(press.grant), '.']);
+      } else if (press.again) { press.again = false; sendStop(key, press); }
+    }
+  }
+  async function pauseAgent({access, agent}) {
     const now = () => state.grants.find(grant => grant.access === access);
     let answer = null, problem = null;
-    try { answer = await stop(`/api/grants/${access}/${kind}`); } catch (error) { problem = error; }
-    const confirmed = answer?.access === access && stopHappened(kind, answer);
-    if (confirmed || problem && !problem.offline) unanswered.delete(access);
-    if (confirmed && now()) Object.assign(now(), answer);  // true already, also if the state cannot be read now
+    try { answer = await stop(`/api/grants/${access}/pause`); } catch (error) { problem = error; }
+    const confirmed = answer?.access === access && answer.state !== 'Approved';
+    if (confirmed || problem && !problem.offline) unpaused.delete(access);
+    if (confirmed && now()) Object.assign(now(), answer);
     if (!problem?.offline) { render(); await refresh().catch(() => {}); }
-    if (confirmed) { if (kind === 'revoke' && answer.authorization) authorizationRemains(answer); return; }
-    if (!now() || stopHappened(kind, now())) return;
+    if (confirmed || now()?.state !== 'Approved') return;
     if (problem && !problem.offline) { await stopRefused(problem); return; }
-    unanswered.set(access, {kind, label});
-    if (selectedConnection()?.id === now().session) paintUnanswered(now()); else toast(stillWorking(agent, label), true);
+    unpaused.add(access); render();
+    if (watched()?.access !== access) toast(silent(agent, 'Press Pause again.'), true);
+  }
+  // ---- Watching: the page of one agent that works, and the list of all of them. ----
+  function agentButton(label, press, cls = '') {
+    const button = document.createElement('button'); button.type = 'button'; button.textContent = label; button.className = cls; button.onclick = press;
+    if (label !== 'Continue' && label !== 'Watch') button.dataset.stops = '';
+    return button;
+  }
+  const stopFor = grant => agentButton('Stop', () => stopAgent(grant), 'danger');
+  let wholePurpose = '';  // the access whose long purpose was opened on a phone
+  function renderWatch(grant) {
+    const box = $('#watch');
+    $('#workspace').classList.toggle('watching', Boolean(grant));
+    box.classList.toggle('hidden', !grant);
+    if (!grant) { box.dataset.drawn = ''; return; }
+    const secrets = working(grant) ? state.secretApprovals.filter(item => item.session === grant.session) : [], problem = agentProblem(grant);
+    const key = JSON.stringify([grant.access, grant.state, grant.ending, secrets, problem, offline]);
+    if (box.dataset.drawn === key) return;  // drawing it again would move what is being read, and take the focus away
+    box.dataset.drawn = key; box.replaceChildren();
+    const add = (tag, cls, parts) => { const el = document.createElement(tag); el.className = cls; write(el, parts); box.append(el); return el; };
+    const agent = name(grant.agent), machine = name(grant.connection);
+    const title = {Approved: [agent, ' is working on ', machine], Paused: [agent, ' is paused on ', machine]}[grant.state]
+      || {finished: [agent, ' is finished'], idle: [agent, ` was stopped after ${grant.idleMinutes} minutes without doing anything`]}[grant.ending] || [agent, ' is stopped'];
+    add('h1', '', title);
+    const text = add('p', 'watch-text', grant.state === 'Approved' ? [visibleText(grant.purpose)] : grant.state === 'Paused' ? ['It cannot do anything until you continue. You can type in the terminal.']
+      : grant.ending === 'stopped' ? ['It has to ask you again before it can use ', ...target(grant), '.'] : []);
+    if (grant.state === 'Approved') {
+      text.tabIndex = 0;
+      const more = agentButton('Show all', () => { wholePurpose = grant.access; text.classList.remove('cut'); more.remove(); text.focus({preventScroll: true}); }, 'show-all');
+      if (wholePurpose !== grant.access) { text.classList.add('cut'); box.append(more); const fits = () => { more.hidden = text.scrollHeight <= text.clientHeight + 1; }; fits(); new ResizeObserver(fits).observe(text); }
+    }
+    const actions = document.createElement('div'); actions.className = 'actions'; box.append(actions);
+    if (!working(grant)) { actions.append(agentButton('Open the log', () => action(() => showLogDetail(grant.access)))); return; }
+    if (secrets.length) actions.append(agentButton(`Secrets · ${secrets.length}`, () => secretApprovals(secrets)));
+    actions.append(grant.state === 'Approved' ? agentButton('Pause', () => pauseAgent(grant)) : agentButton('Continue', () => action(() => api(`/api/grants/${grant.access}/continue`, 'POST', {}))), stopFor(grant));
+    if (offline) add('p', 'still', [`You can still press ${grant.state === 'Approved' ? 'Pause and ' : ''}Stop. Do not wait for the connection.`]);
+    add('p', 'form-error', problem || []).setAttribute('role', 'alert');
+  }
+  function renderWorking() {
+    const list = $('#working-list'), rows = state.grants.filter(grant => working(grant) && state.sessions.some(item => item.id === grant.session));
+    $('#working').classList.toggle('hidden', !rows.length);
+    const key = JSON.stringify(rows.map(grant => [grant.access, grant.state, agentProblem(grant), grant.session === selectedSession]));
+    if (list.dataset.drawn === key) return;
+    list.dataset.drawn = key; list.replaceChildren();
+    for (const grant of rows) {
+      const session = state.sessions.find(item => item.id === grant.session), row = document.createElement('div'), about = document.createElement('div'), problem = document.createElement('p');
+      row.className = 'working-agent' + (grant.session === selectedSession ? ' selected' : '');
+      write(about.appendChild(document.createElement('strong')), [name(grant.agent), ' on ', name(grant.connection)]);
+      write(about.appendChild(document.createElement('small')), grant.state === 'Paused' ? ['Paused'] : [name(grant.account), ` · since ${sessionTime(session)}`]);
+      problem.className = 'form-error'; problem.setAttribute('role', 'alert'); write(problem, agentProblem(grant) || []);
+      row.append(about, agentButton('Watch', () => openSession(session)), stopFor(grant), problem); list.append(row);
+    }
+  }
+  /** What Hilait did for the agent beside the terminal, drawn into it. Nothing in `item` can send a control character. */
+  const DONE = {list: 'Listed', stat: 'Looked at', read: 'Read', write: 'Wrote', mkdir: 'Created', symlink: 'Created the link', rename: 'Renamed', delete: 'Deleted', chmod: 'Changed the permissions of', copy: 'Copied'};
+  function drawNote(view, item) {
+    const lines = text => '\x1b[0m\x1b(B\x0f\x1b[33m' + text.split('\n').map(line => `\u2502 ${line}\r\n`).join('') + '\x1b[0m';
+    const shown = text => visibleText(text, true).replaceAll('\t', '    ');
+    let text;
+    if (item.type === 'command') {
+      const what = item.secrets.length ? item.secrets.join(', ') + (item.sudo ? ' with sudo' : '') : 'Sudo';
+      text = '\r\n' + lines(`${what}${item.approvedUtc ? `, approved by you at ${new Date(item.approvedUtc).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : ''}\n${shown(item.command)}\nRunning…`);
+    } else if (item.type === 'result') {
+      // "Running…" becomes the result, if nothing was printed since.
+      text = (view.running ? '\x1b[1A\x1b[2K' : '\r\n') + lines(item.exitCode === 0 ? 'Finished without an error' : `Ended with ${item.exitCode === null ? 'an error' : `error ${item.exitCode}`}`);
+    } else text = '\r\n' + lines(`${DONE[item.action] || item.action} ${shown(item.path)}${item.destination ? ` to ${shown(item.destination)}` : ''}`);
+    view.running = item.type === 'command';
+    view.term.write(text, () => view.updateCaret());
   }
   let modalReturnFocus = null;
   function openModal(markup, narrow = false, size = '') { unseen = null; const modal = $('#modal'); if ($('#modal-backdrop').classList.contains('hidden')) modalReturnFocus = document.activeElement; modal.innerHTML = markup; modal.className = 'modal' + (narrow ? ' narrow' : '') + (size ? ' ' + size : ''); modal.tabIndex = -1; $('#modal-backdrop').classList.remove('hidden'); document.body.classList.add('modal-open'); modal.scrollTop = 0; modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal)); requestAnimationFrame(() => { const field = modal.querySelector('.decision-body') || modal.querySelector('input:not([type="hidden"]):not([type="checkbox"]), textarea'); (field && !matchMedia('(pointer: coarse)').matches ? field : modal).focus({preventScroll: true}); }); }
@@ -152,24 +247,24 @@
   function menu(items, x, y) { contextMenu?.remove(); contextMenu = document.createElement('div'); contextMenu.className = 'context-menu'; contextMenu.style.left = Math.min(x, innerWidth - 220) + 'px'; contextMenu.style.top = Math.min(y, innerHeight - 230) + 'px'; for (const [label, callback] of items) { const button = document.createElement('button'); button.textContent = label; button.onclick = () => { contextMenu.remove(); contextMenu = null; callback(); }; contextMenu.appendChild(button); } document.body.appendChild(contextMenu); }
   document.addEventListener('click', event => { if (contextMenu && !contextMenu.contains(event.target)) { contextMenu.remove(); contextMenu = null; } });
 
-  // While a button in the strip of an agent is pressed, nothing is drawn: a new button, or one that moved, would not get the press.
+  // While a button of an agent is pressed, nothing is drawn: a new button, or one that moved, would not get the press.
   // The click ends it. Some presses never get one, and some never get an end: then it is drawn a little later.
   let pressed = null;
   function pressBegins(event) { clearTimeout(pressed?.timer); pressed = {pointer: event.pointerId, waiting: pressed?.waiting, timer: setTimeout(pressEnds, 10000)}; }
   function pressReleased(event) { if (pressed && pressed.pointer === event.pointerId) { clearTimeout(pressed.timer); pressed.timer = setTimeout(pressEnds, 500); } }
   function pressEnds() { if (!pressed) return; const {timer, waiting} = pressed; clearTimeout(timer); pressed = null; if (waiting) render(); }
-  $('#agent-strip').addEventListener('pointerdown', event => { if (event.target.closest('button')) pressBegins(event); });
-  $('#agent-strip').addEventListener('keydown', event => { if (event.key === ' ' && !event.repeat && event.target.closest('button')) pressBegins(event); });
+  const agentPress = event => event.target.closest?.('#watch button, #working button');
+  document.addEventListener('pointerdown', event => { if (agentPress(event)) pressBegins(event); });
+  document.addEventListener('keydown', event => { if (event.key === ' ' && !event.repeat && agentPress(event)) pressBegins(event); });
   for (const end of ['pointerup', 'pointercancel', 'keyup']) document.addEventListener(end, pressReleased);
   document.addEventListener('click', pressEnds);  // after the button itself has got it
   function render() {
     if (logsPage) return;
     if (pressed) { pressed.waiting = true; return; }
     drawn = JSON.stringify(state);
-    for (const [access, {kind}] of unanswered) { const grant = state.grants.find(item => item.access === access); if (!grant || stopHappened(kind, grant)) unanswered.delete(access); }
-    seeUnseen();
-    renderMachines(); renderOpenSessions(); renderSessions(); renderSelected();
-    $('#workspace').dataset.view = selectedConnection() ? 'session' : state.profiles.length ? 'list' : 'welcome';
+    seeStops(); seeUnseen();
+    renderMachines(); renderWorking(); renderOpenSessions(); renderSessions(); renderSelected();
+    $('#workspace').dataset.view = selectedConnection() || watched() ? 'session' : state.profiles.length ? 'list' : 'welcome';
     renderWaiting();
     const hasProfiles = state.profiles.length > 0;
     $('#welcome-title').textContent = hasProfiles ? (touch() ? 'Tap a machine to connect' : 'Double-click a machine to connect') : 'Add a connection';
@@ -257,7 +352,7 @@
       row.onclick = () => { if (profile.check !== 'ready' && !open) { machineSheet(profile); return; } if (touch()) { if (open) machineSheet(profile); else connect(profile.id); return; } selectedProfile = profile.id; selectedSession = state.sessions.filter(s => s.profile === profile.id).at(-1)?.id || null; list.querySelectorAll('.machine').forEach(item => item.classList.toggle('selected', item === row)); renderSessions(); renderSelected(); };
       row.ondblclick = () => { if (profile.check === 'ready') connect(profile.id); };
       row.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); const existing=state.sessions.filter(item=>item.profile===profile.id).at(-1); if (existing) { selectedProfile=profile.id; selectedSession=existing.id; render(); } else if (profile.check !== 'ready') machineSheet(profile); else connect(profile.id); } else if (event.key === ' ') { event.preventDefault(); row.click(); } };
-      row.oncontextmenu = event => { event.preventDefault(); selectedProfile = profile.id; render(); menu([...(state.sessions.some(item=>item.profile===profile.id) ? [["Disconnect", () => disconnect(state.sessions.filter(item=>item.profile===profile.id).at(-1).id)], ["New session", () => connect(profile.id)]] : [["Connect", () => connect(profile.id)]]), ["Open in Files", () => { const found = state.sessions.find(s => s.profile === profile.id); if (found) { selectedSession = found.id; render(); showFiles(); } else connect(profile.id); }], ["Edit connection", () => profileDialog(profile)], ...(state.groups.length ? [["Move to group", () => moveDialog(profile)]] : []), ["Delete connection", () => deleteProfile(profile)]], event.clientX, event.clientY); };
+      row.oncontextmenu = event => { event.preventDefault(); selectedProfile = profile.id; render(); menu([...(state.sessions.some(item=>item.profile===profile.id) ? [endItem(state.sessions.filter(item=>item.profile===profile.id).at(-1)), ["New session", () => connect(profile.id)]] : [["Connect", () => connect(profile.id)]]), ["Open in Files", () => { const found = state.sessions.find(s => s.profile === profile.id && !s.grant); if (found) { selectedSession = found.id; render(); showFiles(); } else connect(profile.id); }], ["Edit connection", () => profileDialog(profile)], ...(state.groups.length ? [["Move to group", () => moveDialog(profile)]] : []), ["Delete connection", () => deleteProfile(profile)]], event.clientX, event.clientY); };
       row.ondragstart = event => { draggedMachine = profile; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', profile.id); dragPlaceholder = document.createElement('div'); dragPlaceholder.className = 'machine-placeholder'; dragPlaceholder.textContent = profile.name; requestAnimationFrame(() => { row.classList.add('dragging'); row.after(dragPlaceholder); if (state.groups.length && !list.querySelector('.group-heading[data-group=""]')) list.appendChild(groupHeading({id: '', name: 'No group'}, [], false, '')); }); };
       row.ondragover = event => { if (!draggedMachine || draggedMachine.id === profile.id) return; event.preventDefault(); const before = event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2; row.parentNode.insertBefore(dragPlaceholder, before ? row : row.nextSibling); };
       row.ondragend = () => { draggedMachine = null; dragPlaceholder?.remove(); dragPlaceholder = null; row.classList.remove('dragging'); renderMachines(); };
@@ -270,7 +365,7 @@
     return row;
   }
   function renderOpenSessions() {
-    const sessions = [...state.sessions].sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
+    const sessions = state.sessions.filter(session => !session.grant).sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
     $('#open-sessions').classList.toggle('hidden', sessions.length === 0);
     const list = $('#open-session-list'); list.innerHTML = '';
     for (const session of sessions) list.appendChild(sessionRow(session, true));
@@ -317,7 +412,7 @@
     const items = window.HilaitRequests.waiting(state), list = $('#waiting-list');
     $('#waiting').classList.toggle('hidden', items.length === 0);
     const count = $('#waiting-count'); count.classList.toggle('hidden', items.length === 0); count.textContent = items.length;
-    $('#back-to-list').setAttribute('aria-label', 'Back to connections' + (items.length ? ` · Waiting for you: ${items.length}` : ''));
+    $('#back-to-list').setAttribute('aria-label', 'Machines' + (items.length ? ` · Waiting for you: ${items.length}` : ''));
     const shown = JSON.stringify(items.map(item => [item.id, item.parts, window.HilaitRequests.asked(item.since)]));
     if (list.dataset.shown === shown) return;  // drawing it again would take the focus away
     const focused = document.activeElement?.dataset?.waiting;
@@ -330,30 +425,21 @@
     const sessions = sessionsFor(selectedProfile);
     $('#workspace').classList.toggle('no-sessions', sessions.length === 0);
     $('#workspace').classList.toggle('single-session', sessions.length <= 1);
-    for (const session of sessions) { const row = document.createElement('div'); row.className = 'session-row' + (selectedSession === session.id ? ' selected' : ''); row.tabIndex = 0; row.setAttribute('role','button'); row.innerHTML = `<strong>${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}</small><small class="session-purpose" title="${agentText(session.purpose)}">${agentText(session.purpose)}</small>`; row.onclick = () => { selectedSession = session.id; render(); }; row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSession = session.id; render(); } }; row.oncontextmenu = event => { event.preventDefault(); menu([["Open files", () => { selectedSession = session.id; render(); showFiles(); }], ["Disconnect", () => disconnect(session.id)]], event.clientX, event.clientY); }; list.appendChild(row); }
+    for (const session of sessions) { const row = document.createElement('div'); row.className = 'session-row' + (selectedSession === session.id ? ' selected' : ''); row.tabIndex = 0; row.setAttribute('role','button'); row.innerHTML = `<strong>${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}</small><small class="session-purpose" title="${agentText(session.purpose)}">${agentText(session.purpose)}</small>`; row.onclick = () => { selectedSession = session.id; render(); }; row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSession = session.id; render(); } }; row.oncontextmenu = event => { event.preventDefault(); menu([...(session.grant ? [] : [["Open files", () => { selectedSession = session.id; render(); showFiles(); }]]), endItem(session)], event.clientX, event.clientY); }; list.appendChild(row); }
     if (sessions.length) { const add = document.createElement('button'); add.type = 'button'; add.className = 'session-row new-session'; add.innerHTML = '<strong>+ New session</strong><small>Another terminal on this machine</small>'; add.onclick = () => connect(selectedProfile); list.appendChild(add); }
   }
-  // Revoke stops the session at once; a standing authorization would still approve the agent's next request.
-  function authorizationRemains(grant) {
-    const {id, permanent, expires_utc: expires} = grant.authorization;
-    const lasts = permanent ? 'has no end date' : `lasts until ${new Date(expires).toLocaleString()}`;
-    stopDialog('Session revoked', [name(grant.agent), ' can still open new sessions on ', name(grant.connection), ' (', name(grant.account || tierLabel(grant.privilege)), `) without asking you. Its authorization ${lasts}. Revoking it also ends any other sessions it allows.`],
-      'Revoke authorization', {path: `/api/authorizations/${id}/revoke`, gone: () => !state.authorizations.some(item => item.id === id)}, () => toast('Authorization revoked'), 'Keep authorization');
-  }
   function renderSelected() {
-    const session = selectedConnection();
-    $('#welcome').classList.toggle('hidden', !!session); $('#session-view').classList.toggle('hidden', !session);
-    if (!session) { if (terminalSocket) { terminalSocket.close(); terminalSocket = null; } if (terminal) { terminal.dispose(); terminal = null; } return; }
+    const session = selectedConnection(), grant = watched();
+    $('#welcome').classList.toggle('hidden', Boolean(session || grant)); $('#session-view').classList.toggle('hidden', !session && !grant);
+    renderWatch(grant);
+    if (!session) { terminalSocket?.close(); terminalSocket = null; if (!grant) { terminal?.dispose(); terminal = null; } else terminal?.type(false); return; }
+    $('#own-session').classList.toggle('hidden', Boolean(grant));
+    if (grant) $('#files-pane').classList.add('hidden');
     $('#terminal-title').textContent = session.connection + ' · ' + (session.account || tierLabel(session.privilege)) + ' · ' + session.id.slice(0,6);
     $('#terminal-subtitle').textContent = session.owner + ' · ' + session.purpose;
-    const grant = state.grants.find(g => g.session === session.id);
-    const strip = $('#agent-strip'); strip.classList.toggle('hidden', !grant);
-    if (grant) { strip.innerHTML = `<span>${agentText(grant.agent)} · ${escaped(grant.state)}</span><div class="actions"></div><p class="form-error" role="alert"></p>`; const actions = strip.querySelector('.actions'); for (const [label, kind] of [['Pause','pause'], ['Take over','takeover'], ['Resume','resume'], ['Revoke','revoke']]) { if (kind === 'resume' && grant.state !== 'Paused' || ['pause','takeover'].includes(kind) && grant.state !== 'Approved' || kind === 'revoke' && ['Revoked','Closed'].includes(grant.state)) continue; const button = document.createElement('button'); button.textContent = label; if (kind === 'resume') button.onclick = () => action(() => api(`/api/grants/${grant.access}/resume`, 'POST', {})); else { button.dataset.stops = ''; button.onclick = () => stopAgent(grant, kind, label); } actions.appendChild(button); }
-      const approvals = state.secretApprovals.filter(item => item.session === session.id);
-      if (approvals.length) { const button = document.createElement('button'); button.textContent = `Secrets · ${approvals.length}`; button.dataset.stops = ''; button.onclick = () => secretApprovals(approvals); actions.prepend(button); }
-      paintUnanswered(grant); paintStillPossible(grant); }
     $('#sudo-password').classList.toggle('hidden', !session.sudoPassword);
     if (!terminal || terminal.sessionId !== session.id) openTerminal(session.id);
+    terminal.type(!grant || grant.state === 'Paused');
     if (!offline && !$('#files-pane').classList.contains('hidden')) loadFiles();
   }
   // Generated sudo passwords are known only to Hilait, so it types them for you at sudo's prompt
@@ -372,12 +458,13 @@
     const profileId = state.sessions.find(item=>item.id===sessionId)?.profile;
     const platform = state.profiles.find(item=>item.id===profileId)?.platform;
     const current = new window.HilaitTerminal($('#terminal'),platform); current.sessionId = sessionId; terminal = current;
+    current.type = can => { current.term.options.disableStdin = !can; };
     await current.ready;
     if (terminal !== current || selectedSession !== sessionId) return;
     const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/terminal/${sessionId}`;
     const socket = new WebSocket(url); terminalSocket = socket;
-    socket.onopen = () => { socket.send(JSON.stringify({type:'auth', token})); current.fit(); current.focus(); socket.send(JSON.stringify({type:'resize', columns:current.columns(), rows:current.rows()})); };
-    socket.onmessage = event => { if (terminal !== current) return; const item = JSON.parse(event.data); if (item.type === 'output') current.write(item.base64); else if (item.type === 'reset') current.write('G2M=')/* full terminal reset: the whole buffer follows */; else if (item.type === 'screen_request') socket.send(JSON.stringify({type:'screen_response', id:item.id, screen:current.screen()})); else if (item.type === 'closed') refresh(); };
+    socket.onopen = () => { socket.send(JSON.stringify({type:'auth', token})); current.fit(); if (!current.term.options.disableStdin) current.focus(); socket.send(JSON.stringify({type:'resize', columns:current.columns(), rows:current.rows()})); };
+    socket.onmessage = event => { if (terminal !== current) return; const item = JSON.parse(event.data); if (item.type === 'output') { current.running = false; current.write(item.base64); } else if (['command', 'result', 'file'].includes(item.type)) drawNote(current, item); else if (item.type === 'reset') (current.running = false, current.write('G2M='))/* full terminal reset: the whole buffer follows */; else if (item.type === 'screen_request') socket.send(JSON.stringify({type:'screen_response', id:item.id, screen:current.screen()})); else if (item.type === 'closed') refresh(); };
     current.onInput = data => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'input', text:data})); };
     current.onBinary = base64 => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'input', base64})); };
     current.onResize = (columns, rows) => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'resize', columns, rows})); };
@@ -482,6 +569,8 @@
     };
     form.onsubmit = event => { event.preventDefault(); if (form.reportValidity()) openSession(); };
   }
+  /** The entry of a menu that ends this session. */
+  function endItem(session) { const grant = state.grants.find(item => item.access === session.grant); return grant ? ['Stop', () => stopAgent(grant)] : ['Disconnect', () => disconnect(session.id)]; }
   function disconnect(sessionId) { stopDialog('Disconnect session', 'A running foreground command or file operation may be interrupted.', 'Disconnect', {path: `/api/sessions/${sessionId}`, method: 'DELETE', about: ['this session may still be open'], gone: () => !state.sessions.some(item => item.id === sessionId)}); }
   function deleteProfile(profile) { stopDialog('Delete ' + profile.name, 'Saved credentials and permissions for this machine will be removed.', 'Delete connection', {path: `/api/profiles/${profile.id}`, method: 'DELETE', gone: () => !state.profiles.some(item => item.id === profile.id)}); }
   /** The one question about a fingerprint. Approving a request never asks it. */
@@ -1637,7 +1726,7 @@
   // ---- The connection to Hilait. Only an answer counts: on a phone that was asleep, a dead socket still looks open. ----
   const ANSWER_WITHIN = 4000, ASK_EVERY = 4000, TRY_EVERY = 1500;
   // What sends something is off without a connection. What takes access away never is: [data-stops] and Disconnect.
-  const SENDS = ['.primary', '.danger', '[type="submit"]', '.agent-strip button', '#sudo-password', '.new-session', '.waiting-request'].map(part => `${part}:not(:disabled):not([data-stops]):not(.update-overlay *)`).join(',');
+  const SENDS = ['.primary', '.danger', '[type="submit"]', '#watch button', '#sudo-password', '.new-session', '.waiting-request'].map(part => `${part}:not(:disabled):not([data-stops]):not(.update-overlay *)`).join(',');
   let offline = false, heartbeat = null;
   function switchOff() { document.querySelectorAll(SENDS).forEach(button => { button.disabled = true; button.dataset.offline = ''; }); }
   const buttonsWhileOffline = new MutationObserver(switchOff);
@@ -1648,7 +1737,7 @@
     if (offline === now) return;
     offline = now;
     $('#connection-lost').classList.toggle('hidden', !now); measureLine();
-    paintStillPossible(state?.grants.find(grant => grant.session === selectedConnection()?.id));
+    if (pressed) pressed.waiting = true; else if (state && !logsPage) renderWatch(watched());
     if (now) { status(''); switchOff(); buttonsWhileOffline.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']}); return; }
     buttonsWhileOffline.disconnect(); status('Ready');
     document.querySelectorAll('[data-offline]').forEach(button => { button.disabled = false; delete button.dataset.offline; });
@@ -1680,8 +1769,9 @@
       if (data.type === 'pong') return;
       if (data.type === 'state') {
         const back = offline; setOffline(false); state = data.state;
-        if (back && terminal) { terminalSocket?.close(); terminal.sessionId = null; }  // its connection is gone too: open it again
+        if (back && selectedConnection() && terminal) { terminalSocket?.close(); terminal.sessionId = null; }  // its connection is gone too: open it again
         if (back || JSON.stringify(state) !== drawn) render();
+        if (back) for (const [key, press] of stops) sendStop(key, press);
         return;
       }
       try { await onEvent(data); } catch (error) { if (error.status === 401 || error.status === 423) await showSignIn(); else if (!error.offline) throw error; }
@@ -1697,8 +1787,9 @@
     if (data.type === 'secrets' && $('#modal .settings-nav button[data-tab="secrets"]')?.classList.contains('active')) settingsTab('secrets');
     if (data.type.startsWith('agent_token_') && $('#modal .settings-nav button[data-tab="agents"]')?.classList.contains('active')) settingsTab('agents');
     // On a phone only one pane shows, so never switch away from what the user is looking at; the session
-    // appears under Open sessions instead. Wider layouts keep following new sessions as before.
-    const follow = (profile, session, label) => { if (narrow()) { if (session !== selectedSession) status(`${label} · see Open sessions`); return; } selectedProfile = profile; selectedSession = session; render(); };
+    // appears under Working now or Open sessions instead. Wider layouts keep following new sessions as before.
+    // Nor away from an agent: the next press of Stop would be meant for that one.
+    const follow = (profile, session, label) => { if (narrow() || watched()) { if (session !== selectedSession) status(label); return; } selectedProfile = profile; selectedSession = session; render(); };
     if (data.type === 'session_opened') follow(data.profile, data.session, 'Session opened');
     if (data.type === 'access' && data.grant.state === 'Approved' && data.grant.session) follow(data.grant.profile, data.grant.session, `${data.grant.agent} connected to ${data.grant.connection}`);
   }

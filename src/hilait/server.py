@@ -199,7 +199,8 @@ class Runtime:
                         "lastSeenUtc": self.agents_seen.get(agent["id"])}
                        for agent in self.store.agents()],
             "tokenRequests": self.enrollment.pending(),
-            "grants": [grant.public() for grant in self.agents.grants.values()],
+            "grants": [{**grant.public(), "ending": grant.ending(), "idleMinutes": grant.idle_minutes}
+                       for grant in self.agents.grants.values()],
             "authorizations": self.agents.active_authorizations(),
             "reviewSettings": self.reviewer.public_settings(),
             "sudoRequests": [data for data, future in self.sudo_requests.values() if not future.done()],
@@ -1274,6 +1275,9 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.delete("/api/sessions/{session_id}", dependencies=[Depends(admin)])
     async def close_session(session_id: str):
+        session = runtime.sessions.sessions.get(session_id)
+        if session and (grant := runtime.agents.grants.get(session.grant_id)):
+            await runtime.agents.stop(grant.agent_id, grant.profile_id, grant.privilege)
         await runtime.sessions.close(session_id)
         return {"closed": session_id}
 
@@ -1381,6 +1385,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.audit.write("agent_permissions_changed", {"agentId": agent_id},
                             {"accounts": sorted(permitted), "connections": sorted(selected), "elevated_connections": sorted(elevated)})
         return {"connection_ids": sorted(selected), "elevated_connection_ids": sorted(elevated)}
+
+    @app.post("/api/agents/{agent_id}/stop", dependencies=[Depends(admin)])
+    async def stop_agent(agent_id: str, payload: dict):
+        """The one Stop: the agent has to ask again before it can use this account."""
+        profile_id, privilege = str(payload.get("profile", "")), str(payload.get("privilege", ""))
+        await runtime.agents.stop(agent_id, profile_id, privilege)
+        return {"stopped": agent_id, "profile": profile_id, "privilege": privilege}
 
     @app.post("/api/agents/{agent_id}/revoke", dependencies=[Depends(admin)])
     async def revoke_agent(agent_id: str):
@@ -1504,26 +1515,14 @@ def create_app(root: Path | None = None) -> FastAPI:
             if grant.state != "Pending" or grant.id in runtime.agents.approving:
                 raise ValueError("Pending request not found.")
             runtime.agents.change(grant, "Denied", "Connection request rejected by user")
-        elif action in {"pause", "takeover"} and grant.state not in {"Approved", "Paused"}:
-            raise ValueError("Only active access can be paused.")
-        elif action == "resume" and (grant.state != "Paused" or not grant.session_id):
-            raise ValueError("Only paused access can be resumed.")
         elif action == "pause":
+            if grant.state not in {"Approved", "Paused"}:
+                raise ValueError("Only active access can be paused.")
             runtime.agents.change(grant, "Paused", "Paused by user")
-        elif action == "takeover":
-            grant.human_controlled = True
-            runtime.agents.change(grant, "Paused", "Human took over terminal")
-        elif action == "resume":
-            grant.human_controlled = False
-            runtime.agents.change(grant, "Approved", "Resumed by user")
-        elif action == "revoke":
-            runtime.agents.change(grant, "Revoked", "Revoked by user")
-            if grant.session_id and grant.session_id in runtime.sessions.sessions:
-                await runtime.sessions.close(grant.session_id, "Agent access revoked by user")
-            # Revoking ends this session only. Report an authorization that would let the agent straight back in.
-            authorization = runtime.agents.active_authorization(grant.agent_id, grant.profile_id, grant.privilege)
-            return {**grant.public(), "authorization": authorization and {
-                key: authorization.get(key) for key in ("id", "expires_utc", "permanent")}}
+        elif action == "continue":
+            if grant.state != "Paused" or not grant.session_id:
+                raise ValueError("Only paused access can be continued.")
+            runtime.agents.change(grant, "Approved", "Continued by user")
         else:
             raise ValueError("Unknown access action.")
         return grant.public()
@@ -1897,7 +1896,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             return
         queue: asyncio.Queue = asyncio.Queue()
         session.listeners.add(queue)
-        await websocket.send_json({"type": "output", **session.read()})
+        for item in session.replay():
+            await websocket.send_json(item)
         async def outgoing():
             while True:
                 try:
@@ -1911,7 +1911,8 @@ def create_app(root: Path | None = None) -> FastAPI:
                     continue
                 if isinstance(item, dict) and item.get("type") == "resync":
                     await websocket.send_json({"type": "reset"})
-                    await websocket.send_json({"type": "output", **session.read()})
+                    for part in session.replay():
+                        await websocket.send_json(part)
                     continue
                 await websocket.send_json({"type": "output", "base64": base64.b64encode(item).decode()} if isinstance(item, bytes) else item)
         task = asyncio.create_task(outgoing())
@@ -1922,7 +1923,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                     await websocket.close(code=4401)
                     break
                 kind = item.get("type")
-                if kind == "input":
+                if kind == "input" and _terminal_input(runtime, session):
                     data = base64.b64decode(item["base64"]) if "base64" in item else item.get("text", "").encode()
                     await runtime.sessions.write(session_id, data, human=True)
                 elif kind == "resize":
@@ -1938,6 +1939,12 @@ def create_app(root: Path | None = None) -> FastAPI:
             session.listeners.discard(queue)
 
     return app
+
+
+def _terminal_input(runtime: Runtime, session) -> bool:
+    """Whether the owner may type: in an own session, and in that of an agent only while it is paused."""
+    grant = runtime.agents.grants.get(session.grant_id)
+    return session.grant_id is None or bool(grant) and grant.state == "Paused"
 
 
 def _valid_socket(websocket: WebSocket, runtime: Runtime, token: str) -> bool:
@@ -2005,6 +2012,11 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
         session_id = grant.session_id
         if not session_id:
             raise PermissionError("Approved SSH session is closed.")
+        watched = sessions.get(session_id)
+
+        def note_file(action: str, destination: str | None) -> None:
+            watched.note({"type": "file", "action": action, "path": runtime.hiding.text(payload["path"]),
+                          "destination": destination and runtime.hiding.text(destination)})
         if tool == "terminal_write":
             if (payload.get("text") is None) == (payload.get("base64") is None):
                 raise ValueError("Supply exactly one of text or base64.")
@@ -2018,9 +2030,11 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
         if tool == "terminal_screen":
             return await sessions.screen(session_id)
         if tool == "files":
-            return await files.operate(session_id, payload["action"].lower(), payload["path"], for_agent=True,
+            result = await files.operate(session_id, payload["action"].lower(), payload["path"], for_agent=True,
                                        guard=lambda: agents.owned(identity, grant.id, active=True, files=True),
                                        **{k: v for k, v in payload.items() if k not in {"access", "action", "path", "for_agent", "guard"}})
+            note_file(payload["action"].lower(), payload.get("destination"))
+            return result
         if tool == "copy":
             target_id = None
             if payload.get("direction") == "remote":
@@ -2032,11 +2046,13 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
                 agents.owned(identity, grant.id, active=True, files=True,
                              local=payload["direction"] in {"upload", "download"})
                 if payload["direction"] == "remote":
-                    other = agents.owned(identity, payload.get("destinationAccess") or grant.id, active=True, files=True)
-                    if other.privilege != grant.privilege:
+                    target = agents.owned(identity, payload.get("destinationAccess") or grant.id, active=True, files=True)
+                    if target.privilege != grant.privilege:
                         raise PermissionError("Cross-tier copies require a separate human-controlled transfer.")
-            return await files.copy(session_id, payload["direction"], payload["path"], payload["destination"],
+            result = await files.copy(session_id, payload["direction"], payload["path"], payload["destination"],
                                     destination_id=target_id, local_folder=grant.local_folder, guard=copy_guard)
+            note_file("copy", other.connection if payload["direction"] == "remote" else payload["destination"])
+            return result
         if tool == "request_sudo":
             return await _sudo(runtime, grant, payload["command"], one_line(runtime.hiding, payload["reason"]))
         if tool == "use_secret":
@@ -2097,12 +2113,18 @@ async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason
         runtime.sudo_consents.add(consent_key)
     runtime.audit.write("sudo_requested", grant.context(), {"command": command, "reason": reason})
     session = runtime.sessions.get(grant.session_id)
-    exit_code, output, truncated = await asyncio.to_thread(remote_exec.sudo, session.client.get_transport(), command, password)
+    session.note({"type": "command", "command": runtime.hiding.text(command), "sudo": True, "secrets": [],
+                  "approvedUtc": utc_now() if ask else None})
+    exit_code = None
+    try:
+        exit_code, output, truncated = await asyncio.to_thread(remote_exec.sudo, session.client.get_transport(), command, password)
+    finally:
+        session.note({"type": "result", "exitCode": exit_code})
     # Where the output was cut off, the beginning of a secret may stand alone: leave that piece out.
     output = runtime.hiding.stream().feed(output, last=not truncated)
     runtime.audit.write("sudo_output", grant.context(), {"exitCode": exit_code, "truncated": truncated,
                                                          "base64": base64.b64encode(output).decode()})
-    session.append(output)
+    session.append(output.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
     return {"exitCode": exit_code, "output": output.decode("utf-8", "replace"), "truncated": truncated, "cancelled": False}
 
 
