@@ -1377,6 +1377,7 @@
     if(event.kind==='terminal_input_sent')return 'Terminal input · '+visibleText(logTerminalText(logBytes(data.base64)).trim().split('\n')[0].slice(0,100),true);
     if(event.kind==='sudo_requested')return 'Sudo · '+visibleText(String(data.command||'').slice(0,100),true);
     if(event.kind==='secret_used')return 'Command with '+(data.secrets||[]).join(', ')+' · '+visibleText(String(data.command||'').slice(0,100),true);
+    if(event.kind==='command_refused')return 'Refused by Hilait · '+visibleText(String(data.command||'').slice(0,100),true);
     if(event.kind==='secret_output')return 'Result with '+(data.secrets||[]).join(', ');
     if(event.kind==='file_request'||event.kind==='file_result'||event.kind==='file_error')return 'File '+(data.action||'operation')+' · '+(data.path||'');
     if(event.kind==='copy_completed')return 'File transfer · '+(data.path||'');
@@ -1427,6 +1428,9 @@
         precedingOutput='';
       }else if(event.kind==='sudo_requested'){
         rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo requested · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre>${data.reason?`<p>${agentText(data.reason)}</p>`:''}</section>`);
+      }else if(event.kind==='command_refused'){
+        const title=data.secrets?`use of ${agentText(data.secrets.join(', '))}${data.sudo?' · sudo':''}`:'sudo command';
+        rows.push(`<section class="log-entry operation failed" data-sequence="${sequence}"><div class="log-entry-head"><span>Refused by Hilait: ${title} · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre><p>This did not run, and you were not asked. The command contains characters that can be misread. They are shown as codes, such as [U+FF03].</p>${data.reason?`<p>Reason given by the agent: ${agentText(data.reason)}</p>`:''}</section>`);
       }else if(event.kind==='secret_requested'||event.kind==='secret_used'||event.kind==='secret_rejected'){
         const title={secret_requested:'Asked to use',secret_used:'Command with',secret_rejected:'Rejected: use of'}[event.kind];
         rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>${title} ${escaped((data.secrets||[]).join(', '))}${data.sudo?' · sudo':''} · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre>${event.kind==='secret_requested'?`<p>${agentText(data.purpose||'')}</p>`:''}</section>`);
