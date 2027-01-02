@@ -2,6 +2,23 @@
   "repo": "hilait-dev/Hilait",
   "releases": [
     {
+      "version": "1.4.0",
+      "date": "2027-01-02",
+      "commit": "",
+      "notes": [
+        "Hilait is simple again, with four places: Machines, Agents, Log and Settings. Adding a machine or an account is one page, and Check and save tries the login first. Connecting an agent is one page too. An account is now called by its username on the machine, and agents see it. An agent that still uses an old name gets the same account as before, or is told how to ask.",
+        "Stop ends the work of an agent at once, and it has to ask you again. The log says how each session ended, and shows every copy of files from its start to its end. This also repairs problems of 1.3.5 and earlier.",
+        "Before you update, if you use ntfy: it is gone after the update, and its settings are deleted. Turn on notifications in Settings, Notifications first, on each phone or computer. Otherwise you get none.",
+        "Every approval now asks for your passkey, and every sudo command asks you. The settings Require confirmation, Sudo approval and Confirm approvals with a passkey are gone. Access that you approved for a time, or until you revoke it, stays until then. It can no longer be given in advance or made longer.",
+        "Every approved agent can use the files that the account can reach, also with approvals from before the update. It can copy between two machines only if you approved both. The transfer folder on the Hilait server is no longer used. Your files stay there, and Hilait tells you once where. You can move or delete them, but leave the empty folder until the update after this one.",
+        "Secrets: the fields for service, account and description are deleted, and so is every secret whose end date is over. A secret with an end date, or for one use, waits until you press Keep or Delete. No agent can use it before that.",
+        "If the AI review was set to On demand, it is off after the update, and nothing is sent to the model until you press Turn on. Your model and key are kept. If automatic revoking was on, a score of 3 of 10 is now the least strict limit. Stricter limits of yours stay.",
+        "Sessions end after 10 minutes without activity, whatever time you had set. “All agents, including future agents” becomes the list of the agents that you have now. The same goes for secrets on all machines. Hilait does not try a sudo password when you save it: a wrong one shows only at the first command that you approve.",
+        "Also gone: groups and your own order of machines, your own terminals and file window, the reports, exporting the log or deleting one entry, installing older versions, and the choices for colors and letters. To work on a machine yourself, use your own SSH program. No machine, password or agent is deleted by the update, and no log entry.",
+        "Agents that work during the update are stopped. Load Hilait pages that were open again. Still approve access, sudo commands and commands with secrets only for agents that you trust: older problems are not repaired yet. Their repairs are planned."
+      ]
+    },
+    {
       "version": "1.3.5",
       "date": "2027-01-02",
       "commit": "3780b5c9efa0c52d46ca8cf9974612fd8f039eff",

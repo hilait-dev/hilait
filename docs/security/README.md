@@ -6,6 +6,7 @@ A problem in a released version is described here as soon as the repair is out. 
 
 | Date | Reviewed | Problems found | Still open |
 | --- | --- | --- | --- |
+| [2 January 2027](2027-01-02-version-1.4.0.md) | A simpler Hilait in 1.4.0 | 9 repaired: 7 Medium and 2 Low, three of them also in released versions. The last two repairs were tested, but not reviewed again | 1 High and 3 Medium, and smaller ones. None is less safe than in 1.3.5 |
 | [2 January 2027](2027-01-02-version-1.3.5.md) | Approving without dead ends in 1.3.5 | 16, only in this change: 11 repaired, 5 Low open | Older problems, repairs planned, and smaller limits |
 | [2 January 2027](2027-01-02-version-1.3.4.md) | Commands for approval in 1.3.4 | 6: three High, all repaired | One older problem, repair planned, and smaller limits |
 | [1 January 2027](2027-01-01-version-1.3.3.md) | Phone decisions in 1.3.3 | None confirmed in this change | Device notification privacy and existing limits |
