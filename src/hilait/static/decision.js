@@ -19,7 +19,7 @@
     return el;
   }
   function sentence(kind, item) {
-    if (kind === 'agent') return [name(item.name), ' wants to connect'];
+    if (kind === 'agent') return ['A new agent named ', name(item.name), ' wants to connect'];
     if (kind === 'access') return [name(item.agent), ' wants to use ', ...target(item)];
     const on = item.multipleAccounts ? 'with ' : 'on ';
     if (kind === 'sudo') return [name(item.agent), ' wants to run a sudo command ', on, ...target(item)];
@@ -29,7 +29,7 @@
   /** Everything that waits for the owner, the oldest first. */
   function waiting(state) {
     const entry = (kind, id, since, item, url) => ({kind, id, since: since || '', url, parts: sentence(kind, item),
-      short: kind === 'agent' ? [name(item.name)] : [name(item.agent), ' on ', name(item.connection)]});
+      short: kind === 'agent' ? ['a new agent named ', name(item.name)] : [name(item.agent), ' on ', name(item.connection)]});
     return [
       ...state.grants.filter(item => item.state === 'Pending').map(item => entry('access', item.access, item.requestedUtc, item, '/approve/' + item.access)),
       ...state.sudoRequests.map(item => entry('sudo', item.id, item.requestedUtc, item, '/approve/sudo/' + item.id)),

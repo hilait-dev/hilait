@@ -767,7 +767,8 @@ model.
   after 10 s; what was given up must not arrive later, so no `keepalive` except for signing out. The buttons have `data-stops`, which keeps
   them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` in the strip for every new one, never `action(() => api(…))`. Without an
   answer (also a 502 to 504 from a proxy) a red text with `role="alert"` stays until a press is answered or the state shows that it
-  happened. A proxy that passes requests but no WebSockets is the case to think of.
+  happened. While the connection is lost, the strip also names the buttons that can still be pressed (`paintStillPossible`): a new
+  button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.
 * **Sign-in hides an open form** (`.signed-out`) and brings it back afterwards, without what is secret in it: `HilaitReveal.empty()` empties
   passwords, passphrases, keys, secrets, API keys and chosen files before the sign-in page appears, also when signing out. A new box for
   something secret must be found by its selector. Nothing may cover the sign-in page.

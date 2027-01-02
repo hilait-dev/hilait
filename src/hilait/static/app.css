@@ -104,6 +104,7 @@ a { color: var(--accent); }
 .agent-strip .actions { display: flex; gap: 6px; margin: 0; }
 .agent-strip > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .agent-strip > .form-error { flex: 1 0 100%; font-size: 14px; }
+.agent-strip > .still { flex: 1 0 100%; margin: 0; font-size: 14px; }
 .agent-strip button { min-height: 32px; padding: 5px 9px; }
 .terminal-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; }
 .terminal-top > .terminal-title { flex: 1; min-width: 0; }

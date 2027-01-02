@@ -223,8 +223,8 @@ async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
         assert await page.js("document.querySelector('#modal-backdrop').classList.contains('hidden')"), "nothing opens by itself"
         if screen == "phone":
             await page.click("Back to connections · Waiting for you: 2")
-        await page.sees("Waiting for you Open a request to read it. Then approve or deny.", "Codex wants to use web-01", "Gemini CLI wants to connect", "Asked just now")
-        await page.click("Gemini CLI wants to connect", "#waiting")
+        await page.sees("Waiting for you Open a request to read it. Then approve or deny.", "Codex wants to use web-01", "A new agent named Gemini CLI wants to connect", "Asked just now")
+        await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
         await page.sees("I look after the backups of the example website.")
         await page.click("Close", "#modal")
         await page.click("Codex wants to use web-01", "#waiting")
@@ -491,6 +491,42 @@ async def watch(hilait, page, name: str = "Codex", machine: str = "web") -> str:
     return access
 
 
+STILL = "You can still press {} and Disconnect. Do not wait for the connection."
+APPROVED, PAUSED = STILL.format("Pause, Take over, Revoke"), STILL.format("Revoke")
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_without_the_live_channel_the_strip_says_that_stopping_is_possible(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        access = await watch(hilait, page)
+        assert "You can still press" not in await page.text()
+        hilait.wire.cut_live()
+        await page.sees(LINE, APPROVED, seconds=14)
+        hilait.wire.cut()
+        await page.click("Revoke", "#agent-strip")
+        await page.sees(APPROVED, SILENT.format("Revoke"), seconds=14)
+        places = await page.js("""['.actions', '.still', '[role=alert]'].map(part => (({top, bottom}) => [top, bottom])(
+          document.querySelector('#agent-strip ' + part).getBoundingClientRect())).flat()""")
+        assert places == sorted(places), "buttons, this text, and the red one below it"
+        assert await page.js("""(({fontSize, color}) => fontSize === '14px' && color === getComputedStyle(document.body).color)(
+          getComputedStyle(document.querySelector('#agent-strip .still')))""")
+        assert await page.js("document.documentElement.scrollWidth <= innerWidth")
+        hilait.wire.repair()
+        await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
+        assert "You can still press" not in await page.text()
+
+        # The buttons that are there now, also after a press without the live channel.
+        hilait.wire.cut_live()
+        await page.sees(LINE, APPROVED, seconds=14)
+        await page.click("Pause", "#agent-strip")
+        await page.sees("Codex · Paused", PAUSED)
+        await page.click("Revoke", "#agent-strip")
+        await page.until("!document.querySelector('.agent-strip')?.getClientRects().length")
+        await page.sees(LINE)
+        assert hilait.grant(access).state == "Revoked"
+        assert "You can still press" not in await page.text()
+
+
 async def enabled(page, label: str) -> bool:
     return await page.js(f"[...document.querySelectorAll('button')].some(b => b.innerText === {json.dumps(label)} && b.getClientRects().length && !b.disabled)")
 
@@ -539,7 +575,7 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
                                                "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
         runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
         runtime.agents._notify({"type": "secrets"})
-        await page.sees("Secrets · 1", "Gemini CLI wants to connect")
+        await page.sees("Secrets · 1", "A new agent named Gemini CLI wants to connect")
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=10)
         await page.click("Secrets · 1")
@@ -712,7 +748,7 @@ async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
         })""")
         accent = await page.js("(() => { const el = document.body.appendChild(document.createElement('i')); el.style.color = 'var(--accent)'; const color = getComputedStyle(el).color; el.remove(); return color; })()")
         for row, name in zip(rows, TRICKS):
-            assert (row["names"], row["own"]) == ([name.translate(CLOSES)], [" wants to connect"]) and row["children"] == 0
+            assert (row["names"], row["own"]) == ([name.translate(CLOSES)], ["A new agent named ", " wants to connect"]) and row["children"] == 0
         assert rows[-1]["names"] == ["Codex", "backup-01"] and rows[-1]["own"] == [" wants to use "]
         for row in rows:
             assert row["name"] == [accent, "650"] and row["words"][1] == "400" and row["words"][0] != accent
@@ -729,6 +765,15 @@ async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
             ["#text", "Next request: "], ["BDI", "\u202etcennoc ot"], ["#text", " on "], ["BDI", "web-01"]]
         assert await page.js("(({color, fontWeight}) => [color, fontWeight])(getComputedStyle(document.querySelector('#result bdi')))") == [accent, "650"]
         assert await page.js("getComputedStyle(document.querySelector('#result bdi').parentElement).fontWeight") == "400"
+
+        runtime.agents.change(runtime.agents.grants[second], "Denied", "On the computer")
+        runtime.enrollment.create(TRICKS[1], "I look after the backups of the example website.", "192.0.2.7")
+        third = await hilait.ask("Codex", "backup")
+        await hilait.notification(page, third)
+        await page.click("Deny")
+        await page.until("Boolean(document.querySelector('#result bdi'))")
+        assert await page.js("""[...document.querySelector('#result bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
+            ["#text", "Next request: "], ["#text", "a new agent named "], ["BDI", TRICKS[1]]]
 
 
 async def test_the_page_of_one_request_needs_no_live_channel(tmp_path):

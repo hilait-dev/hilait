@@ -90,6 +90,16 @@
     const press = unanswered.get(grant.access), line = $('#agent-strip [role="alert"]');
     line.textContent = ''; if (press) write(line, stillWorking(grant.agent, press.label));
   }
+  /** While the connection is lost, the strip says which buttons need not wait for it. */
+  function paintStillPossible(grant) {
+    const strip = $('#agent-strip'), buttons = {Approved: 'Pause, Take over, Revoke', Paused: 'Revoke'}[grant?.state];
+    strip.querySelector('.still')?.remove();
+    if (!offline || !buttons) return;
+    const text = document.createElement('p');
+    text.className = 'still';
+    text.textContent = `You can still press ${buttons} and Disconnect. Do not wait for the connection.`;
+    strip.querySelector('.actions').after(text);
+  }
   async function stopAgent({access, agent}, kind, label) {
     const now = () => state.grants.find(grant => grant.access === access);
     let answer = null, refused = null;
@@ -322,7 +332,7 @@
     if (grant) { strip.innerHTML = `<span>${escaped(grant.agent)} · ${escaped(grant.state)}</span><div class="actions"></div><p class="form-error" role="alert"></p>`; const actions = strip.querySelector('.actions'); for (const [label, kind] of [['Pause','pause'], ['Take over','takeover'], ['Resume','resume'], ['Revoke','revoke']]) { if (kind === 'resume' && grant.state !== 'Paused' || ['pause','takeover'].includes(kind) && grant.state !== 'Approved' || kind === 'revoke' && ['Revoked','Closed'].includes(grant.state)) continue; const button = document.createElement('button'); button.textContent = label; if (kind === 'resume') button.onclick = () => action(() => api(`/api/grants/${grant.access}/resume`, 'POST', {})); else { button.dataset.stops = ''; button.onclick = () => stopAgent(grant, kind, label); } actions.appendChild(button); }
       const approvals = state.secretApprovals.filter(item => item.session === session.id);
       if (approvals.length) { const button = document.createElement('button'); button.textContent = `Secrets · ${approvals.length}`; button.dataset.stops = ''; button.onclick = () => secretApprovals(approvals); actions.prepend(button); }
-      paintUnanswered(grant); }
+      paintUnanswered(grant); paintStillPossible(grant); }
     $('#sudo-password').classList.toggle('hidden', !session.sudoPassword);
     if (!terminal || terminal.sessionId !== session.id) openTerminal(session.id);
     if (!offline && !$('#files-pane').classList.contains('hidden')) loadFiles();
@@ -1608,6 +1618,7 @@
     if (offline === now) return;
     offline = now;
     $('#connection-lost').classList.toggle('hidden', !now); measureLine();
+    paintStillPossible(state?.grants.find(grant => grant.session === selectedConnection()?.id));
     if (now) { status(''); switchOff(); buttonsWhileOffline.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']}); return; }
     buttonsWhileOffline.disconnect(); status('Ready');
     document.querySelectorAll('[data-offline]').forEach(button => { button.disabled = false; delete button.dataset.offline; });
