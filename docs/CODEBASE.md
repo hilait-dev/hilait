@@ -101,7 +101,7 @@ src/hilait/
     terminal-entry.js  Source for vendor/xterm.js bundle; exposes window.HilaitTerminal(+Appearance)
     qr-entry.js    Source for vendor/qr.js (qrcode-generator); exposes window.HilaitQR(text, label), an SVG drawn in the browser
     terminal.css   Terminal pane styling
-    visible.js     The same marks as visible.py, for the pages (older records, names); a test compares the two
+    visible.js     The same marks as visible.py, for the pages (older records, names); a test compares the two. Also the caution below a reason with marks
     passkey.js     Shared WebAuthn helper: maps approval API calls to step-up actions, runs navigator.credentials
     reveal.js      Eye button for every password box on both pages (a MutationObserver finds new ones); shows typed text only
     approve.html/.js/.css  Mobile approval page opened from ntfy links (/approve/{grant_id})
@@ -872,5 +872,5 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 17. No page, API answer, agent tool, log record or exception contains the value of a saved secret. A value is used only for a command
     that the owner approved with a passkey, exactly as shown, by an allowed agent on an allowed machine.
 18. A command that the owner decides about reads on the screen as it runs: it has only visible characters, spaces, tabs and
-    line feeds (`visible.check_command`), and pages draw it strictly from left to right. Any new place that shows text from
+    line feeds (`visible.check_command`), and pages draw it strictly from left to right, without joined signs (ligatures). Any new place that shows text from
     an agent uses `visible()` or `visibleText()`.

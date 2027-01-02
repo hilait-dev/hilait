@@ -7,4 +7,8 @@
   window.visibleText = (value, command = false) => Array.from(command ? String(value ?? '') : String(value ?? '').replaceAll('\r\n', '\n'), char =>
     !ordinary.includes(char) && (command ? unseen.test(char) || /\p{Zs}/u.test(char) : unseen.test(char) && !inSentences.includes(char))
       ? '[U+' + char.codePointAt(0).toString(16).toUpperCase().padStart(4, '0') + ']' : char).join('');
+  // The caution below a text with such codes, or nothing. `no` is the button that refuses.
+  window.hiddenCaution = (text, no) => /\[U\+[0-9A-F]{4,6}\]/i.test(visibleText(text)) ?
+    'Hidden characters in the text above are shown as codes, such as [U+202E]. They can make a text look different from what it says. ' +
+    'If you are not sure why they are there, choose ' + no + '.' : '';
 })();

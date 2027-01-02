@@ -88,6 +88,8 @@
     }
     const purpose = kind === 'sudo' ? item.reason : item.purpose;
     if (purpose) add(body, 'p', purpose, 'reason');
+    const hidden = hiddenCaution(item.agent + '\n' + (purpose || ''), 'Deny');
+    if (hidden) add(body, 'p', hidden, 'caution');
     let confirm;
     if (kind === 'access') {
       panel.id = 'request-form';

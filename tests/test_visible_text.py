@@ -1,6 +1,7 @@
 """What the owner reads before approving is what runs: nothing in it is invisible or changes the order."""
 import asyncio
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -48,15 +49,85 @@ def test_a_text_shows_what_cannot_be_seen(char):
     assert visible(f"a{char}b") == f"a{mark(char)}b" == visible(visible(f"a{char}b"))
 
 
-def browser_answers(texts: list[str]) -> list[list[str]]:
+def run_page_code(run: str, given) -> list:
+    """Runs the pages' own code in Node.js, with `given` as its input."""
     node = shutil.which("node")
     if not node:
         pytest.skip("needs Node.js")
-    run = ("const fs = require('node:fs'); globalThis.window = globalThis; (0, eval)(fs.readFileSync(process.argv[1], 'utf8'));"
-           "console.log(JSON.stringify(JSON.parse(fs.readFileSync(0, 'utf8')).map(text => [visibleText(text), visibleText(text, true)])))")
-    done = subprocess.run([node, "-e", run, str(STATIC / "visible.js")], input=json.dumps(texts), capture_output=True,
+    run = ("const fs = require('node:fs'); globalThis.window = globalThis;"
+           "const load = name => (0, eval)(fs.readFileSync(process.argv[1] + '/' + name, 'utf8')); load('visible.js');"
+           "const given = JSON.parse(fs.readFileSync(0, 'utf8'));" + run)
+    done = subprocess.run([node, "-e", run, str(STATIC)], input=json.dumps(given), capture_output=True,
                           encoding="utf-8", check=True)
     return json.loads(done.stdout)
+
+
+def browser_answers(texts: list[str]) -> list[list[str]]:
+    return run_page_code("console.log(JSON.stringify(given.map(text => [visibleText(text), visibleText(text, true)])))", texts)
+
+
+CAUTION = ("Hidden characters in the text above are shown as codes, such as [U+202E]. They can make a text look different "
+           "from what it says. If you are not sure why they are there, choose {}.")
+# Just enough of a page for decision.js: what it puts on the screen, in order.
+SMALL_PAGE = """
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = ''; }
+  append(...items) { this.children.push(...items); }
+  replaceChildren() { this.children = []; }
+  setAttribute() {}
+}
+globalThis.document = {createElement: tag => new Element(tag)};
+load('decision.js');
+console.log(JSON.stringify(given.map(([kind, item]) => {
+  const page = new Element('main');
+  showDecision(page, kind, item, null, null);
+  return page.children[0].children[0].children.map(el => [el.tag, el.className, el.textContent]);
+})));
+"""
+
+
+def decision(kind: str, why: str, agent: str = "Tester") -> list:
+    return [kind, dict(id="r", access="r", agent=agent, connection="Studio", account="demo", purpose=why, reason=why,
+                       command="id", scope="once", delivery="file", exposed=[], secrets=[{"name": "TOKEN"}])]
+
+
+@pytest.mark.parametrize("kind", ["access", "sudo", "secret"])
+def test_a_decision_explains_the_codes_directly_below_the_reason(kind):
+    plain, *marked = run_page_code(SMALL_PAGE, [
+        decision(kind, "Reads the logs [U+20] [U+XYZW]."), decision(kind, "Reads [U+202E]the logs."),
+        decision(kind, "Reads \u202ethe logs."), decision(kind, "Reads [U+E0041]the logs."),
+        decision(kind, "Reads the logs.", "Nice[U+202E] agent")])
+    assert "Hidden characters" not in json.dumps(plain)
+    for parts in marked:
+        at = [cls for _, cls, _ in parts].index("reason")
+        assert parts[at + 1] == ["p", "caution", CAUTION.format("Deny")]
+        assert json.dumps(parts).count("Hidden characters") == 1
+        # Nothing else is different: the same parts in the same order.
+        assert [part[:2] for part in parts[:at + 1] + parts[at + 2:]] == [part[:2] for part in plain]
+
+
+def test_a_token_request_explains_the_codes_directly_below_the_reason():
+    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    row = re.search(r"requests\.map\((request=>`<div class=\"setting-row token-request\".*?)\)\.join\(''\)\}`:''\}\n", app)[1]
+    helpers = "".join(re.search(rf"^  const {name} = .*\n", app, re.M)[0] for name in ("escaped", "agentText", "cautionBelow"))
+    both = {"id": "r", "created_utc": "2027-01-01T00:00:00Z"}
+    plain, *marked = run_page_code(
+        helpers + "const state = {profiles: []}; const row = " + row + "; console.log(JSON.stringify(given.map(row)));",
+        [{**both, "name": "Nice agent", "reason": "Reads the logs."}, {**both, "name": "Nice[U+202E] agent", "reason": "Reads the logs."},
+         {**both, "name": "Nice agent", "reason": "Reads [U+2066]the logs."}])
+    assert "Hidden characters" not in plain
+    for text in marked:
+        assert f'logs.</p><p class="caution">{CAUTION.format("Reject")}</p><div class="token-machine-choices">' in text
+        assert text.count("Hidden characters") == 1
+
+
+def test_the_font_does_not_join_the_signs_of_a_command():
+    """JetBrains Mono draws != and -> as one sign. `font` resets this, so it is set on the text itself."""
+    alone = "font-variant-ligatures: none;"
+    app = (STATIC / "app.css").read_text(encoding="utf-8")
+    assert f"[data-approval] .code, #logs-list *, #log-detail * {{ {alone} }}" in app
+    code = re.search(r"\.decision code \{(.*?)\}", (STATIC / "decision.css").read_text(encoding="utf-8"), re.S)[1]
+    assert code.index("font:") < code.index("font-variant-ligatures:none")
 
 
 def test_the_pages_mark_the_same_characters_as_the_server():
