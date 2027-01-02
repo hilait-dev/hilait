@@ -1,7 +1,5 @@
 # Hilait
 
-[![Test and package](https://github.com/hilait-dev/Hilait/actions/workflows/ci.yml/badge.svg)](https://github.com/hilait-dev/Hilait/actions/workflows/ci.yml)
-
 **A human-in-the-loop SSH workspace you can run with Python.** Hilait serves a local web interface for interactive terminals, remote files, and controlled access for AI agents. It runs on Windows, Linux, and macOS. The server owns SSH credentials; agents receive a named, limited MCP configuration and must state their purpose before requesting a machine.
 
 You sign in with a passkey (fingerprint, face or device PIN), and everything private is encrypted with a key that only your passkeys can release.

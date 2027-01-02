@@ -1,11 +1,17 @@
 name: Test and package
 
+# Every finished version is tested once: when its last commit is pushed to its branch.
+# Earlier commits have [skip ci] in the message. main only gets commits that were tested like this.
 on:
   push:
+    branches-ignore: [main]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   verify:
+    # A pull request from this repository was tested when it was pushed. One from a fork was not.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -25,6 +31,8 @@ jobs:
         run: python -m pip wheel --no-deps . -w dist
 
   installer:
+    # A pull request from this repository was tested when it was pushed. One from a fork was not.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -177,6 +185,8 @@ jobs:
 
   # Its python3 is 3.10. The installer has to find the newer one that apt offers next to it.
   installer-old-python:
+    # A pull request from this repository was tested when it was pushed. One from a fork was not.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-22.04
     env:
       HILAIT_PYTHON: /usr/bin/python3.13 /usr/bin/python3.12 /usr/bin/python3.11 /usr/bin/python3

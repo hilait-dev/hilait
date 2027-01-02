@@ -862,7 +862,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   independent and unused at runtime.
 * `releases.json` lists only 1.1.0 and later, on purpose, and a test guards it. Older versions can still update, because the installer
   and the updater need only the entry they install. Releases are installed by commit hash, so never rewrite the history of `main`.
-* CI runs on every push (Ubuntu/Windows/macOS × 3.11/3.12). Its `installer` job runs the real installers on all three
+* CI runs once for each finished version, when the last commit is pushed to its branch without `[skip ci]` (Ubuntu/Windows/macOS × 3.11/3.12). `main` only gets commits that passed. Its `installer` job runs the real installers on all three
   systems: manual and background installation, Tailscale (with `tests/fake_tailscale.py`), health check, a failed update, repair, and removal. `test_installer` covers the questions.
 * A full run in a browser needs no real passkey: Chrome's virtual authenticator (DevTools `WebAuthn.addVirtualAuthenticator`, with
   `hasPrf`, `hasResidentKey` and `hasUserVerification`) creates the passkey and opens the vault. After one failed user verification it
