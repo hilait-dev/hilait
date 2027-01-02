@@ -43,7 +43,7 @@ def mark_command(command: str) -> str:
 
 
 def check_command(command: str) -> None:
-    """Refuse a command that the owner could not read exactly as it runs."""
+    """Refuse a command with anything but printable ASCII, spaces, tabs and line feeds."""
     if found := sorted(set(NOT_IN_COMMANDS.findall(command))):
         raise ValueError("The command was not run. It contains characters that the owner could misread: "
                          + ", ".join(map(_mark, found[:10])) + ". Use only ordinary English letters, digits and signs (printable "

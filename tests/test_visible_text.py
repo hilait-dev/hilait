@@ -1,4 +1,4 @@
-"""What the owner reads before approving is what runs: nothing in it is invisible or changes the order."""
+"""Text from agents: unseen characters are shown as codes, and a command for approval is printable ASCII."""
 import asyncio
 import json
 import re

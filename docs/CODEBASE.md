@@ -880,7 +880,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
     to the browser or written to the audit log in clear.
 17. No page, API answer, agent tool, log record or exception contains the value of a saved secret. A value is used only for a command
     that the owner approved with a passkey, exactly as shown, by an allowed agent on an allowed machine.
-18. A command that the owner decides about reads on the screen as it runs: it has only printable ASCII, spaces, tabs and
-    line feeds (`visible.check_command`), and pages draw it strictly from left to right, without joined signs (ligatures). A decision
-    can be approved only after everything in it was on the screen (`reading()` in `decision.js`). Any new place that shows text from
-    an agent uses `visible()` or `visibleText()`.
+18. A command that the owner decides about has only printable ASCII, spaces, tabs and line feeds (`visible.check_command`), and
+    pages draw it strictly from left to right, without joined signs (ligatures). A decision can be approved only after everything
+    in it was on the screen (`reading()` in `decision.js`). Any new place that shows text from an agent uses `visible()` or
+    `visibleText()`.
