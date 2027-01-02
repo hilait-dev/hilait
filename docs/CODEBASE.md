@@ -579,7 +579,7 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   `copy_completed`, `access_requested`, `access_state_changed`,
   `sudo_requested/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
-  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `push_device_added/removed`, `setup_script_downloaded`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
+  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `setup_script_downloaded`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
   `transfer_settings_changed`, `transfer_file_uploaded/downloaded`,
   `transfer_item_deleted`.
 
@@ -781,7 +781,10 @@ model.
   that fills the window must subtract it. Nothing that changes something is sent while offline, or repeated by itself.
 * **Taking access away never waits for that connection.** `stop()` sends it as an ordinary request, also while offline, and gives up
   after 10 s; what was given up must not arrive later, so no `keepalive` except for signing out. The buttons have `data-stops`, which keeps
-  them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` in the strip for every new one, never `action(() => api(…))`. Without an
+  them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` in the strip for every new one, never `action(() => api(…))`. This includes
+  deleting a secret, an account or a machine. **Allowed connections** waits, because its button can also give access. Success is shown only if the
+  state shows that it happened (or, for the strip, the grant in the answer): a proxy or a Wi-Fi can answer 200 with a page of its own. For
+  every request, a 200 that is not JSON, and a state without grants, count as no answer. Without an
   answer (also a 502 to 504 from a proxy) a red text with `role="alert"` stays until a press is answered or the state shows that it
   happened. While the connection is lost, the strip also names the buttons that can still be pressed (`paintStillPossible`): a new
   button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.

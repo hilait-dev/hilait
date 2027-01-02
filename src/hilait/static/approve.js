@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const $ = selector => document.querySelector(selector);
-  const {waiting, show, add, write, target} = window.HilaitRequests;
+  const {waiting, show, add, write, name, target} = window.HilaitRequests;
   const parts = location.pathname.split('/');
   const id = parts.at(-1), kind = parts.length === 3 ? 'access' : parts[2];
   const CHECK_EVERY = 3000, ANSWER_WITHIN = 4000, DECIDE_WITHIN = 90000;
@@ -19,7 +19,8 @@
     let response, data;
     try {
       response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(patience)});
-      data = await response.json().catch(error => { if (error.name === 'SyntaxError') return {}; throw error; });
+      // Only its own failure (500) is not JSON. Any other page is not from Hilait: the sign-in page of a proxy, for example.
+      data = await response.json().catch(error => { if (error.name === 'SyntaxError' && response.status === 500) return {}; throw error; });
     } catch {
       throw Object.assign(new Error('No connection to Hilait. Trying again…'), {offline: true});
     }
@@ -70,8 +71,10 @@
     clearTimeout(timer);
     const mine = ++round;
     let next;
-    try { next = await rawApi((kind === 'access' ? '/api/grants/' : '/api/requests/' + kind + '/') + id); }
-    catch (error) {
+    try {
+      next = await rawApi((kind === 'access' ? '/api/grants/' : '/api/requests/' + kind + '/') + id);
+      if ((next?.access ?? next?.id) !== id) throw Object.assign(new Error('No connection to Hilait. Trying again…'), {offline: true});
+    } catch (error) {
       if (mine !== round || over) return;
       if (error.status === 401 || error.status === 423) { await showLogin(); return; }
       if (error.status === 404) { result('This request is over'); return; }
@@ -120,8 +123,8 @@
       const full = await window.HilaitPasskey.attach(path, 'POST', body, rawApi);
       if (over || !update) return;
       sent = {approved, scope};
-      await rawApi(path, 'POST', full, DECIDE_WITHIN);
-      remember();
+      const done = await rawApi(path, 'POST', full, DECIDE_WITHIN);
+      if ((done?.access ?? done?.decided) === id) remember();
     } catch (error) {
       // Without an answer nobody knows whether it arrived: look() asks for the state, and nothing is sent twice.
       if (!error.offline) {
@@ -150,12 +153,12 @@
       const working = kind !== 'access' || ['Approved', 'Paused'].includes(next.state);
       if (approved && !working) return result('This request is over');
       return result(answer, kind !== 'access' ? (approved ? 'The command is running.' : 'The command was not run.') :
-        approved ? `${agent} can use ${target(next)} now, ${scope}.` : `${agent} cannot use ${target(next)}.`,
+        approved ? [name(agent), ' can use ', ...target(next), ` now, ${scope}.`] : [name(agent), ' cannot use ', ...target(next), '.'],
         {watch: approved && next.session, more: true});
     }
     if (approved || answer === 'Denied') return result('Already ' + answer.toLowerCase(), decidedHere().includes(id) ? '' : 'You decided this on another device.');
-    return result('This request is over', answer === 'Expired' ? `It waited longer than 10 minutes. ${agent} can ask again.` :
-      answer === 'Withdrawn' ? `${agent} took it back.` : '');
+    return result('This request is over', answer === 'Expired' ? ['It waited longer than 10 minutes. ', name(agent), ' can ask again.'] :
+      answer === 'Withdrawn' ? [name(agent), ' took it back.'] : '');
   }
   async function result(title, text = '', {watch = null, more = false} = {}) {
     over = true; clearTimeout(timer);
@@ -163,7 +166,7 @@
     box.replaceChildren();
     const heading = add(box, 'h1', title);
     heading.tabIndex = -1;
-    if (text) add(box, 'p', text);
+    if (text) write(add(box, 'p'), [].concat(text));
     const link = (label, url, cls) => { const button = add(box, 'button', label, cls); button.onclick = () => location.assign(url); return button; };
     const first = watch ? link('Watch', '/#watch=' + encodeURIComponent(watch), 'primary') : link('Open Hilait', '/');
     page('result');

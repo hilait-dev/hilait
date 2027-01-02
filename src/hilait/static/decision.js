@@ -4,7 +4,6 @@
   'use strict';
   const name = value => ({name: String(value ?? '')});
   const target = item => item.multipleAccounts ? ['the account ', name(item.account), ' on ', name(item.connection)] : [name(item.connection)];
-  const plain = parts => parts.map(part => part.name ?? part).join('');
   /** "A", "A and B", "A, B and C": one part for each name. */
   const list = (names, last = ', ') => names.flatMap((text, at) => [...(at ? [at === names.length - 1 ? last : ', '] : []), name(text)]);
   /** Write a sentence. Each name stands in a place of its own, so that it cannot look like words of Hilait or move them.
@@ -59,14 +58,14 @@
       input.name = 'scope';
       input.value = value;
       input.checked = value === 'once';
-      label.append(title);
+      write(add(label, 'span'), title);
     }
   }
   function accessDetails(body, item) {
     add(body, 'small', item.sudoAvailable ? 'Can request sudo through Hilait' : 'Hilait sudo requests unavailable');
     if (item.fileAccess === 'Remote') add(body, 'small', 'Includes file tools on this machine.');
     if (item.fileAccess === 'LocalTransfers') add(body, 'small', 'Includes file tools and a transfer folder on the Hilait server.');
-    choices(body, [['once','This once'],['hour','One hour'],['permanent','Until I revoke it']]);
+    choices(body, [['once',['This once']],['hour',['One hour']],['permanent',['Until I revoke it']]]);
     if (!item.extra_checks) return null;
     const label = add(body, 'label', '', 'caution confirm');
     const confirm = add(label, 'input');
@@ -97,8 +96,8 @@
       'If you are not sure what the command does, or what is in a script that it runs, deny.']);
     if (item.exposed.length) add(body, 'p', 'Other users of ' + item.connection + ' may see ' + item.exposed.join(', ') +
       ' while the command runs.', 'caution');
-    if (!item.secrets.some(secret => secret.once)) choices(body, [['once','This once'],
-      ['connection','This same command until ' + item.agent + ' is finished']]);
+    if (!item.secrets.some(secret => secret.once)) choices(body, [['once',['This once']],
+      ['connection',['This same command until ', name(item.agent), ' is finished']]]);
   }
   // Approve is possible only after everything in `body` was on the screen. `changed` is called when that is so.
   function reading(panel, body, strip, more, status, changed) {
@@ -234,5 +233,5 @@
     everything = reading(panel, body, strip, more, status, paintApprove);
     return update;
   }
-  window.HilaitRequests = {waiting, asked, show, add, write, name, plain, target: item => plain(target(item))};
+  window.HilaitRequests = {waiting, asked, show, add, write, name, target};
 })();

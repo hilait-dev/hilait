@@ -135,6 +135,35 @@ async def test_a_machine_that_goes_silent_after_the_fingerprint_stays_unchecked(
     assert await machine_state(client) == "unchecked"
 
 
+async def test_every_check_leaves_a_record(setup):
+    runtime, client, agent, machine = setup
+
+    def records() -> list:
+        return [(r["kind"], r["context"], r["data"]) for r in runtime.audit.records() if r["kind"].startswith("connection_check")]
+    about = {"profile": "web", "connection": runtime.store.profiles()[0]["name"]}
+    await client.post("/api/profiles/web/check", json={})
+    assert records() == [], "the first question about a fingerprint is not a failure"
+    await change_login(runtime, "wrong")
+    assert (await check(client)).status_code == 502
+    assert records() == [("connection_check_failed", about, {"reason": "login"})]
+    await change_login(runtime, "loopback-fixture-only")
+    assert (await check(client)).status_code == 200
+    assert records()[1:] == [("connection_checked", about, {})]
+
+    other = "SHA256:" + "A" * 43
+    known = runtime.store.read("known-hosts.json", {})
+    runtime.store.write("known-hosts.json", {key: other for key in known})
+    asked = await client.post("/api/profiles/web/check", json={})
+    assert asked.status_code == 409
+    assert records()[2:] == [("connection_check_failed", about, {"reason": "identity_changed", "fingerprint": asked.json()["fingerprint"],
+                                                                 "previous": other})]
+    runtime.store.write("known-hosts.json", known)
+    await machine.stop()
+    assert (await client.post("/api/profiles/web/check", json={})).status_code == 502
+    assert records()[3:] == [("connection_check_failed", about, {"reason": "refused"})]
+    assert "127.0.0.1" not in str(records()) and "harbor-test" not in str(records())
+
+
 async def test_a_terminal_of_the_owner_also_shows_that_the_login_works(setup):
     runtime, client, agent, machine = setup
     asked = (await client.post("/api/sessions", json={"profile": "web"})).json()

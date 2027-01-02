@@ -26,7 +26,7 @@ LONG_AGENT = "Nightly maintenance agent of the example website for backups and c
 COMMAND = "systemctl reload nginx"
 LONG_COMMAND = ("for site in /srv/sites/*/; do tar --create --gzip --file \"/srv/backup/$(basename \"$site\").tar.gz\" --exclude=cache "
                 "--exclude=node_modules \"$site\" || exit 1; done\n") * 6
-TRICK = "\u202etcennoc ot stnaw 10-bew no toor"  # reads as "root on web-01 wants to connect"
+TRICK = "root on web-01 wants to connect"  # a name that imitates a sentence of Hilait
 OTHER = "SHA256:Ex4mpleEx4mpleEx4mpleEx4mpleEx4mpleEx4mple0"
 
 
@@ -88,6 +88,12 @@ async def job(hilait, agent, tool, kind, **payload):
             return task, items[-1]["id"]
         await asyncio.sleep(0.05)
     raise AssertionError(f"The request did not arrive: {task}")
+
+
+async def read(page) -> None:
+    """Show more, until everything in the request was on the screen."""
+    await page.until("""(() => { const approve = document.querySelector('.decision-actions .primary'), more = document.querySelector('.decision-more');
+      if (!more.hidden) more.querySelector('button').click(); return !approve.disabled; })()""", 30)
 
 
 async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
@@ -216,6 +222,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await take("approve-account")
             await show(sudo_id, "sudo/")
             await take("approve-sudo")
+            await read(page)
             await page.click("Approve")
             await page.sees("The command is running.", "Next request")
             await take("approved-sudo")
@@ -241,6 +248,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await take("approve-no-connection")
             hilait.wire.repair()
             await page.until("!document.body.innerText.includes('No connection')")
+            await read(page)
             await page.click("Approve")
             await page.sees("Approved", "Next request")
             await take("approved")
@@ -282,17 +290,20 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             runtime.passkeys.set_policy("off")
             store.save_profiles([{**p, "secret": store.encrypt("wrong")} if p["id"] == "files-01" else p for p in good])
             await show(access)
+            await read(page)
             await page.click("Approve")
             await page.sees("refused the saved login")
             await take("approve-login-refused")
             store.save_profiles(good)
             await hilait.machine.stop()
             await show(access)
+            await read(page)
             await page.click("Approve")
             await page.sees("did not answer")
             await take("approve-no-answer")
             await hilait.machine.start()  # with another fingerprint
             await show(access)
+            await read(page)
             await page.click("Approve")
             await page.sees("does not identify itself as before")
             await take("approve-identity-changed")

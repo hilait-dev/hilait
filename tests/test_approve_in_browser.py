@@ -803,19 +803,19 @@ async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
         runtime.agents.grants[second].agent = "\u2069\u202etcennoc ot"
         await hilait.notification(page, first)
         await page.click("Deny")
-        await page.until("Boolean(document.querySelector('#result bdi'))")
-        assert await page.js("""[...document.querySelector('#result bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
+        await page.until("Boolean(document.querySelector('#result .next bdi'))")
+        assert await page.js("""[...document.querySelector('#result .next bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
             ["#text", "Next request: "], ["BDI", "[U+2069][U+202E]tcennoc ot"], ["#text", " on "], ["BDI", "web-01"]]
-        assert await page.js("(({color, fontWeight}) => [color, fontWeight])(getComputedStyle(document.querySelector('#result bdi')))") == [accent, "650"]
-        assert await page.js("getComputedStyle(document.querySelector('#result bdi').parentElement).fontWeight") == "400"
+        assert await page.js("(({color, fontWeight}) => [color, fontWeight])(getComputedStyle(document.querySelector('#result .next bdi')))") == [accent, "650"]
+        assert await page.js("getComputedStyle(document.querySelector('#result .next bdi').parentElement).fontWeight") == "400"
 
         runtime.agents.change(runtime.agents.grants[second], "Denied", "On the computer")
         runtime.enrollment.create(TRICKS[1], "I look after the backups of the example website.", "192.0.2.7")
         third = await hilait.ask("Codex", "backup")
         await hilait.notification(page, third)
         await page.click("Deny")
-        await page.until("Boolean(document.querySelector('#result bdi'))")
-        assert await page.js("""[...document.querySelector('#result bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
+        await page.until("Boolean(document.querySelector('#result .next bdi'))")
+        assert await page.js("""[...document.querySelector('#result .next bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
             ["#text", "Next request: "], ["#text", "a new agent named "], ["BDI", visible(TRICKS[1])]]
 
 
@@ -836,3 +836,171 @@ async def test_the_settings_do_not_promise_that_an_agent_never_gets_a_secret(tmp
         await page.sees("Tokens, passwords and keys that an agent may use in a command that you approve. Hilait hides the value in every terminal, "
                         "file that an agent reads, and log, but a command can still give it away. Read each command before you approve it. "
                         "Nobody can see the value again here.")
+
+
+# Something between the browser and Hilait answers in its place: the sign-in page of a proxy or a Wi-Fi, or its own JSON.
+FOREIGN = """(() => { const real = window.fetch; window.back = () => { window.fetch = real; };
+  window.fetch = (path, options) => String(path).startsWith('/api/') && (%s || (options?.method || 'GET') !== 'GET')
+    ? Promise.resolve(new Response(%s, {status: 200})) : real(path, options); })()"""
+PAGE, JSON = "'<html>Please sign in</html>'", "'{\"ok\": true}'"
+DIALOG_OPEN = "!document.querySelector('#modal-backdrop').classList.contains('hidden')"
+
+
+@pytest.mark.parametrize("answer", [PAGE, JSON, "'null'"], ids=["page", "json", "null"])
+@pytest.mark.parametrize("state_too", ["true", "false"], ids=["everything", "only-presses"])
+async def test_an_answer_that_is_not_from_hilait_is_no_answer(tmp_path, answer, state_too):
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await hilait.ask("Codex")
+        await runtime.agents.approve(access, permanent=True)
+        runtime.secret_use.approvals["one"] = {"id": "one", "grant": access, "session": hilait.grant(access).session_id, "command": "uptime",
+                                               "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
+        await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
+        await page.sees("Codex · Approved", "Secrets · 1")
+        foreign = FOREIGN % (state_too, answer)
+        for label in ("Pause", "Take over", "Revoke"):
+            await page.js(foreign)
+            await page.click(label, "#agent-strip")
+            await page.sees(SILENT.format(label), "Codex · Approved")
+            await page.js("window.back()")
+        for opens, button, text in (
+                ("#terminal-close", "Disconnect", "Hilait did not answer, so this session may still be open. Press Disconnect again."),
+                ("#agent-strip .actions button", "Revoke", "Hilait did not answer, so this may not have happened. Press Revoke again.")):
+            await page.js(f"document.querySelector({json.dumps(opens)}).click()")
+            await page.js(foreign)
+            await page.click(button, "#modal")
+            await page.sees(text)
+            assert await page.js(DIALOG_OPEN) and "Approval revoked" not in await page.text()
+            await page.js("window.back()")
+            await page.click("Close", "#modal")
+        assert hilait.grant(access).state == "Approved" and runtime.secret_use.approvals
+
+        # The session is revoked, and then the second question gets a foreign answer.
+        await page.click("Revoke", "#agent-strip")
+        await page.sees("Session revoked")
+        await page.js(foreign)
+        await page.click("Revoke authorization")
+        await page.sees("Hilait did not answer, so this may not have happened. Press Revoke authorization again.")
+        assert await page.js(DIALOG_OPEN) and "Authorization revoked" not in await page.text()
+        assert len(runtime.agents.active_authorizations()) == 1
+        await page.js("window.back()")
+        await page.click("Revoke authorization")
+        await page.sees("Authorization revoked")
+        assert runtime.agents.active_authorizations() == []
+
+
+@pytest.mark.parametrize("answer,status", [(PAGE, 200), (PAGE, 404), (JSON, 200)], ids=["page", "page-404", "json"])
+async def test_the_page_of_one_request_believes_only_hilait(tmp_path, answer, status):
+    async with world(tmp_path, "phone") as (hilait, page):
+        access = await hilait.ask("Codex")
+        await hilait.notification(page, access)
+        await page.sees("Codex wants to use web-01")
+        await page.js((FOREIGN % ("true", answer)).replace("status: 200", f"status: {status}"))
+        await page.click("Deny")
+        await page.sees("No connection to Hilait.", "Codex wants to use web-01")
+        assert "Denied" not in await page.text() and hilait.grant(access).state == "Pending"
+        await page.js("window.back()")
+        await page.until("!document.body.innerText.includes('No connection')")
+        await page.click("Deny")
+        await page.sees("Denied", "Codex cannot use web-01.")
+
+
+async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live_channel(tmp_path):
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        login, other = runtime.store.profiles()
+        shared = {key: value for key, value in login.items() if key not in ("username", "secret", "sudo_secret")}
+        ids = {"deploy": "6b1f0a52-0c1d-4b7e-9a55-1d2f3c4b5a60", "admin": "6b1f0a52-0c1d-4b7e-9a55-1d2f3c4b5a61"}
+        accounts = [{"id": ids[name], "name": name, "description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": name == "admin",
+                     "sudo_policy": "per_request", **{key: login[key] for key in ("username", "secret", "sudo_secret")}} for name in ("deploy", "admin")]
+        runtime.store.save_profiles([{**shared, "access_mode": "named", "accounts": accounts, "default_account": ids["deploy"]}, other])
+        runtime.secrets.save({"name": "DEPLOY_TOKEN", "value": "invented-value-123", "service": "example.com",
+                              "agent_ids": [runtime.store.agents()[0]["id"]], "profile_ids": ["web"]})
+        silent = "Hilait did not answer, so this may not have happened. Press {} again."
+        await page.open(hilait.url)
+        await page.sees("backup-01")
+        hilait.wire.cut_live()
+        await page.sees(LINE, seconds=14)
+
+        async def press(label: str) -> None:
+            await page.js(FOREIGN % ("false", PAGE))
+            await page.click(label, "#modal")
+            await page.sees(silent.format(label))
+            await page.js("window.back()")
+            await page.click(label, "#modal")
+
+        await page.click("Settings")
+        await page.click("Secrets")
+        await page.click("Delete", "#modal")
+        await press("Delete secret")
+        await page.sees("No secrets saved.")
+        assert runtime.secrets.public() == []
+        await page.click("Close", "#modal")
+
+        menu = """document.querySelector('.machine[data-id=%s]').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: 50, clientY: 50}))"""
+        await page.js(menu % "web")
+        await page.click("Edit connection")
+        await page.click("Authentication & access")
+        await page.js(f"document.querySelector('[data-edit=\"{ids['admin']}\"]').click()")
+        assert not await enabled(page, "Save account"), "what can give access waits for the connection"
+        await page.click("Delete account", "#modal")
+        await press("Delete account")  # it requires confirmation, so the passkey is asked as before
+        await page.until("document.querySelectorAll('[data-edit]').length === 1")
+        assert [row["id"] for row in runtime.store.profile("web")["accounts"]] == [ids["deploy"]]
+        await page.click("Close", "#modal")
+
+        await page.js(menu % "backup")
+        await page.click("Delete connection")
+        await press("Delete connection")
+        await page.until("!document.querySelector('.machine[data-id=backup]')")
+        assert [p["id"] for p in runtime.store.profiles()] == ["web"]
+        await page.sees(LINE)
+
+
+async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp_path):
+    """Where the words stand on the screen, not only in the text."""
+    name = "Codex \u05d0\u05d1\u05d2"
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        runtime.store.create_agent(name)
+
+        async def own_place(selector: str, *names: str) -> None:
+            await page.until(f"document.querySelector({json.dumps(selector)})?.getClientRects().length")
+            assert await page.js(f"[...document.querySelectorAll({json.dumps(selector + ' bdi')})].map(el => el.textContent)") == list(names)
+            # Every letter of Hilait stands to the right of the one before it, or on a later line.
+            assert await page.js("""(box => { const places = [];
+              for (const node of box.childNodes) { if (node.nodeType !== 3) { places.push(node.getBoundingClientRect()); continue; }
+                for (let at = 0; at < node.length; at++) { const range = document.createRange(); range.setStart(node, at); range.setEnd(node, at + 1);
+                  const place = range.getBoundingClientRect(); if (place.width) places.push(place); } }
+              return places.every((place, at) => !at || place.top > places[at - 1].top + 8 || place.left >= places[at - 1].left); })(document.querySelector(%s))"""
+                                 % json.dumps(selector)), selector
+        access = await hilait.ask(name)
+        await hilait.notification(page, access)
+        await page.sees("How long")
+        await page.click("Deny")
+        await page.sees("Denied")
+        await own_place("#result p", name, "web-01")
+
+        access = await hilait.ask(name)
+        await hilait.notification(page, access)
+        await page.click("Until I revoke it")
+        await page.click("Approve")
+        await page.sees("Approved")
+        await own_place("#result p", name, "web-01")
+        item = {"agent": name, "connection": "web-01", "command": "uptime", "secrets": [{"name": "DEPLOY_TOKEN"}], "exposed": [], "delivery": "env"}
+        await page.js(f"""HilaitRequests.show(document.querySelector('#request'), 'secret', {json.dumps(item)}, () => {{}}, () => {{}}),
+          document.querySelector('#request').classList.remove('hidden')""")
+        await own_place(".decision fieldset label:last-child span", name)
+
+        await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
+        await page.click("Revoke", "#agent-strip")
+        await page.sees("Session revoked")
+        await own_place("#modal .confirm-copy", name, "web-01", "main")
+        await page.click("Keep authorization")
+
+        # A press without an answer, after the owner went on to another page: the message that disappears.
+        access = await hilait.ask(name)
+        await page.sees("· Approved")
+        await page.js(FOREIGN % ("false", PAGE))
+        await page.js("document.querySelector('#agent-strip [data-stops]').click(), document.querySelector('#back-to-list').click()")
+        await own_place("#toast", name)

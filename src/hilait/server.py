@@ -1249,8 +1249,18 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def check_machine(profile_id: str, payload: dict):
         """Compare the fingerprint and try the saved login, so that agents may ask for this machine."""
         profile = runtime.store.profile(profile_id)
-        await runtime.sessions.check(login_profile(profile, payload.get("account")))
-        runtime.audit.write("connection_checked", {"profile": profile_id, "connection": profile["name"]}, {})
+        about = {"profile": profile_id, "connection": profile["name"]}
+        try:
+            await runtime.sessions.check(login_profile(profile, payload.get("account")))
+        except HostKeyApprovalNeeded as exc:
+            if exc.previous:  # without one, this is only the first question
+                runtime.audit.write("connection_check_failed", about, {
+                    "reason": "identity_changed", "fingerprint": exc.fingerprint, "previous": exc.previous})
+            raise
+        except (SSHConnectionError, SavedLoginUnusable) as exc:
+            runtime.audit.write("connection_check_failed", about, {"reason": getattr(exc, "reason", "") or exc.code or "other"})
+            raise
+        runtime.audit.write("connection_checked", about, {})
         runtime.agents._notify({"type": "profiles"})
         return {"checked": profile_id}
 
