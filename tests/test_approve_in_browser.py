@@ -183,10 +183,10 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
                         "and check it. If not, deny.")
         await page.click("Open web-01")
         await page.sees("If you reinstalled it, this is normal. If not, somebody else may be answering at its address. "
-                        "Check now compares the fingerprint first. If it is a new one, your password is not sent before you say yes.")
+                        "Press Check now in both cases: it compares the fingerprint first. If it is a new one, your password is not sent before you say yes.")
         await page.click("Check now")
         await page.sees("Is this your machine?", "The fingerprint before, which is different: SHA256:Ex4mple",
-                        "Press Yes only if it shows the same fingerprint.")
+                        "Press Yes only if it shows the fingerprint at the top. If it shows another one, press No.")
         boxes = await page.js("""[...document.querySelectorAll('#modal .code')].slice(0, 2).map(box => {
           const style = getComputedStyle(box); return [style.font, style.color, style.borderColor, box.scrollWidth <= box.clientWidth, box.innerText.slice(0, 7)]; })""")
         assert boxes[0] == boxes[1] and boxes[0][3:] == [True, "SHA256:"], "both can be read whole, and compared"
@@ -422,7 +422,7 @@ async def test_a_changed_machine_with_a_key_says_that_the_key_is_not_used(tmp_pa
             await runtime.sessions.check(runtime.store.profiles()[0])
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
-        await page.sees("Check now compares the fingerprint first. If it is a new one, your key is not used before you say yes.")
+        await page.sees("Press Check now in both cases: it compares the fingerprint first. If it is a new one, your key is not used before you say yes.")
 
 
 # A phone, a tablet with a terminal open, and a computer with its text at 200 percent.
