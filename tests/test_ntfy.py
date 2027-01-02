@@ -43,13 +43,13 @@ async def test_ntfy_settings_delivery_and_protected_decision(tmp_path, monkeypat
         assert "ntfy-secret-token" not in (tmp_path / "data" / "ntfy.enc").read_text(encoding="utf-8")
         assert (await client.post("/api/notifications/ntfy/test", headers=admin)).json() == {"sent": True}
         purpose = "Inspect the selected machine, verify service health, and report findings without modifying its files or settings."
-        grant = await runtime.agents.request(agent, "machine-1", purpose, "Remote")
+        grant = await runtime.agents.request(agent, "machine-1", purpose)
         await asyncio.wait_for(request_sent.wait(), 2)
         assert len(sent) == 2
         payload = sent[1][1]
         assert payload["topic"] == "hilait-private"
         assert "Reviewer agent" in payload["title"]
-        assert "Files: Remote" in payload["message"]
+        assert payload["message"] == purpose[:180].strip() + ("…" if len(purpose) > 180 else "")
         assert "hidden-user" not in str(payload)
         assert payload["actions"][0]["url"] == f"https://hilait.example/approve/{grant.id}?choice=approve"
         assert payload["actions"][1]["url"] == f"https://hilait.example/approve/{grant.id}?choice=reject"
@@ -57,7 +57,7 @@ async def test_ntfy_settings_delivery_and_protected_decision(tmp_path, monkeypat
         assert (await client.get(f"/api/grants/{grant.id}")).status_code == 401
         detail = await client.get(f"/api/grants/{grant.id}", headers=admin)
         assert detail.json()["purpose"] == purpose
-        assert detail.json()["fileAccess"] == "Remote"
+        assert "fileAccess" not in detail.json()
         denied = await client.post(f"/api/grants/{grant.id}/reject", headers=admin, json={})
         assert denied.json()["state"] == "Denied"
         assert (await client.post(f"/api/grants/{grant.id}/reject", headers=admin, json={})).status_code == 400

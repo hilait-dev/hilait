@@ -24,8 +24,8 @@ Paramiko) with a vanilla-JS browser UI. One server process:
    pane, settings, audit logs.
 3. Lets AI agents reach those machines **only** through a token-bound MCP
    bridge (`hilait mcp`). Agents see the names of machines and the usernames of their accounts, never addresses or secrets.
-   Every agent session needs a human-approved *grant* that states a purpose,
-   a file scope, and (if the machine has several) an account.
+   Every agent session needs a human-approved *grant* that states a purpose
+   and (if the machine has several) an account.
 4. Records everything in an encrypted, hash-chained audit log and can have an
    LLM score each agent session for safety / purpose alignment / correctness,
    optionally auto-revoking access on low scores.
@@ -77,16 +77,15 @@ src/hilait/
   remote_exec.py   Commands beside the terminal: managed sudo, and the script that hands values to a command
   hiding.py        Removes saved values, and their usual encodings, from output, answers and records
   visible.py       Text from agents as the owner reads it: marks unseen characters, and refuses commands for approval that are not plain ASCII
-  files.py         Audited SFTP operations and collision-safe copy/upload/download
+  files.py         Audited SFTP operations, and copies between two sessions that never overwrite
   security.py      ASGI middleware: security headers (frame/sniff/referrer/permissions, HSTS over HTTPS) and 2 MiB body limit
   passkeys.py      WebAuthn: invitations, registration, sign-in, step-up checks, approval policy
-  transfers.py     Hilait-managed server transfer folders (root setting, per agent/machine/tier folders, admin browse API)
   agents.py        Grants, accounts that an agent may ask for, standing authorizations, idle timeout
   enrollment.py    Remote agent self-enrollment requests (claim secret for the agent, six-digit code the owner types to approve)
   mcp_server.py    stdio MCP bridge run on the agent's machine; forwards to /agent/{tool}. `register_agent_tools()` is shared with remote_mcp.py (its tools pass `locals()`; the wrapper drops the captured `call` key)
   remote_mcp.py    Hosted MCP endpoint at /mcp (stateless Streamable HTTP); agent bearer token per request; tools run in-process via run_agent_tool. Requests without a token reach a second server with only the two enrollment tools
   updates.py       Settings → Updates: release list (releases.json on GitHub), guarded update requests, `hilait updater install`
-  updater.py       Standalone stdlib root updater (copied to /usr/local/lib/hilait-updater): installs a release commit, adds the transfer-folder ReadWritePaths drop-in, refreshes itself from a newer shipped copy (UPDATER_VERSION), restarts, health-checks, rolls back
+  updater.py       Standalone stdlib root updater (copied to /usr/local/lib/hilait-updater): installs a release commit, removes the drop-in for the old transfer folder, refreshes itself from a newer shipped copy (UPDATER_VERSION), restarts, health-checks, rolls back
   review.py        LLM activity review: evidence building, prompts, provider streaming, result validation
   review_worker.py Runs review.score() in a process of its own, one per session; both ends of the pipe
   ntfy.py          ntfy push for pending approvals and low review scores
@@ -137,7 +136,6 @@ sub-packages.
  │  audit  : Audit          ── activity-records/<shard>/<seq>.audit                │
  │  sessions: SessionManager ─ Paramiko SSHClient + PTY channel per session        │
  │  files  : FileService    ── SFTP over a session's client                        │
- │  transfers: TransferArea ── server-side transfer root and per-grant folders     │
  │  agents : AgentRuntime   ── grants, authorizations, idle loop, event fan-out    │
  │  enrollment: AgentEnrollment                                                    │
  │  ntfy   : NtfyNotifier   (agents.on_pending → ntfy.notify_pending)              │
@@ -238,7 +236,8 @@ data keys: the first encrypts, all decrypt.
 | `ntfy.enc` | secure | yes | ntfy settings + token |
 | `review-settings.json` | `read/write` | `api_key` only | Review provider/model/thresholds |
 | `reviews.enc`, `review-alerts.enc`, `push-review-alerts.enc` | secure | yes | Review results; per-grant alerted scores |
-| `review-revocations.json`, `activity-settings.json`, `transfer-settings.json` | `read/write` | no | Ordinary settings |
+| `review-revocations.json`, `activity-settings.json` | `read/write` | no | Ordinary settings |
+| `transfer-settings.json` | `read/write` | no | Only the `directory` that the owner had chosen for the old transfer folder, and `seen` |
 | `activity-records/` (movable), `activity-head`, `activity-index` | `Audit` | yes | Audit records; newest sequence and hash; saved index (see §9) |
 | `push.json` | `WebPush` | no | VAPID private key, device subscriptions (needed while locked) |
 | `lan.crt`, `lan.key` | `tls.py` | no | LAN HTTPS identity (needed before sign-in) |
@@ -263,15 +262,6 @@ whether it belongs in `BACKED_UP` there.
 **Activity log export** (`log_export.py`): generators only, so memory stays flat however large the log is;
 never collect the log in a list. The format is described in the module.
 
-**Transfer root** (outside the data dir): saved setting, else
-`HILAIT_TRANSFER_DIR` (absolute), else `<data dir>-transfers` as a sibling
-(`/var/lib/hilait-transfers` for the systemd unit, which lists it in
-`StateDirectory=`). It must be a private (0700, owned) non-symlink folder
-outside the data and activity folders. Layout:
-`<root>/<agent-slug>-<agent id[:8]>/<machine-slug>-<profile id[:8]>/<tier>`,
-each level 0700. Files there are **not encrypted**; they are ordinary files
-the agent copied or the admin staged.
-
 On the agent side, `hilait mcp` keeps its token/pending claim in
 `<user data>/Hilait/agent-clients/<sha256(server url)>.json` unless
 `HILAIT_AGENT_TOKEN` is set.
@@ -285,7 +275,7 @@ A machine (in `connections.json`) is `{id, name, host, port, platform (unix|wind
 passphrase of the key), private_key_data, private_key_info {type, fingerprint, encrypted}, sudo_secret, sudo_policy, extra_checks,
 allowed_agent_ids (always a list), old_name?, unchecked?, checked_utc?, sudo? (free|no)}`. `secret`, `sudo_secret` and
 `private_key_data` are `Store.encrypt`ed on their own. Accounts are called by their username everywhere, also for agents.
-The `id` never changes, and is the `privilege` of grants, revisions, transfers and standing approvals. New ones are UUIDs.
+The `id` never changes, and is the `privilege` of grants, revisions and standing approvals. New ones are UUIDs.
 
 * **Old data** (`accounts.modern`): up to 1.3.5 there were three forms (one login, `normal` and `elevated`, and named accounts),
   descriptions, key files on the server and `null` for all agents. `Store.update_profiles` converts them at the first unlock, a
@@ -343,9 +333,10 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
 (`ENDED` set; ended grants can never resume). Grants are **in memory only**
 (lost on restart; audit retains history).
 
-1. `request_access(connection, purpose, fileAccess, privilege)` — purpose
-   80–8000 chars; scope `None < Remote < LocalTransfers`; ≤3 pending per
-   agent, ≤20 total. Audited as `access_requested`.
+1. `request_access(connection, purpose, account)` — purpose
+   80–8000 chars; ≤3 pending per agent, ≤20 total. Audited as `access_requested`.
+   Every approved grant has the file tools. `fileAccess` is still accepted and has no effect; `file_access` in
+   authorizations from versions up to 1.3.5 is not read any more.
    A machine that is not ready (`SessionManager.readiness`, §8) is refused first, with
    `PermissionError` and the record `access_request_not_ready`: approving never accepts a
    fingerprint, so nobody could approve it. `tests/conftest.py` treats every machine as ready
@@ -356,8 +347,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    `SSHConnectionError` (machine name only, never host/port) without creating
    a grant or notifying anyone. `tests/conftest.py` replaces the probe with a
    no-op unless a test is marked `real_probe`.
-2. If an active standing authorization exists for (agent, machine, tier)
-   with a scope ≥ requested, it auto-approves.
+2. If an active standing authorization exists for (agent, machine, account), it auto-approves.
 3. Otherwise the UI shows the request and ntfy (if enabled) sends
    approve/deny links to `/approve/{grant_id}`. `renderWaiting()` in app.js lists
    every waiting request, also of new agents; nothing opens by itself. Access, sudo
@@ -369,10 +359,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    and secret requests, without the command. Both are in memory only.
 4. Approval (`AgentRuntime.approve`) opens a **new** SSH session for that
    grant (never reuses or promotes one), re-validates permissions and
-   `credential_revision` after the connection opens (race guard). For
-   `LocalTransfers` it calls `TransferArea.folder_for(agent, profile, tier)`
-   to create/reuse the grant's server folder (never a typed path) and stores
-   it as `grant.local_folder` (agent sees `localFolder`). It optionally
+   `credential_revision` after the connection opens (race guard). It optionally
    creates/updates a timed (≤8760 h) or permanent authorization. Elevated
    approval requires `elevated_confirmed: true`.
 5. Human controls: `pause` (the idle timer stops), `continue` (only from `Paused` with a session),
@@ -387,14 +374,13 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    agent tool call; `owned(active=True)` refreshes `last_activity`). Agents
    see the timeout as `idleTimeoutMinutes` in `request_access`/`access_status`.
 
-`AgentRuntime.owned(identity, grant_id, active=, files=, local=)` is the
+`AgentRuntime.owned(identity, grant_id, active=)` is the
 authorization gate for every operational tool; file operations re-run it as
 a `guard` after acquiring the session's file lock.
 
 ### Standing authorizations
 Records in `authorizations.json`: `id, agent_id, profile_id, connection,
-expires_utc | permanent, privilege, credential_revision, file_access,
-revoked`. `active_authorizations()` filters out revoked,
+expires_utc | permanent, privilege, credential_revision, revoked`. `active_authorizations()` filters out revoked,
 expired, agent-inactive, tier-disallowed, or credential-revision-stale
 entries. Revocation keeps the record (audit history).
 
@@ -405,7 +391,7 @@ entries. Revocation keeps the record (audit history).
 `terminal_read(cursor)`, `terminal_screen` (asks an open browser terminal for
 a rendered snapshot within 2 s, else ANSI-stripped last ~80 lines),
 `files(action=list|stat|read|write|mkdir|rename|delete|chmod|symlink)`,
-`copy(direction=remote|upload|download)`, `request_sudo(command, reason)`,
+`copy(access, path, destination, destinationAccess)` (`direction` is still accepted; `upload` and `download` are refused with an explanation), `request_sudo(command, reason)`,
 `secrets()`, `use_secret(command, secrets, purpose, delivery=file|stdin|env, sudo)`.
 Every tool result for access includes the "NO SHENANIGANS" warning
 (`AGENT_WARNING` / `ELEVATED_WARNING`). The bridge allows HTTP only on
@@ -484,15 +470,18 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   (`terminal_input_sent`); **human input is redacted** to its length.
 * `files.remote_path` requires absolute paths, forbids `..` and NUL, and
   normalizes Windows paths (`C:\x` → `/C:/x`, rejects reserved names).
-  `local_path` confines LocalTransfers to the grant's Hilait transfer
-  folder; agents give that side as a path relative to it.
 * Read/write chunks ≤256 KiB. `write` without `overwrite` only creates a new
   file; `overwrite=true` at offset 0 creates the file or replaces (truncates) its
   whole content; `overwrite=true` at a later offset continues a chunked write into
   an existing file. Copies never overwrite, refuse
   symlinks, cap depth at 64, and write via `.part` temp + rename. Names listed by a remote
   server go through `child_name()` before they are joined to a path.
-* Cross-tier remote copies by agents are refused.
+* **A copy between two sessions** needs two approved grants of the same agent: two machines, or two accounts of one machine.
+  `copy_remote` reads a piece into memory and writes it to the other side; nothing of it is written on this server, also not in the
+  log. Before each piece and before the final rename it calls `check`, which raises when one of the grants is not `Approved`
+  any more. The half file is then removed.
+* Up to 1.3.5 there was a transfer folder on this server. Nothing reads or writes it now. `Runtime.find_old_files` looks at the
+  unlock whether it has files; `oldFiles` in the state shows the note until `POST /api/old-files/seen`.
 
 ---
 
@@ -553,8 +542,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `sudo_requested/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
   `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
-  `transfer_settings_changed`, `transfer_file_uploaded/downloaded`,
-  `transfer_item_deleted`.
+  only in older logs: `transfer_*`, `automatic_approval_file_access_changed`.
 
 ---
 
@@ -628,14 +616,11 @@ Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-stor
 `POST /api/secret-approvals/{id}/revoke`,
 `POST /api/profiles/{id}/check` `{fingerprint?}`, `POST|DELETE /api/sessions[/{id}]`,
 `POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `{id}/revoke`, `DELETE {id}`), `/api/authorizations`
-(+ `{id}/extend|file-access|revoke`), `GET /api/grants/{id}`,
+(+ `{id}/extend|revoke`), `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|continue}`, `POST /api/agents/{id}/stop`,
 `/api/logs?limit=&before=` (one page; + `{id}`, `DELETE {id}`, `{id}/export`), `GET /api/report`,
 `GET|PUT /api/activity/settings`, `POST /api/activity/export` `{days, encrypted, passphrase, passkey}` (sets a
-one-minute, single-use cookie) then `GET /api/activity/export/download`, `GET|PUT /api/transfers/settings`,
-`GET /api/transfers?path=` (list), `GET|POST|DELETE /api/transfers/file?path=`
-(download / raw-body upload, never overwrites / delete; paths relative to the
-transfer root), `POST /api/review/settings|models|{id}`,
+one-minute, single-use cookie) then `GET /api/activity/export/download`, `POST /api/old-files/seen`, `POST /api/review/settings|models|{id}`,
 `POST /api/review-all`, `POST /api/sudo/{id}/decide`,
 `GET /api/update[?refresh=true]` (current, releases with notes/newer/current flags, updater state, status,
 open sessions/grants), `GET /api/update/status`, `POST /api/update {version,
@@ -694,7 +679,7 @@ WebSockets: `/ws/events` (state snapshot then events), `/ws/terminal/{id}`
 `screen_response`; server → `output` {base64}, `reset` (the full buffer follows; sent when a slow browser fell behind), `screen_request`, `closed`).
 
 `GET /api/state` returns `profiles, groups, sessions, agents, tokenRequests, grants,
-authorizations, reviewSettings, sudoRequests, secrets, secretRequests, secretApprovals, passkeys, activityProblems, canRestore` — the UI's main
+authorizations, reviewSettings, sudoRequests, secrets, secretRequests, secretApprovals, passkeys, activityProblems, canRestore, oldFiles` — the UI's main
 model.
 
 ---
@@ -797,9 +782,6 @@ model.
   choosing one jumps to its page.
 * `showSignIn()` covers sign-in, unlocking and "not set up yet"; `showSetup(token, first)` adds a passkey from
   a `#setup=`/`#add=` link. `backupSettings()` shows restore on a fresh install, otherwise create.
-* Settings → File transfers (`transferSettings` in app.js) browses the
-  transfer root with breadcrumbs, uploads/downloads/deletes items, and edits
-  the root folder.
 * Static URLs are cache-busted with `?v={{VERSION}}`, so **bump the version
   whenever static assets change**. `{{BUILD}}` shows the pip VCS commit
   (`build_id()`), `package`, or `source`.
@@ -820,7 +802,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   (`tests/ssh_fixture.py`); the `unlock` fixture sets up a passkey
   (`tests/soft_authenticator.py`, a software authenticator with PRF) and returns a session.
   Main suites: `test_add_machine` (every page of a machine, in a real browser), `test_old_machines` (data of versions up to 1.3.5), `test_integration` (SSH, host trust, SFTP, agent scope),
-  `test_tiered_access`, `test_transfers`, `test_review`, `test_storage`,
+  `test_tiered_access`, `test_file_copies`, `test_review`, `test_storage`,
   `test_passkeys` (setup, unlocking, vault), `test_hardening` (one test per problem found before 1.0),
   `test_backup`, `test_agent_enrollment`,
   `test_ntfy`, `test_lan`, `test_mcp`, `test_build_info`,
@@ -864,7 +846,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 2. Credentials are sent over SSH only after the host-key fingerprint matches
    a human-trusted value.
 3. Each approval opens a fresh SSH session bound to one grant; grants are
-   never widened (scope, account identity, or machine) after approval.
+   never widened (account identity or machine) after approval.
 4. Authorization is per agent × machine × account identity and invalidated by credential
    revision changes.
 5. Human keystrokes are never stored verbatim; secrets never enter audit
@@ -879,21 +861,19 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
    recovery. Do not add one. A backup exists only under its passphrase. The one unencrypted way out is the activity log
    export, which the owner must choose and confirm with a passkey.
 10. The browser UI loads nothing from third-party origins.
-11. Server-side transfer locations are chosen by Hilait, never by an agent
-    or a typed approval field, and are separate per agent × machine × account identity
-    (so they cannot bridge tiers that `copy` keeps apart).
+11. An agent can copy between two accounts or machines only while it has an approved grant for both. This is checked again during
+    the copy. Nothing of a copied file is written on the Hilait server.
 12. Actions that grant or widen access go through `require_passkey()` in
-    server.py (grant approve, sudo approve, authorization create/extend,
-    file-access widening). So do the `ALWAYS` actions, which include agent token approval. The browser side is
+    server.py (grant approve, sudo approve, authorization create/extend). So do the `ALWAYS` actions, which include agent token approval. The browser side is
     automatic: `api()` in app.js/approve.js routes through
     `HilaitPasskey.attach()`, whose `stepFor()` or server-supplied step must cover every such
     endpoint. Narrowing actions (reject, pause, revoke) never require one.
 13. Every HTTP response passes through `SecurityMiddleware`; JSON bodies over
-    2 MiB are refused (only `/api/transfers/file` and `/api/backup/restore` stream). The page CSPs stay
+    2 MiB are refused (only `/api/backup/restore` streams). The page CSPs stay
     `'self'`-only, including `connect-src`.
 14. In-app updates: the service only writes a version number to `update/request.json`; the root updater builds the
     download URL from its own config (fixed repo, `archive/<commit>.zip`) using the commit recorded for that version in
-    `releases.json` on GitHub; it accepts only versions listed there. Never let the service pass URLs, paths or commands to the updater. The transfer-folder drop-in uses only the root-owned `transfer_dir` in `/etc/hilait/updater.json` (from the unit at install time), never `transfer-settings.json`, which the service can write. The updater runs as root and must never write into a folder the service controls. Bump `UPDATER_VERSION` whenever updater.py changes: installed updaters replace themselves only with a higher version.
+    `releases.json` on GitHub; it accepts only versions listed there. Never let the service pass URLs, paths or commands to the updater. The updater runs as root and must never write into a folder the service controls. Bump `UPDATER_VERSION` whenever updater.py changes: installed updaters replace themselves only with a higher version.
 15. Web Push only ever posts to subscription endpoints on the push-service
     allowlist in `push.endpoint_allowed` (HTTPS, port 443, known hosts), so the
     subscription API cannot turn Hilait into a request proxy; payloads are always

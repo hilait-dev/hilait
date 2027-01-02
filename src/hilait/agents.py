@@ -13,10 +13,8 @@ from . import accounts as logins
 from .files import FileService
 from .sessions import SessionManager, SSHConnectionError, probe_ssh
 from .storage import Audit, Store, utc_now
-from .transfers import TransferArea
 
 LOG = logging.getLogger(__name__)
-SCOPES = {"None": 0, "Remote": 1, "LocalTransfers": 2}
 IDLE_MINUTES = 10  # an agent that does nothing for so long is stopped
 ENDED = {"Denied", "Expired", "Revoked", "Closed"}
 AGENT_WARNING = ("NO SHENANIGANS. Hilait records agent activity for review. Obfuscated or concealed "
@@ -52,12 +50,10 @@ class Grant:
     profile_id: str
     connection: str
     purpose: str
-    file_access: str
     privilege: str = "legacy"
     requested_utc: str = field(default_factory=utc_now)
     state: str = "Pending"
     session_id: str | None = None
-    local_folder: str | None = None
     last_activity: float = field(default_factory=time.monotonic)
     active_ops: int = 0
     waiting_for_sudo: bool = False
@@ -71,8 +67,10 @@ class Grant:
     idle_minutes: int | None = None  # it was ended after this long without doing anything
 
     def notification_title(self):
-        account = f"the account {self.account} on " if self.multiple_accounts else ""
-        return f"{self.agent} wants to use {account}{self.connection}"
+        return f"{self.agent} wants to use {self.place()}"
+
+    def place(self) -> str:
+        return (f"the account {self.account} on " if self.multiple_accounts else "") + self.connection
 
     def ending(self) -> str | None:
         """How the work ended, for the owner."""
@@ -83,9 +81,9 @@ class Grant:
     def public(self) -> dict:
         return {"access": self.id, "agentId": self.agent_id, "agent": self.agent,
                 "connection": self.connection, "profile": self.profile_id,
-                "purpose": self.purpose, "fileAccess": self.file_access, "privilege": self.privilege,
+                "purpose": self.purpose, "privilege": self.privilege,
                 "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks,
-                "state": self.state, "session": self.session_id, "localFolder": self.local_folder,
+                "state": self.state, "session": self.session_id,
                 "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo,
                 "multipleAccounts": self.multiple_accounts,
                 "sudoAvailable": self.sudo_available and self.state not in ENDED}
@@ -94,15 +92,13 @@ class Grant:
         return {"grant": self.id, "agentId": self.agent_id, "agent": self.agent,
                 "profile": self.profile_id, "connection": self.connection,
                 "purpose": self.purpose, "session": self.session_id,
-                "fileAccess": self.file_access, "privilege": self.privilege,
+                "privilege": self.privilege,
                 "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks}
 
 
 class AgentRuntime:
-    def __init__(self, store: Store, audit: Audit, sessions: SessionManager, files: FileService,
-                 transfers: TransferArea | None = None) -> None:
+    def __init__(self, store: Store, audit: Audit, sessions: SessionManager, files: FileService) -> None:
         self.store, self.audit, self.sessions, self.files = store, audit, sessions, files
-        self.transfers = transfers or TransferArea(store, audit)
         self.grants: dict[str, Grant] = {}
         self.lock = asyncio.Lock()
         self.notifications: set[asyncio.Queue] = set()
@@ -220,10 +216,9 @@ class AgentRuntime:
                      if item["agent_id"] == agent_id and item["profile_id"] == profile_id
                      and item.get("privilege", "legacy") == tier), None)
 
-    def create_authorization(self, agent_id: str, profile_id: str, hours: float | None, scope: str,
-                             *, permanent: bool = False, privilege: str | None = None) -> dict:
-        if (not permanent and (hours is None or not 0 < hours <= 8760)) or scope not in SCOPES:
-            raise ValueError("Choose a period up to 365 days and a valid file scope.")
+    def create_authorization(self, agent_id: str, profile_id: str, hours: float | None, *, permanent: bool = False, privilege: str | None = None) -> dict:
+        if not permanent and (hours is None or not 0 < hours <= 8760):
+            raise ValueError("Choose a period up to 365 days.")
         profile = self.store.profile(profile_id)
         tier = resolve_privilege(profile, privilege)
         if self.active_authorization(agent_id, profile_id, tier):
@@ -236,7 +231,7 @@ class AgentRuntime:
                 "connection": profile["name"], "expires_utc": None if permanent else (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(),
                 "permanent": permanent, "privilege": tier, "account": logins.account(profile, tier)["username"],
                 "credential_revision": credential_revision(profile, tier),
-                "file_access": scope, "revoked": False}
+                "revoked": False}
         items = self.authorizations()
         items.append(item)
         self.audit.write("automatic_approval_enabled", {"agentId": agent_id, "profile": profile_id}, item)
@@ -271,24 +266,6 @@ class AgentRuntime:
         self._notify({"type": "authorizations"})
         return item
 
-    def change_authorization_file_access(self, authorization_id: str, scope: str) -> dict:
-        if not isinstance(scope, str) or scope not in SCOPES:
-            raise ValueError("Choose a valid file access level.")
-        if authorization_id not in {item["id"] for item in self.active_authorizations()}:
-            raise KeyError("Active authorization not found.")
-        items = self.authorizations()
-        item = next(item for item in items if item["id"] == authorization_id)
-        previous = {"file_access": item["file_access"]}
-        item["file_access"] = scope
-        item.pop("local_folder", None)
-        self.audit.write("automatic_approval_file_access_changed",
-                         {"agentId": item["agent_id"], "profile": item["profile_id"]},
-                         {"authorizationId": item["id"], "previous": previous,
-                          "current": {"file_access": item["file_access"]}})
-        self.store.write("authorizations.json", items)
-        self._notify({"type": "authorizations"})
-        return item
-
     def revoke_authorization(self, authorization_id: str, reason: str = "Agent/machine authorization revoked") -> None:
         items = self.authorizations()
         item = next((a for a in items if a["id"] == authorization_id), None)
@@ -305,8 +282,7 @@ class AgentRuntime:
                 self.change(grant, "Revoked", reason)
         self._notify({"type": "authorizations"})
 
-    async def request(self, agent: dict, profile_id: str, purpose: str, scope: str = "None",
-                      privilege: str | None = None, account: str | None = None) -> Grant:
+    async def request(self, agent: dict, profile_id: str, purpose: str, privilege: str | None = None, account: str | None = None) -> Grant:
         omitted = privilege is None and account is None
         if account is not None:
             if privilege is not None:
@@ -317,12 +293,12 @@ class AgentRuntime:
         profile = self.permitted_profile(agent, profile_id, privilege)
         tier = resolve_privilege(profile, privilege)
         purpose = purpose.strip()
-        if not 80 <= len(purpose) <= 8000 or scope not in SCOPES:
-            raise ValueError("State a detailed purpose (80–8000 characters) and valid file access.")
+        if not 80 <= len(purpose) <= 8000:
+            raise ValueError("State a detailed purpose (80–8000 characters).")
         if sum(g.state == "Pending" for g in self.grants.values()) >= 20 or sum(g.state == "Pending" and g.agent_id == agent["id"] for g in self.grants.values()) >= 3:
             raise ValueError("Too many pending requests.")
         about = ({"agentId": agent["id"], "agent": agent["name"], "profile": profile_id, "connection": profile["name"]},
-                 {"purpose": purpose, "fileAccess": scope, "privilege": tier})
+                 {"purpose": purpose, "privilege": tier})
         # Approving never accepts a fingerprint, so nobody could approve this.
         if self.sessions.readiness(profile, tier) != "ready":
             self.audit.write("access_request_not_ready", *about)
@@ -336,15 +312,14 @@ class AgentRuntime:
         if self.permitted_profile(agent, profile_id, tier) != profile:
             raise PermissionError("Connection changed. Ask again.")
         row = logins.account(profile, tier)
-        grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, scope, tier,
+        grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, tier,
                       account=row["username"], used_default=omitted, extra_checks=row["extra_checks"],
                       multiple_accounts=len(logins.accounts(profile)) > 1,
                       sudo_available=logins.sudo_available(profile, row))
-        self.audit.write("access_requested", grant.context(), {"purpose": purpose, "fileAccess": scope, "privilege": tier})
+        self.audit.write("access_requested", grant.context(), {"purpose": purpose, "privilege": tier})
         self.grants[grant.id] = grant
         self._notify({"type": "request", "grant": grant.public()})
-        authorization = self.active_authorization(agent["id"], profile_id, tier)
-        if authorization and SCOPES[scope] <= SCOPES[authorization["file_access"]]:
+        if self.active_authorization(agent["id"], profile_id, tier):
             try:
                 await self.approve(grant.id)
             except Exception as exc:
@@ -361,8 +336,7 @@ class AgentRuntime:
             self.change(grant, "Expired", "Approval request expired")
         return grant
 
-    def owned(self, agent: dict, grant_id: str, *, active: bool = False, files: bool = False,
-              local: bool = False) -> Grant:
+    def owned(self, agent: dict, grant_id: str, *, active: bool = False) -> Grant:
         grant = self.grants.get(grant_id)
         if not grant or grant.agent_id != agent["id"] or not agent["active"]:
             raise PermissionError("Unknown access for this registered agent.")
@@ -372,10 +346,6 @@ class AgentRuntime:
             raise PermissionError(f"Access is {grant.state}; wait for or obtain human approval.")
         if active and grant.waiting_for_sudo:
             raise PermissionError("A sudo request or a command with a secret is still waiting for a decision or running.")
-        if files and SCOPES[grant.file_access] < SCOPES["Remote"]:
-            raise PermissionError("Remote file access was not requested and approved.")
-        if local and grant.file_access != "LocalTransfers":
-            raise PermissionError("Server-folder transfers (LocalTransfers) were not requested and approved.")
         if active:
             grant.last_activity = time.monotonic()
         return grant
@@ -394,11 +364,7 @@ class AgentRuntime:
         agent = next((a for a in self.store.agents() if a["id"] == grant.agent_id and a["active"]), None)
         if not agent:
             raise PermissionError("Agent access was revoked.")
-        saved_profile = self.permitted_profile(agent, grant.profile_id, grant.privilege)
-        profile = login_profile(saved_profile, grant.privilege)
-        # Hilait chooses the server-side transfer folder; nobody types a path.
-        local_folder = (self.transfers.folder_for(agent, saved_profile, grant.privilege)
-                        if grant.file_access == "LocalTransfers" else None)
+        profile = login_profile(self.permitted_profile(agent, grant.profile_id, grant.privilege), grant.privilege)
         self.approving.add(grant_id)
         try:
             session = await self.sessions.open(profile, owner=grant.agent,
@@ -415,7 +381,7 @@ class AgentRuntime:
         except (KeyError, PermissionError, ValueError):
             await self.sessions.close(session.id, "Access changed while SSH was opening")
             raise PermissionError("Access changed while the SSH connection was opening.") from None
-        grant.session_id, grant.local_folder = session.id, local_folder
+        grant.session_id = session.id
         self.change(grant, "Approved", "Connection request approved by user")
         if duration_hours or permanent:
             existing = self.active_authorization(grant.agent_id, grant.profile_id, grant.privilege)
@@ -425,15 +391,12 @@ class AgentRuntime:
                     if item["id"] == existing["id"]:
                         item["expires_utc"] = None if permanent else (datetime.now(timezone.utc) + timedelta(hours=duration_hours)).isoformat()
                         item["permanent"] = permanent
-                        item["file_access"] = grant.file_access
-                        item.pop("local_folder", None)
                         self.audit.write("automatic_approval_updated", grant.context(), item)
                         break
                 self.store.write("authorizations.json", items)
             else:
                 self.create_authorization(grant.agent_id, grant.profile_id, duration_hours,
-                                          grant.file_access, permanent=permanent,
-                                          privilege=grant.privilege)
+                                          permanent=permanent, privilege=grant.privilege)
         return grant
 
     def change(self, grant: Grant, state: str, reason: str) -> None:

@@ -86,7 +86,7 @@ class NtfyNotifier:
         address = config["hilait_url"] + "/approve/" + quote(grant.id, safe="")
         preview = grant.purpose[:180].strip() + ("…" if len(grant.purpose) > 180 else "")
         payload = {"topic": config["topic"], "title": grant.notification_title(),
-                   "message": f"{preview}\nFiles: {grant.file_access}",
+                   "message": preview,
                    "priority": 5 if grant.extra_checks else 4,
                    "actions": [{"action": "view", "label": "Review and approve",
                                 "url": address + "?choice=approve"},

@@ -37,7 +37,7 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
         key = Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()).decode()
         keyed = (await client.post("/api/profiles", headers=headers, json={
             **login, "address": "10.0.0.2", "username": "ada", "auth_method": "key", "private_key": key})).json()["profile"]
-        old.agents.create_authorization(agent["id"], machine["id"], None, "Remote", permanent=True)
+        old.agents.create_authorization(agent["id"], machine["id"], None, permanent=True)
         old.store.write("known-hosts.json", {"[10.0.0.1]:22": "SHA256:abc"})
         old.reviewer.save_settings({"provider": "openai", "model": "m", "api_key": "sk-secret", "alert_thresholds": {"safety": 4}})
         old.ntfy.save({"server_url": "https://ntfy.sh", "topic": "t", "token": "ntfy-secret"})

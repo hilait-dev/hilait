@@ -7,6 +7,7 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import re
 import secrets
 import sys
@@ -20,7 +21,7 @@ from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
@@ -45,7 +46,6 @@ from .remote_mcp import RemoteMCP
 from .saved_secrets import Secrets
 from .secret_use import SCOPES as SECRET_SCOPES, SecretUse
 from .security import SecurityMiddleware
-from .transfers import TransferArea
 from .updates import UpdateManager
 from .updater import VERSION_PATTERN, version_key
 from .visible import check_and_record, reason as one_line
@@ -53,6 +53,7 @@ from .visible import check_and_record, reason as one_line
 STATIC = Path(__file__).parent / "static"
 ENROLLMENT_WAIT_SECONDS = 20
 EXPORT_COOKIE = "hilait-export"
+OLD_FILES = "transfer-settings.json"
 REPORT_FIELDS = ("grant", "agent", "connection", "start", "opened", "last", "end", *STATS)
 REVIEW_RETRY_SECONDS = (15, 30, 60, 60, 120)
 LOG = logging.getLogger(__name__)
@@ -83,9 +84,8 @@ class Runtime:
         self.secrets = Secrets(self.store, self.hiding)
         self.sessions = SessionManager(self.store, self.audit, self.hiding)
         self.files = FileService(self.sessions, self.audit)
-        self.transfers = TransferArea(self.store, self.audit)
         self.passkeys = Passkeys(self.store, self.audit)
-        self.agents = AgentRuntime(self.store, self.audit, self.sessions, self.files, self.transfers)
+        self.agents = AgentRuntime(self.store, self.audit, self.sessions, self.files)
         self.enrollment = AgentEnrollment(self.store, self.audit)
         self.ntfy = NtfyNotifier(self.store, self.audit)
         self.push = WebPush(self.store, self.audit)
@@ -99,6 +99,7 @@ class Runtime:
         self.sudo_consents: set[str] = set()
         self.answers: dict[tuple[str, str], dict] = {}  # how the newest sudo and secret requests ended
         self.updates = UpdateManager(self.store, self.audit)
+        self.old_files: str | None = None
         self.ready = False
         self.unlocking = threading.Lock()
 
@@ -116,7 +117,16 @@ class Runtime:
             self.audit.write("unlocked", {}, {"version": __version__})
             for username, path, problem in self.store.update_profiles():
                 self.audit.write("key_file_not_read", {}, {"username": username, "path": path, "problem": problem})
+            self.old_files = self.find_old_files()
             self.ready = True
+
+    def find_old_files(self) -> str | None:
+        """Up to 1.3.5, agents could copy to a folder on this server. Where it is, if it has files and the owner was not told."""
+        saved = self.store.read(OLD_FILES, {})
+        folder = saved.get("directory") or os.environ.get("HILAIT_TRANSFER_DIR") or f"{self.store.root}-transfers"
+        if saved.get("seen") or not os.path.isabs(folder):
+            return None
+        return folder if any(files for _, _, files in os.walk(folder)) else None
 
     def require_ready(self) -> None:
         if not self.ready:
@@ -211,6 +221,7 @@ class Runtime:
             "passkeys": len(self.passkeys.vault.passkeys()),
             "activityProblems": self.audit.problems,
             "canRestore": backup.is_fresh(self.store),
+            "oldFiles": self.old_files,
         }
 
 
@@ -437,7 +448,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             if target not in runtime.sudo_requests:
                 raise KeyError("Sudo request not found.")
             return target, True
-        if action in {"authorization_extend", "authorization_file_access"}:
+        if action == "authorization_extend":
             item = next((a for a in runtime.agents.authorizations() if a["id"] == target), None)
             if item is None:
                 raise KeyError("Authorization not found.")
@@ -1141,11 +1152,7 @@ def create_app(root: Path | None = None) -> FastAPI:
 
     @app.post("/api/sessions/{session_id}/copy", dependencies=[Depends(admin)])
     async def human_copy(session_id: str, payload: dict):
-        # The server side of an upload or download is always the transfer folder, whatever the browser sends.
-        folder = (str(await asyncio.to_thread(runtime.transfers.existing_root))
-                  if payload["direction"] in {"upload", "download"} else None)
-        return await runtime.files.copy(session_id, payload["direction"], payload["path"], payload["destination"],
-                                        destination_id=payload.get("destinationSession"), local_folder=folder)
+        return await runtime.files.copy(session_id, payload["path"], payload["destination"], destination_id=payload.get("destinationSession"))
 
     @app.post("/api/agents", dependencies=[Depends(admin)])
     async def create_agent(payload: dict, response: Response):
@@ -1225,7 +1232,6 @@ def create_app(root: Path | None = None) -> FastAPI:
                         payload)
         return runtime.agents.create_authorization(payload["agent_id"], payload["profile_id"],
                                                    None if payload.get("permanent") is True else float(payload["hours"]),
-                                                   payload.get("file_access", "None"),
                                                    permanent=payload.get("permanent") is True,
                                                    privilege=payload.get("privilege"))
 
@@ -1236,16 +1242,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         hours = float(payload["hours"]) if "hours" in payload else None
         return runtime.agents.extend_authorization(authorization_id, hours, permanent=permanent,
                                                    elevated_confirmed=payload.get("elevated_confirmed") is True)
-
-    @app.post("/api/authorizations/{authorization_id}/file-access")
-    async def change_authorization_file_access(authorization_id: str, payload: dict,
-                                               session: str = Depends(admin_session)):
-        item = next((a for a in runtime.agents.authorizations() if a["id"] == authorization_id), None)
-        scopes = ["None", "Remote", "LocalTransfers"]
-        if item and payload.get("file_access") in scopes and \
-                scopes.index(payload["file_access"]) > scopes.index(item.get("file_access", "None")):
-            require_passkey(session, "authorization_file_access", authorization_id, payload)
-        return runtime.agents.change_authorization_file_access(authorization_id, payload.get("file_access"))
 
     @app.post("/api/authorizations/{authorization_id}/revoke", dependencies=[Depends(admin)])
     async def revoke_authorization(authorization_id: str):
@@ -1469,38 +1465,13 @@ def create_app(root: Path | None = None) -> FastAPI:
         target, elevated = step_up_target(action, str(payload.get("target", "")))
         if action == "agent_token_approve":  # a mistyped code should not cost a passkey prompt
             runtime.enrollment.check_code(target, str(payload.get("code", "")))
-        if action == "authorization_file_access":
-            item = next(a for a in runtime.agents.authorizations() if a["id"] == target)
-            scopes = ["None", "Remote", "LocalTransfers"]
-            wanted = payload.get("file_access")
-            if wanted not in scopes or scopes.index(wanted) <= scopes.index(item.get("file_access", "None")):
-                return {"required": False}
         return runtime.passkeys.assertion_options(session, action, target, page_origin(request), elevated=elevated)
 
-    @app.get("/api/transfers/settings", dependencies=[Depends(admin)])
-    async def transfer_settings():
-        return runtime.transfers.settings()
-
-    @app.put("/api/transfers/settings", dependencies=[Depends(admin)])
-    async def save_transfer_settings(payload: dict):
-        return await asyncio.to_thread(runtime.transfers.update_settings, payload.get("directory"))
-
-    @app.get("/api/transfers", dependencies=[Depends(admin)])
-    async def list_transfers(path: str = ""):
-        return await asyncio.to_thread(runtime.transfers.list, path)
-
-    @app.get("/api/transfers/file", dependencies=[Depends(admin)])
-    async def download_transfer(path: str):
-        target = await asyncio.to_thread(runtime.transfers.file, path)
-        return FileResponse(target, filename=target.name, headers={"Cache-Control": "no-store"})
-
-    @app.post("/api/transfers/file", dependencies=[Depends(admin)])
-    async def upload_transfer(path: str, request: Request):
-        return await runtime.transfers.upload(path, request.stream())
-
-    @app.delete("/api/transfers/file", dependencies=[Depends(admin)])
-    async def delete_transfer(path: str):
-        return await asyncio.to_thread(runtime.transfers.delete, path)
+    @app.post("/api/old-files/seen", dependencies=[Depends(admin)])
+    async def old_files_seen():
+        runtime.store.write(OLD_FILES, {**runtime.store.read(OLD_FILES, {}), "seen": True})
+        runtime.old_files = None
+        return {"seen": True}
 
     @app.get("/api/logs/{grant_id}", dependencies=[Depends(admin)])
     async def log_detail(grant_id: str):
@@ -1787,16 +1758,14 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
                 "warning": ELEVATED_WARNING if grant.extra_checks else AGENT_WARNING}
     if tool == "request_access":
         grant = await agents.request(identity, payload["connection"], one_line(runtime.hiding, payload["purpose"]),
-                                     payload.get("fileAccess", "None"), payload.get("privilege"), payload.get("account"))
+                                     payload.get("privilege"), payload.get("account"))
         return access_view(grant)
     if tool == "access_status":
         return access_view(agents.owned(identity, payload["access"]))
     if tool == "release_access":
         return await agents.release(identity, payload["access"])
     if tool in {"terminal_write", "terminal_read", "terminal_screen", "files", "copy", "request_sudo", "use_secret"}:
-        grant = agents.owned(identity, payload["access"], active=True,
-                             files=tool in {"files", "copy"},
-                             local=tool == "copy" and payload.get("direction") in {"upload", "download"})
+        grant = agents.owned(identity, payload["access"], active=True)
         session_id = grant.session_id
         if not session_id:
             raise PermissionError("Approved SSH session is closed.")
@@ -1819,27 +1788,25 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
             return await sessions.screen(session_id)
         if tool == "files":
             result = await files.operate(session_id, payload["action"].lower(), payload["path"], for_agent=True,
-                                       guard=lambda: agents.owned(identity, grant.id, active=True, files=True),
+                                       guard=lambda: agents.owned(identity, grant.id, active=True),
                                        **{k: v for k, v in payload.items() if k not in {"access", "action", "path", "for_agent", "guard"}})
             note_file(payload["action"].lower(), payload.get("destination"))
             return result
         if tool == "copy":
-            target_id = None
-            if payload.get("direction") == "remote":
-                other = agents.owned(identity, payload.get("destinationAccess") or grant.id, active=True, files=True)
-                if other.privilege != grant.privilege:
-                    raise PermissionError("Cross-tier copies require a separate human-controlled transfer.")
-                target_id = other.session_id
-            def copy_guard():
-                agents.owned(identity, grant.id, active=True, files=True,
-                             local=payload["direction"] in {"upload", "download"})
-                if payload["direction"] == "remote":
-                    target = agents.owned(identity, payload.get("destinationAccess") or grant.id, active=True, files=True)
-                    if target.privilege != grant.privilege:
-                        raise PermissionError("Cross-tier copies require a separate human-controlled transfer.")
-            result = await files.copy(session_id, payload["direction"], payload["path"], payload["destination"],
-                                    destination_id=target_id, local_folder=grant.local_folder, guard=copy_guard)
-            note_file("copy", other.connection if payload["direction"] == "remote" else payload["destination"])
+            direction = payload.get("direction") or "remote"
+            if direction in {"upload", "download"}:
+                raise ValueError("The transfer folder is gone. Copy between two approved machines instead.")
+            if direction != "remote":
+                raise ValueError("Unknown copy direction.")
+            other = agents.owned(identity, payload.get("destinationAccess") or grant.id, active=True)
+
+            def both_approved() -> None:
+                for access in (grant, other):
+                    if access.state != "Approved":
+                        raise PermissionError(f"Access is {access.state}; the copy was stopped.")
+                    access.last_activity = time.monotonic()
+            result = await files.copy(session_id, payload["path"], payload["destination"], destination_id=other.session_id, check=both_approved)
+            note_file("copy", other.place())
             return result
         if tool == "request_sudo":
             return await _sudo(runtime, grant, payload["command"], one_line(runtime.hiding, payload["reason"]))

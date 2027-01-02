@@ -31,7 +31,6 @@ DECIDED = {
     "POST /api/agent-enrollment/{}/approve": (1, "gives access"),
     "POST /api/authorizations": (1, "gives access"),
     "POST /api/authorizations/{}/extend": (1, "gives access"),
-    "POST /api/authorizations/{}/file-access": (1, "the same button can also give access"),
     "POST /api/agents/{}/permissions": (1, "the same button can also give access"),
     "POST /api/profiles/{}/accounts": (1, "the same button can also give access"),
     "POST /api/profiles": (1, "the same button can also give access"),
@@ -62,9 +61,7 @@ DECIDED = {
     # Files, logs and settings: nobody's access changes
     "POST /api/sessions/{}/files": (10, "works with files"),
     "POST /api/sessions/{}/copy": (1, "works with files"),
-    "POST /api/transfers/file": (1, "works with files"),
-    "DELETE /api/transfers/file": (1, "works with files"),
-    "PUT /api/transfers/settings": (1, "a setting"),
+    "POST /api/old-files/seen": (1, "only hides a note"),
     "DELETE /api/logs/{}": (1, "deletes a log"),
     "POST /api/activity/export": (1, "gives the log"),
     "PUT /api/activity/settings": (1, "a setting"),

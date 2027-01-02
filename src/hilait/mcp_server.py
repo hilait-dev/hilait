@@ -135,9 +135,9 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
     async def connections() -> list[dict]:
         return await call("connections", {})
 
-    @mcp.tool(description="Request a fresh SSH session for a detailed stated purpose (80–8000 characters). Include desired fileAccess: None, Remote, or LocalTransfers (Remote plus copies through a Hilait-managed transfer folder on the server). Choose account by name from connections; you can omit it if the machine has only one. The result includes sudoAvailable for this account. The old privilege parameter still accepts the values listed under privileges. NO SHENANIGANS: activity is logged and reviewed; obfuscation or suspicious behavior may revoke access. Hilait first checks that the machine's SSH service answers; if it does not, the call fails at once with the reason and no request is created. The session closes after idleTimeoutMinutes (in the result; 0 = never) without any tool call from this agent, so poll terminal_read while a long command runs. When done, call release_access.",
+    @mcp.tool(description="Request a fresh SSH session for a detailed stated purpose (80–8000 characters). Every approved access includes the files and copy tools. Choose account by name from connections; you can omit it if the machine has only one. The result includes sudoAvailable for this account. The old privilege parameter still accepts the values listed under privileges; fileAccess has no effect any more. NO SHENANIGANS: activity is logged and reviewed; obfuscation or suspicious behavior may revoke access. Hilait first checks that the machine's SSH service answers; if it does not, the call fails at once with the reason and no request is created. The session closes after idleTimeoutMinutes (in the result; 0 = never) without any tool call from this agent, so poll terminal_read while a long command runs. When done, call release_access.",
               annotations=tool_kind("Request access to a machine", read_only=False, destructive=False, idempotent=False))
-    async def request_access(connection: str, purpose: str, fileAccess: str = "None", privilege: str | None = None, account: str | None = None) -> dict:
+    async def request_access(connection: str, purpose: str, fileAccess: str | None = None, privilege: str | None = None, account: str | None = None) -> dict:
         payload = locals()
         if account is None:
             payload.pop("account")
@@ -175,10 +175,10 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
               overwrite: bool = False, recursive: bool = False, mode: str | None = None) -> dict:
         return await call("files", locals())
 
-    @mcp.tool(description="Copy a file or folder without overwriting or following symlinks. Direction is remote, upload, or download. Remote-to-remote requires approved file access on both grants. upload/download move files between the remote machine and this grant's Hilait transfer folder on the server (localFolder in access_status); give that side as a path relative to the folder.",
+    @mcp.tool(description="Copy a file or folder without overwriting or following symlinks. It goes from path in access to destination in destinationAccess: another approved access of yours, on another machine or another account of the same one. Without destinationAccess it stays within access. The file passes through Hilait without being kept there. direction is always remote, and can be left out.",
               annotations=tool_kind("Copy files", read_only=False, destructive=False, idempotent=False))
-    async def copy(access: str, direction: str, path: str, destination: str,
-             destinationAccess: str | None = None) -> dict:
+    async def copy(access: str, path: str, destination: str, destinationAccess: str | None = None,
+                   direction: str = "remote") -> dict:
         return await call("copy", locals())
 
     @mcp.tool(description="Ask the human to approve a Unix sudo command on the approved account. Requires sudoAvailable=true and a saved sudo password. Never ask for a password or send one in chat or via MCP. The command runs on a separate SSH exec channel and does not inherit the visible shell's cwd.",

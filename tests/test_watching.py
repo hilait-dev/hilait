@@ -95,7 +95,6 @@ async def test_sudo_that_did_not_ask_does_not_say_that_you_approved_it(machine):
 
 async def test_files_that_the_agent_used(machine, tmp_path):  # noqa: F811
     runtime, grant = machine.runtime, machine.grant
-    grant.file_access = "Remote"
     session = runtime.sessions.get(grant.session_id)
 
     async def files(action, path, **more):

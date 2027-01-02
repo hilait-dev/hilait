@@ -58,12 +58,12 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
         result = await runtime.files.operate(first.id, "write", "/test.txt", base64=base64.b64encode(b"hello files").decode())
         assert result["written"] == 11
         assert base64.b64decode((await runtime.files.operate(first.id,"read","/test.txt"))["base64"]) == b"hello files"
-        await runtime.files.copy(first.id,"remote","/test.txt","/copy.txt", destination_id=second.id)
+        await runtime.files.copy(first.id,"/test.txt","/copy.txt", destination_id=second.id)
         assert (tmp_path/"remote"/"copy.txt").read_bytes() == b"hello files"
         assert runtime.agents.visible_connections(agent)[0]["name"] == "Loopback"
         assert "host" not in runtime.agents.visible_connections(agent)[0]
         purpose = "Inspect the loopback fixture, read its test file, compare the result, and report the outcome without changing unrelated data."
-        pending = await runtime.agents.request(agent, profile["id"], purpose, "None")
+        pending = await runtime.agents.request(agent, profile["id"], purpose)
         with pytest.raises(PermissionError):
             runtime.agents.owned(agent, pending.id, active=True)
         await runtime.agents.approve(pending.id)
@@ -72,8 +72,6 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
         assert sudo["exitCode"] == 0
         assert "managed sudo succeeded" in sudo["output"]
         assert pending.state == "Approved"
-        with pytest.raises(PermissionError, match="file"):
-            runtime.agents.owned(agent, pending.id, active=True, files=True)
         runtime.agents.change(pending,"Paused","Test pause")
         with pytest.raises(PermissionError):
             runtime.agents.owned(agent,pending.id,active=True)
@@ -121,7 +119,7 @@ async def test_api_token_and_machine_authorization(tmp_path, unlock):
         assert "Obfuscated" in status.json()["warning"]
         denied = await client.post("/agent/files", headers=agent_headers, json={"access":access,"action":"list","path":"/"})
         assert denied.status_code == 403
-        saved = await client.post("/api/authorizations", headers=headers, json={"agent_id":agent["agent"]["id"],"profile_id":profile["id"],"hours":1,"file_access":"Remote"})
+        saved = await client.post("/api/authorizations", headers=headers, json={"agent_id":agent["agent"]["id"],"profile_id":profile["id"],"hours":1})
         assert saved.status_code == 200, saved.text
         listed = await client.post("/api/profiles/order", headers=headers, json={"ids":[profile["id"]]})
         assert listed.status_code == 200

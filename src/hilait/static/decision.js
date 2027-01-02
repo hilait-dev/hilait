@@ -68,8 +68,6 @@
   function accessDetails(body, item) {
     const [sudo, caution] = sudoLine(item.sudo, item.connection);
     add(body, caution ? 'p' : 'small', sudo, caution && 'caution');
-    if (item.fileAccess === 'Remote') add(body, 'small', 'Includes file tools on this machine.');
-    if (item.fileAccess === 'LocalTransfers') add(body, 'small', 'Includes file tools and a transfer folder on the Hilait server.');
     choices(body, [['once',['This once']],['hour',['One hour']],['permanent',['Until I revoke it']]]);
     if (!item.extra_checks) return null;
     const label = add(body, 'label', '', 'caution confirm');

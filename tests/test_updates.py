@@ -104,7 +104,7 @@ def updater_for(tmp_path, system, version="9.9.9"):
     (folder / "request.json").write_text(json.dumps({"id": "a" * 32, "version": version}))
     config = {"python": "/opt/hilait-venv/bin/python", "unit": "hilait.service", "repo": "hilait-dev/Hilait",
               "data_dir": str(tmp_path), "health_url": "http://127.0.0.1:8765/health",
-              "unit_dir": str(tmp_path / "units"), "status_dir": str(tmp_path / "status"), "transfer_dir": str(tmp_path / "transfers")}
+              "unit_dir": str(tmp_path / "units"), "status_dir": str(tmp_path / "status")}
     return Updater(config, run=system.run, fetch=system.fetch, sleep=lambda s: None)
 
 
@@ -145,9 +145,8 @@ def test_installer_writes_units_and_marker(tmp_path):
     import pwd
     user = pwd.getpwuid(os.getuid()).pw_name
     (tmp_path / "units").mkdir()
-    written, restart = updates_module.install_updater(
+    written = updates_module.install_updater(
         unit="hilait.service", python="/opt/hilait-venv/bin/python", user=user, data_dir=str(tmp_path / "data"),
-        transfer_dir=str(tmp_path / "hilait-transfers"),
         health_url="http://127.0.0.1:8765/health", unit_dir=tmp_path / "units", lib_dir=tmp_path / "lib",
         config_path=tmp_path / "etc" / "updater.json", status_dir=tmp_path / "status", systemctl=False)
     path_unit = (tmp_path / "units" / "hilait-update.path").read_text(encoding="utf-8")
@@ -157,16 +156,7 @@ def test_installer_writes_units_and_marker(tmp_path):
     assert json.loads((tmp_path / "etc" / "updater.json").read_text(encoding="utf-8"))["repo"] == "hilait-dev/Hilait"
     assert (tmp_path / "lib" / "updater.py").read_text(encoding="utf-8") == Path(updates_module.__file__).with_name("updater.py").read_text(encoding="utf-8")
     assert json.loads((tmp_path / "status" / "updater.json").read_text(encoding="utf-8"))["updater_version"] == UPDATER_VERSION
-    assert len(written) == 5 and restart is True
-    dropin = (tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf").read_text(encoding="utf-8")
-    assert f"ReadWritePaths={tmp_path / 'hilait-transfers'}" in dropin
-    assert (tmp_path / "hilait-transfers").is_dir() and (tmp_path / "hilait-transfers").stat().st_mode & 0o777 == 0o700
-    # Re-running is idempotent and needs no restart.
-    assert updates_module.install_updater(
-        unit="hilait.service", python="/opt/hilait-venv/bin/python", user=user, data_dir=str(tmp_path / "data"),
-        health_url="http://127.0.0.1:8765/health", transfer_dir=str(tmp_path / "hilait-transfers"),
-        unit_dir=tmp_path / "units", lib_dir=tmp_path / "lib",
-        config_path=tmp_path / "etc" / "updater.json", status_dir=tmp_path / "status", systemctl=False)[1] is False
+    assert len(written) == 4 and not (tmp_path / "units" / "hilait.service.d").exists()
 
 
 def test_passkey_step_covers_updates():
@@ -181,16 +171,18 @@ def test_release_notes_are_paged_ten_at_a_time():
         assert marker in script
 
 
-def test_updater_opens_transfer_folder_before_restart_and_ignores_service_settings(tmp_path):
+def test_updater_takes_back_the_permission_for_the_old_folder_and_keeps_its_files(tmp_path):
     system = FakeSystem()
-    # The service can write this file; the root updater must not take paths from it.
-    (tmp_path / "transfer-settings.json").write_text(json.dumps({"directory": "/etc/systemd/system/evil.service.d"}))
-    result = updater_for(tmp_path, system).apply()
-    assert result["phase"] == "done"
-    dropin = (tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf").read_text(encoding="utf-8")
-    assert dropin.endswith(f"ReadWritePaths={tmp_path / 'transfers'}\n") and "evil" not in dropin
-    reload_at = system.commands.index(["systemctl", "daemon-reload"])
-    assert reload_at < system.commands.index(["systemctl", "restart", "hilait.service"])
+    dropin = tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf"
+    dropin.parent.mkdir(parents=True)
+    dropin.write_text(f"[Service]\nReadWritePaths={tmp_path / 'old'}\n")
+    (dropin.parent / "override.conf").write_text("[Service]\n")
+    (tmp_path / "old").mkdir()
+    (tmp_path / "old" / "mine.txt").write_text("mine")
+    assert updater_for(tmp_path, system).apply()["phase"] == "done"
+    assert [item.name for item in dropin.parent.iterdir()] == ["override.conf"]
+    assert (tmp_path / "old" / "mine.txt").read_text() == "mine"
+    assert system.commands.index(["systemctl", "daemon-reload"]) < system.commands.index(["systemctl", "restart", "hilait.service"])
 
 
 def test_updater_refreshes_itself_only_from_a_newer_copy(tmp_path, monkeypatch):

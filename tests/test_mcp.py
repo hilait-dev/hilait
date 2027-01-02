@@ -45,6 +45,6 @@ async def test_tool_payloads_are_plain_json():
     await server.call_tool("request_access", {"connection": "box", "purpose": "x" * 80})
     await server.call_tool("terminal_read", {"access": "g", "cursor": 3})
     assert sent == [
-        ("request_access", {"connection": "box", "purpose": "x" * 80, "fileAccess": "None", "privilege": None}),
+        ("request_access", {"connection": "box", "purpose": "x" * 80, "fileAccess": None, "privilege": None}),
         ("terminal_read", {"access": "g", "cursor": 3}),
     ]

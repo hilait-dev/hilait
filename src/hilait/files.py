@@ -1,16 +1,14 @@
-"""Bounded, audited SFTP operations and collision-safe transfers."""
+"""Bounded, audited SFTP operations, and copies that never overwrite."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import os
 import posixpath
 import re
 import stat
 import uuid
 from contextlib import AsyncExitStack
-from pathlib import Path
 from typing import Callable
 
 from .sessions import Session, SessionManager
@@ -35,17 +33,6 @@ def remote_path(value: str, windows: bool = False) -> str:
     if not value.startswith("/") or ".." in value.split("/"):
         raise ValueError("Use an absolute remote path without parent traversal.")
     return posixpath.normpath(value)
-
-
-def local_path(root: str, value: str, *, exists: bool = False) -> Path:
-    folder = Path(root).expanduser().resolve(strict=True)
-    target = Path(value).expanduser()
-    if not target.is_absolute():
-        target = folder / target
-    resolved = target.resolve(strict=exists)
-    if resolved != folder and folder not in resolved.parents:
-        raise PermissionError("Transfers must stay inside this grant's Hilait transfer folder.")
-    return resolved
 
 
 def child_name(name: str, *, windows: bool = False) -> str:
@@ -187,48 +174,26 @@ class FileService:
         finally:
             sftp.close()
 
-    async def copy(self, source_id: str, direction: str, path: str, destination: str,
-                   *, destination_id: str | None = None, local_folder: str | None = None,
-                   guard: Callable[[], None] | None = None) -> dict:
-        source = self.sessions.get(source_id)
-        target = self.sessions.get(destination_id or source_id) if direction == "remote" else None
-        if direction in {"upload", "download"} and not local_folder:
-            raise PermissionError("A human-approved local transfer folder is required.")
-        if direction not in {"remote", "upload", "download"}:
-            raise ValueError("Unknown copy direction.")
-        locks = {source.id: source.file_lock}
-        if target:
-            locks[target.id] = target.file_lock
+    async def copy(self, source_id: str, path: str, destination: str, *, destination_id: str | None = None,
+                   check: Callable[[], None] = lambda: None) -> dict:
+        """Copy from one session to another, or within one. `check` runs again and again, and ends the copy by raising."""
+        source, target = self.sessions.get(source_id), self.sessions.get(destination_id or source_id)
+        path = remote_path(path, source.profile.get("platform") == "windows")
+        windows = target.profile.get("platform") == "windows"
+        destination = remote_path(destination, windows)
+        locks = {source.id: source.file_lock, target.id: target.file_lock}
+
+        def run() -> None:
+            with source.client.open_sftp() as reader, target.client.open_sftp() as writer:
+                copy_remote(reader, path, writer, destination, check=check, windows=windows)
         async with AsyncExitStack() as stack:
             for key in sorted(locks):
                 await stack.enter_async_context(locks[key])
-            if guard:
-                guard()
-            result = await asyncio.to_thread(self._copy_sync, source, target, direction, path, destination, local_folder)
-        self.audit.write("copy_completed", source.context(), {"direction": direction, "path": path,
-                         "destination": destination, "destinationSession": target.id if target else None, **result})
+            await asyncio.to_thread(run)
+        result = {"source": path, "destination": destination}
+        self.audit.write("copy_completed", source.context(), {"direction": "remote", "path": path, "destinationSession": target.id,
+                         "destinationConnection": target.profile.get("name"), "destinationAccount": target.profile.get("account"), **result})
         return result
-
-    @staticmethod
-    def _copy_sync(source: Session, target: Session | None, direction: str, path: str,
-                   destination: str, local_folder: str | None) -> dict:
-        if direction == "upload":
-            local = local_path(local_folder, path, exists=True)
-            remote = remote_path(destination, source.profile.get("platform") == "windows")
-            with source.client.open_sftp() as sftp:
-                _upload(sftp, local, remote)
-            return {"source": str(local), "destination": remote}
-        if direction == "download":
-            remote = remote_path(path, source.profile.get("platform") == "windows")
-            local = local_path(local_folder, destination)
-            with source.client.open_sftp() as sftp:
-                _download(sftp, remote, local)
-            return {"source": remote, "destination": str(local)}
-        remote = remote_path(path, source.profile.get("platform") == "windows")
-        dest = remote_path(destination, target.profile.get("platform") == "windows")
-        with source.client.open_sftp() as from_sftp, target.client.open_sftp() as to_sftp:
-            _copy_remote(from_sftp, remote, to_sftp, dest, windows=target.profile.get("platform") == "windows")
-        return {"source": remote, "destination": dest}
 
 
 def _exists(sftp, path: str) -> bool:
@@ -268,63 +233,26 @@ def _ensure_copyable(sftp, path: str, destination_exists: bool) -> int:
     return mode
 
 
-def _copy_remote(source, path: str, target, dest: str, depth: int = 0, *, windows: bool = False) -> None:
+def copy_remote(source, path: str, target, dest: str, depth: int = 0, *, check: Callable[[], None], windows: bool = False) -> None:
+    """Every piece goes from one machine to the other through memory. Nothing of it is written here."""
     if depth > 64:
         raise ValueError("Directory depth exceeds 64.")
+    check()
     mode = _ensure_copyable(source, path, _exists(target, dest))
     if stat.S_ISDIR(mode):
         target.mkdir(dest)
         for name in source.listdir(path):
             name = child_name(name, windows=windows)
-            _copy_remote(source, posixpath.join(path, name), target, posixpath.join(dest, name), depth + 1, windows=windows)
+            copy_remote(source, posixpath.join(path, name), target, posixpath.join(dest, name), depth + 1, check=check, windows=windows)
     else:
         temp = dest + "." + uuid.uuid4().hex + ".part"
         try:
             with source.open(path, "rb") as reader, target.open(temp, "wb") as writer:
                 while block := reader.read(MAX_CHUNK):
+                    check()
                     writer.write(block)
+            check()
             target.rename(temp, dest)
         finally:
             if _exists(target, temp):
                 target.remove(temp)
-
-
-def _upload(sftp, local: Path, remote: str, depth: int = 0) -> None:
-    if depth > 64:
-        raise ValueError("Directory depth exceeds 64.")
-    if local.is_symlink() or _exists(sftp, remote):
-        raise ValueError("Links and destination collisions are refused.")
-    if local.is_dir():
-        sftp.mkdir(remote)
-        for child in local.iterdir():
-            _upload(sftp, child, posixpath.join(remote, child.name), depth + 1)
-    else:
-        temp = remote + "." + uuid.uuid4().hex + ".part"
-        try:
-            with local.open("rb") as reader, sftp.open(temp, "wb") as writer:
-                while block := reader.read(MAX_CHUNK):
-                    writer.write(block)
-            sftp.rename(temp, remote)
-        finally:
-            if _exists(sftp, temp):
-                sftp.remove(temp)
-
-
-def _download(sftp, remote: str, local: Path, depth: int = 0) -> None:
-    if depth > 64:
-        raise ValueError("Directory depth exceeds 64.")
-    mode = _ensure_copyable(sftp, remote, local.exists())
-    if stat.S_ISDIR(mode):
-        local.mkdir()
-        for name in sftp.listdir(remote):
-            name = child_name(name, windows=os.name == "nt")
-            _download(sftp, posixpath.join(remote, name), local / name, depth + 1)
-    else:
-        temp = local.with_name(local.name + "." + uuid.uuid4().hex + ".part")
-        try:
-            with sftp.open(remote, "rb") as reader, temp.open("xb") as writer:
-                while block := reader.read(MAX_CHUNK):
-                    writer.write(block)
-            temp.rename(local)
-        finally:
-            temp.unlink(missing_ok=True)

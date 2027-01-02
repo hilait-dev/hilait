@@ -217,6 +217,29 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_the_owner_is_told_once_where_the_old_files_are(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime, note = hilait.app.state.runtime, "Hilait no longer uses its transfer folder. Your files are still there: "
+        folder = hilait.data.with_name("data-transfers")
+        (folder / "codex").mkdir(parents=True)
+        (folder / "codex" / "report.txt").write_text("mine")
+        assert note not in await page.text()
+        runtime.old_files = runtime.find_old_files()
+        await page.open(hilait.url)
+        await page.sees(note + str(folder))
+        hilait.wire.cut_live()
+        await page.until("document.querySelector('#old-files button').disabled")
+        hilait.wire.repair()
+        await page.until("!document.querySelector('#old-files button').disabled")
+        await page.click("OK", "#old-files")
+        await page.until("document.querySelector('#old-files').classList.contains('hidden')")
+        await page.open(hilait.url)
+        await page.sees("backup-01")
+        assert note not in await page.text() and runtime.find_old_files() is None
+        assert (folder / "codex" / "report.txt").read_text() == "mine"
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
 async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
     async with world(tmp_path, screen) as (hilait, page):
         runtime = hilait.app.state.runtime
@@ -750,7 +773,7 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
         runtime = hilait.app.state.runtime
         access = await hilait.ask("Codex")
         await runtime.agents.approve(access, permanent=True)
-        runtime.agents.create_authorization(runtime.store.agents()[1]["id"], "backup", 1, "None")
+        runtime.agents.create_authorization(runtime.store.agents()[1]["id"], "backup", 1)
         await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
         await page.sees(WORKS)
         runtime.secret_use.approvals["one"] = {"id": "one", "grant": access, "session": hilait.grant(access).session_id, "command": "uptime",

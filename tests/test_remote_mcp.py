@@ -158,15 +158,16 @@ async def test_hosted_mcp_full_agent_flow(hosted):
                 assert {"connections", "request_access", "terminal_write", "files", "release_access"} <= names
                 assert "request_agent_token" not in names
                 assert _result(await session.call_tool("connections", {}))[0]["id"] == "m1"
-                grant = _result(await session.call_tool("request_access", {"connection": "m1", "purpose": PURPOSE}))
+                grant = _result(await session.call_tool("request_access", {"connection": "m1", "purpose": PURPOSE, "fileAccess": "Remote"}))
                 assert grant["state"] == "Pending"
                 in_server(runtime.agents.approve(grant["access"]))
                 status = _result(await session.call_tool("access_status", {"access": grant["access"]}))
                 assert status["state"] == "Approved"
                 written = _result(await session.call_tool("terminal_write", {"access": grant["access"], "text": "status\n"}))
                 assert "cursor" in written["output"]
-                refused = await session.call_tool("files", {"access": grant["access"], "action": "list", "path": "/"})
-                assert refused.is_error and "file access was not requested" in refused.content[0].text
+                assert "entries" in _result(await session.call_tool("files", {"access": grant["access"], "action": "list", "path": "/"}))
+                refused = await session.call_tool("copy", {"access": grant["access"], "direction": "upload", "path": "a", "destination": "/a"})
+                assert refused.is_error and refused.content[0].text.endswith("The transfer folder is gone. Copy between two approved machines instead.")
                 denied = await session.call_tool("access_status", {"access": "not-a-grant"})
                 assert denied.is_error and "Unknown access" in denied.content[0].text
                 _result(await session.call_tool("release_access", {"access": grant["access"], "closeConnection": True}))

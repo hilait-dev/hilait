@@ -21,7 +21,7 @@ def test_authorizations_state_only_exposes_current_access(tmp_path, unlock):
                "access_mode": "legacy", "credential_revisions": {"legacy": 0}}
     agent, _ = runtime.store.create_agent("Review agent")
     runtime.store.save_profiles([profile])
-    current = runtime.agents.create_authorization(agent["id"], "host", 1, "None")
+    current = runtime.agents.create_authorization(agent["id"], "host", 1)
     assert [item["id"] for item in runtime.state()["authorizations"]] == [current["id"]]
 
     records = runtime.agents.authorizations()
@@ -29,7 +29,7 @@ def test_authorizations_state_only_exposes_current_access(tmp_path, unlock):
     runtime.store.write("authorizations.json", records)
     assert runtime.state()["authorizations"] == []
 
-    replacement = runtime.agents.create_authorization(agent["id"], "host", None, "None", permanent=True)
+    replacement = runtime.agents.create_authorization(agent["id"], "host", None, permanent=True)
     assert [item["id"] for item in runtime.state()["authorizations"]] == [replacement["id"]]
     runtime.agents.revoke_authorization(replacement["id"])
     assert runtime.state()["authorizations"] == []
@@ -47,7 +47,7 @@ async def test_making_elevated_authorization_permanent_requires_confirmation(tmp
                "elevated_username": "operator", "allowed_agent_ids": [agent["id"]],
                "elevated_allowed_agent_ids": [agent["id"]]}
     runtime.store.save_profiles([profile])
-    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], 1, "None",
+    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], 1,
                                                          privilege="elevated")
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
@@ -131,11 +131,11 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
             await _sudo(runtime, normal_grant, "id", "Check my privileges")
         unconfirmed = await client.post("/api/authorizations", headers=headers, json={
             "agent_id": agent["id"], "profile_id": profile["id"], "privilege": "elevated",
-            "permanent": True, "file_access": "None"})
+            "permanent": True})
         assert unconfirmed.status_code == 400
         confirmed = await client.post("/api/authorizations", headers=headers, json={
             "agent_id": agent["id"], "profile_id": profile["id"], "privilege": "elevated",
-            "elevated_confirmed": True, "permanent": True, "file_access": "None"})
+            "elevated_confirmed": True, "permanent": True})
         assert confirmed.status_code == 200, confirmed.text
         assert runtime.agents.active_authorization(agent["id"], profile["id"], "normal") is None
         assert runtime.agents.active_authorization(agent["id"], profile["id"], "elevated") is not None
@@ -147,7 +147,7 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
         assert elevated_login["username"] == "operator"
         assert runtime.store.decrypt(elevated_login["secret"]) == "elevated-pass"
         normal_authorization = runtime.agents.create_authorization(
-            agent["id"], profile["id"], None, "None", permanent=True, privilege="normal")
+            agent["id"], profile["id"], None, permanent=True, privilege="normal")
         changed = await client.post("/api/profiles/host/accounts", headers=headers, json={
             "account": "elevated", "username": "operator", "secret": "new-elevated-pass", "agents": [agent["id"]], "unchecked": True})
         assert changed.status_code == 200, changed.text
@@ -173,7 +173,7 @@ async def test_elevated_review_revokes_only_its_tier_unless_safety_cross_tier_en
         runtime.agents.change(grant, "Approved", "Fixture")
         grant.session_id = grant.id + "-session"
         runtime.sessions.sessions[grant.session_id] = object()
-        runtime.agents.create_authorization(agent["id"], "host", None, "None",
+        runtime.agents.create_authorization(agent["id"], "host", None,
                                             permanent=True, privilege=grant.privilege)
     closed = []
 

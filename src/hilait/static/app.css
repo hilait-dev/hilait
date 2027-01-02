@@ -390,14 +390,6 @@ body.modal-open { overflow: hidden; }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }
 }
-.transfer-browser { display: grid; gap: 4px; margin-bottom: 18px; }
-.transfer-path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; color: var(--muted); margin-bottom: 4px; }
-.transfer-browser .file-name-button { flex: 1; min-width: 0; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.transfer-actions { display: flex; gap: 6px; }
-.transfer-link { min-height: var(--control-sm); padding: 4px 8px; font-size: 13px; background: transparent; border-color: transparent; }
-.transfer-link:hover { background: var(--button-hover); }
-.transfer-path .transfer-link { padding: 4px 6px; }
-.transfer-upload { display: inline-flex; align-items: center; cursor: pointer; border: 1px solid var(--line); border-radius: var(--radius); }
 .login-card #passkey-login + p { margin-top: 14px; }
 
 .qr-code { width: min(240px, 100%); margin: 14px auto 6px; }
@@ -452,6 +444,8 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .pending-requests.hidden { display: none; }
 .pending-requests strong, .pending-requests small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending-requests small { font-weight: 500; }
+.old-files { margin-top: 14px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); font-size: 13px; }
+.old-files p { margin: 0 0 8px; overflow-wrap: anywhere; }
 .waiting, #working { margin-top: 16px; }
 .waiting h2, #working h2 { margin: 0; font-size: 15px; font-weight: 650; }
 .waiting-hint { margin: 0 0 8px; color: var(--muted); font-size: 13px; }

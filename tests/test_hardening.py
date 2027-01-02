@@ -13,7 +13,7 @@ import pytest
 import hilait.server as server_module
 from machines import add_machine, change_account
 from hilait.agents import AgentRuntime
-from hilait.files import FileService
+from hilait.files import copy_remote
 from hilait.push import WebPush
 from hilait.server import create_app, run_agent_tool
 from hilait.sessions import Session
@@ -119,16 +119,6 @@ async def test_continue_needs_paused_access(machine):
         assert refused.status_code == 400 and waiting.state == "Pending"
 
 
-async def test_browser_copies_cannot_leave_the_transfer_folder(machine, tmp_path):
-    opened = await machine.client.post("/api/sessions", headers=machine.headers, json={"profile": machine.profile["id"]})
-    url = f"/api/sessions/{opened.json()['session']}/copy"
-    for path in ("vault.json", str(tmp_path / "data" / "data" / "vault.json"), "../data/data/vault.json"):
-        stolen = await machine.client.post(url, headers=machine.headers, json={
-            "direction": "upload", "path": path, "destination": "/stolen", "localFolder": str(tmp_path / "data" / "data")})
-        assert stolen.status_code >= 400
-    assert not (tmp_path / "remote" / "stolen").exists()
-
-
 async def test_admin_changes_are_recorded_without_secrets(machine):
     records = machine.runtime.audit.records()
     kinds = [r["kind"] for r in records]
@@ -173,15 +163,16 @@ async def test_hostile_server_cannot_write_outside_the_copy_destination(tmp_path
         return server, SimpleNamespace(client=await asyncio.to_thread(dial), profile={})
 
     bad_server, bad = await connect(HostileFiles)
-    folder = tmp_path / "transfers/agent/legacy"
-    folder.mkdir(parents=True)
+    (tmp_path / "copies").mkdir()
     good_server, good = await connect(lambda channel: asyncssh.SFTPServer(channel, chroot=str(tmp_path)))
     (tmp_path / "outside").mkdir()
+
+    def copy_between(source, target):
+        with source.client.open_sftp() as reader, target.client.open_sftp() as writer:
+            copy_remote(reader, "/project", writer, "/copies/project", check=lambda: None)
     try:
         with pytest.raises(PermissionError, match="unsafe file name"):
-            await asyncio.to_thread(FileService._copy_sync, bad, None, "download", "/project", "copy", str(folder))
-        with pytest.raises(PermissionError, match="unsafe file name"):
-            await asyncio.to_thread(FileService._copy_sync, bad, good, "remote", "/project", "/transfers/agent/legacy/remote", None)
+            await asyncio.to_thread(copy_between, bad, good)
         assert not list((tmp_path / "outside").iterdir())
     finally:
         for client, server in ((bad.client, bad_server), (good.client, good_server)):

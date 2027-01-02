@@ -57,8 +57,8 @@ The data folder must belong to the service account with mode 0700, and its files
 mode 0600. Hilait refuses symbolic links and files that other accounts can read.
 
 An SSH private-key **path** saved in a connection refers to a separate file that Hilait does not encrypt. Upload the key
-instead if you want it encrypted. Files in the transfer folder (`/var/lib/hilait-transfers`) are ordinary, unencrypted
-copies; clean them out in **Settings → File transfers**.
+instead if you want it encrypted. Versions up to 1.3.5 had a transfer folder (`/var/lib/hilait-transfers`). Files that are
+still there are ordinary, unencrypted copies: move or delete them yourself.
 
 ## Setup and new passkeys
 

@@ -547,7 +547,7 @@ def install_service(plan, ask: Ask, source: str, version: str) -> None:
     since = time.time()
     run(["systemctl", "daemon-reload"], root=True)
     run(["systemctl", "enable", "hilait"], "Turning on the service", root=True)
-    if plan.updates:  # before the start: it adds a permission that only counts after a restart
+    if plan.updates:
         run([VENV / "bin" / "hilait", "updater", "install"], "Allowing updates from the browser", root=True)
     run(["systemctl", "restart", "hilait"], root=True)
     wait_until_up(plan.port, journal(since))

@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from hilait.files import local_path, remote_path
+from hilait.files import remote_path
 from hilait.storage import Audit, LockedError, Store
 from soft_authenticator import TEST_KEY, open_store
 
@@ -13,8 +13,8 @@ def test_nothing_private_is_readable_or_writable_while_locked(tmp_path):
                     lambda: store.write_secure("x.enc", 1), lambda: store.encrypt("secret"), lambda: store.create_agent("A")):
         with pytest.raises(LockedError):
             attempt()
-    store.write("transfer-settings.json", {"directory": "/srv"})  # ordinary settings stay available
-    assert store.read("transfer-settings.json", {}) == {"directory": "/srv"}
+    store.write("activity-settings.json", {"directory": "/srv"})  # ordinary settings stay available
+    assert store.read("activity-settings.json", {}) == {"directory": "/srv"}
 
 
 def test_encrypted_storage_and_deletion_markers(tmp_path):
@@ -180,14 +180,9 @@ def test_agent_tokens_are_distinct_and_concealed(tmp_path):
     assert token not in store.path("agents.json").read_text(encoding="utf-8")
 
 
-def test_remote_and_local_paths_are_bounded(tmp_path):
+def test_remote_paths_are_bounded():
     assert remote_path(r"C:\Users\Ada", windows=True) == "/C:/Users/Ada"
     with pytest.raises(ValueError):
         remote_path("/tmp/../secret")
     with pytest.raises(ValueError):
         remote_path("/C:/CON.txt", windows=True)
-    folder = tmp_path / "allowed"
-    folder.mkdir()
-    assert local_path(str(folder), "file.txt") == folder / "file.txt"
-    with pytest.raises(PermissionError):
-        local_path(str(folder), "../outside.txt")

@@ -205,7 +205,7 @@ async def test_an_error_leaves_the_decision_as_it_was(tmp_path, unlock):
 async def test_the_confirmation_is_still_needed_after_reading(tmp_path, unlock):
     async with owner(tmp_path, unlock, "phone") as app:
         purpose = "Read the web server logs and find the line that causes the error. " * 40
-        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", purpose, "None", "legacy", account="main", extra_checks=True)
+        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", purpose, "legacy", account="main", extra_checks=True)
         app.runtime.agents.grants[grant.id] = grant
         app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])
         state = await app.open(grant.id)
@@ -270,7 +270,7 @@ async def test_marks_on_a_letter_do_not_widen_the_decision(tmp_path, unlock, scr
 async def test_what_was_hidden_while_it_could_not_be_approved_has_to_be_read(tmp_path, unlock):
     """While the machine is not ready, the choices are not shown. That does not count as read."""
     async with owner(tmp_path, unlock, "phone") as app:
-        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", "Read the web server logs. " * 16, "None", "legacy", account="main")
+        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", "Read the web server logs. " * 16, "legacy", account="main")
         app.runtime.agents.grants[grant.id] = grant
         app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])
         app.runtime.sessions.readiness = lambda *_, **__: "unchecked"

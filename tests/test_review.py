@@ -184,7 +184,7 @@ async def test_extend_authorization_can_become_permanent(tmp_path, unlock):
     profile = {"id": "extension-machine", "name": "Extension machine", "host": "localhost", "port": 22,
                "username": "fixture", "platform": "unix", "allowed_agent_ids": None}
     runtime.store.save_profiles([profile])
-    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], 1, "Remote")
+    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], 1)
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         endpoint = f"/api/authorizations/{authorization['id']}/extend"
@@ -200,59 +200,9 @@ async def test_extend_authorization_can_become_permanent(tmp_path, unlock):
         assert permanent.status_code == 200, permanent.text
         assert permanent.json()["permanent"] is True
         assert permanent.json()["expires_utc"] is None
-        assert permanent.json()["file_access"] == "Remote"
         assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == authorization["id"]
         assert runtime.store.read("authorizations.json", [])[0]["permanent"] is True
         assert (await client.post(endpoint, headers=headers, json={"hours": 1})).status_code == 400
-
-
-@pytest.mark.asyncio
-async def test_change_authorization_file_access(tmp_path, unlock, monkeypatch):
-    app = create_app(tmp_path)
-    runtime = app.state.runtime
-    headers = {"Authorization": "Bearer " + unlock(runtime)}
-    agent, _ = runtime.store.create_agent("File scope fixture")
-    profile = {"id": "file-scope-machine", "name": "File scope machine", "host": "localhost", "port": 22,
-               "username": "fixture", "platform": "unix", "allowed_agent_ids": None}
-    runtime.store.save_profiles([profile])
-    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], None, "None", permanent=True)
-    endpoint = f"/api/authorizations/{authorization['id']}/file-access"
-    auto_approved = []
-
-    async def approve(grant_id, **_kwargs):
-        auto_approved.append(grant_id)
-
-    monkeypatch.setattr(runtime.agents, "approve", approve)
-    purpose = "Inspect a known fixture for the approved maintenance task and report the result clearly."
-
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        assert (await client.post(endpoint, json={"file_access": "Remote"})).status_code == 401
-        assert (await client.post(endpoint, headers=headers, json={"file_access": "Invalid"})).status_code == 400
-        assert runtime.agents.active_authorization(agent["id"], profile["id"])["file_access"] == "None"
-        await runtime.agents.request(agent, profile["id"], purpose, "Remote")
-        assert auto_approved == []
-
-        remote = await client.post(endpoint, headers=headers, json={"file_access": "Remote"})
-        assert remote.status_code == 200, remote.text
-        assert remote.json()["file_access"] == "Remote"
-        await runtime.agents.request(agent, profile["id"], purpose, "Remote")
-        assert len(auto_approved) == 1
-
-        # The transfer folder is chosen by Hilait at approval time, never typed.
-        local = await client.post(endpoint, headers=headers, json={"file_access": "LocalTransfers"})
-        assert local.status_code == 200, local.text
-        assert "local_folder" not in local.json()
-        assert runtime.store.read("authorizations.json", [])[0]["file_access"] == "LocalTransfers"
-
-        off = await client.post(endpoint, headers=headers, json={"file_access": "None"})
-        assert off.status_code == 200, off.text
-        assert "local_folder" not in off.json()
-        assert runtime.agents.active_authorization(agent["id"], profile["id"])["file_access"] == "None"
-        assert any(record["kind"] == "automatic_approval_file_access_changed"
-                   for record in runtime.audit.records())
-
-        runtime.agents.revoke_authorization(authorization["id"])
-        assert (await client.post(endpoint, headers=headers, json={"file_access": "Remote"})).status_code == 404
 
 
 @pytest.mark.asyncio
@@ -267,7 +217,7 @@ async def test_permanent_authorization_and_low_score_revocation(tmp_path, monkey
     grant = await runtime.agents.request(agent, profile["id"],
                                          "Inspect the fixture machine and report its state without changing any files or services.")
     assert grant.state == "Pending"
-    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], None, "Remote", permanent=True)
+    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], None, permanent=True)
     assert authorization["expires_utc"] is None
     assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == authorization["id"]
     with pytest.raises(ValueError, match="Permanent"):
@@ -300,7 +250,7 @@ async def test_permanent_authorization_and_low_score_revocation(tmp_path, monkey
         with pytest.raises(PermissionError):
             runtime.agents.owned(agent, grant.id, active=True)
         assert any(record["kind"] == "review_access_revoked" for record in runtime.audit.session(grant.id))
-        renewed = runtime.agents.create_authorization(agent["id"], profile["id"], None, "Remote", permanent=True)
+        renewed = runtime.agents.create_authorization(agent["id"], profile["id"], None, permanent=True)
         await client.post(f"/api/review/{grant.id}", headers=headers)
         assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == renewed["id"]
 

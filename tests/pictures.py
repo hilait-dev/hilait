@@ -163,6 +163,11 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.open(hilait.url)
             await page.sees("build-01")
             await take("machines")
+            runtime.old_files = "/var/lib/hilait-transfers"
+            await page.open(hilait.url)
+            await page.sees("Your files are still there")
+            await take("old-files")
+            await page.click("OK", "#old-files")
             if not only or only & {"add", "add-key", "add-wrong", "add-fingerprint", "machine", "account", "address"}:
                 await forms(hilait, page, take)
             await page.click("build-01", "#machine-list")
@@ -225,7 +230,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             session = runtime.sessions.get(runtime.agents.grants[working].session_id)
             for note in ({"type": "command", "command": COMMAND, "sudo": True, "secrets": [], "approvedUtc": "2027-01-02T20:51:00+00:00"},
                          {"type": "result", "exitCode": 0}, {"type": "file", "action": "read", "path": "/srv/app/app.conf", "destination": None},
-                         {"type": "file", "action": "copy", "path": "/srv/site.tar", "destination": "web-01"},
+                         {"type": "file", "action": "copy", "path": "/srv/site.tar", "destination": "the account admin on web-01"},
                          {"type": "command", "command": "/srv/app/update.sh --token-file \"$DEPLOY_TOKEN_FILE\"", "sudo": False,
                           "secrets": ["DEPLOY_TOKEN"], "approvedUtc": "2027-01-02T20:52:00+00:00"}):
                 session.note(note)

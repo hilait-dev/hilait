@@ -43,7 +43,7 @@ async def test_an_agent_asks_for_an_account_by_its_username(page, tmp_path, unlo
         await agents.request(agent, machine, PURPOSE, account="renderer")
     assert (await agents.request(agent, machine, PURPOSE)).account == "viewer", "the only one that it may ask for"
 
-    standing = agents.create_authorization(uid, machine, 1, "None", privilege=viewer)
+    standing = agents.create_authorization(uid, machine, 1, privilege=viewer)
     await save(path, account=renderer, username="renderer", agents=[uid])
     assert agents.active_authorization(uid, machine, viewer)["id"] == standing["id"]
     assert [a["name"] for a in agents.visible_connections(agent)[0]["accounts"]] == ["viewer", "renderer"]
@@ -52,7 +52,7 @@ async def test_an_agent_asks_for_an_account_by_its_username(page, tmp_path, unlo
     pending = await agents.request(agent, machine, PURPOSE, account="renderer")
     assert pending.state == "Pending" and pending.privilege == renderer
 
-    agents.create_authorization(uid, machine, 1, "None", privilege=renderer)
+    agents.create_authorization(uid, machine, 1, privilege=renderer)
     await save(path, account=renderer, username="editor", agents=[uid])
     assert pending.state == "Revoked" and not agents.active_authorization(uid, machine, renderer)
     assert agents.active_authorization(uid, machine, viewer)
