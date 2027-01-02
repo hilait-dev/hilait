@@ -6,7 +6,9 @@
       "date": "2027-01-02",
       "commit": "",
       "notes": [
-        "Commands and reasons from agents are easier to read before you approve."
+        "Update now. In Hilait 1.3.3, and maybe in earlier versions, an agent could make a sudo command, or a command with a secret, look harmless on the approval page while something else ran. Hilait now refuses such commands and records them in Activity.",
+        "If a request is longer than your screen, Approve stays off until you have seen all of it. Show more leads to the rest. Most hidden characters in names and reasons appear as codes, such as [U+202E].",
+        "Still approve sudo commands and commands with secrets only from agents that you trust. Another, older problem is not repaired yet. Its repair is planned."
       ]
     },
     {

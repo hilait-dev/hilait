@@ -2,7 +2,13 @@
 
 ## What changed for the user
 
-Commands and reasons from agents are easier to read before you approve.
+Update now. In 1.3.3, and maybe in earlier versions, an agent could make a sudo command, or a command with a secret, look harmless on the approval page while something else ran. You still had to approve it, and the agent needed approved access to the machine.
+
+- **Commands:** Hilait refuses a command for sudo, or a command with a secret, if it contains anything other than ordinary English letters, digits, signs, spaces, tabs and line breaks. Nothing runs, and you are not asked. The refused command is in the activity log. An agent can write other characters as an escape.
+- **Long requests:** you can approve only after everything in the request was on the screen. **Show more** leads to the rest.
+- **Names and reasons:** most characters that cannot be seen appear as codes, and a caution below the text says what that means. A purpose or reason is always one line.
+
+Still approve sudo commands and commands with secrets only from agents that you trust: another, older problem is not repaired yet. Its repair is planned. What was found and what is still open is in the [security review](../../security/2027-01-02-version-1.3.4.md).
 
 ## Changed screens, labels and commands
 
