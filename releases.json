@@ -2,6 +2,14 @@
   "repo": "hilait-dev/Hilait",
   "releases": [
     {
+      "version": "1.3.4",
+      "date": "2027-01-02",
+      "commit": "",
+      "notes": [
+        "Commands and reasons from agents are easier to read before you approve."
+      ]
+    },
+    {
       "version": "1.3.3",
       "date": "2027-01-01",
       "commit": "625cfae7a2063a0f502f3ca756b0af5f289030c3",
