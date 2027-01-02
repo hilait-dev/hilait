@@ -660,7 +660,8 @@ async def test_a_stop_without_an_answer_says_so_until_it_happened(tmp_path, scre
         await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
 
 
-async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_path):
+@pytest.mark.parametrize("first", ["press", "page"])
+async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_path, first):
     async with world(tmp_path, "phone") as (hilait, page):
         runtime = hilait.app.state.runtime
         await page.click("Settings")
@@ -669,11 +670,15 @@ async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_pa
         hilait.wire.cut()
         await page.click("Delete agent access", "#modal .actions")
         await page.sees("Hilait did not answer, so this may not have happened. Press Delete agent access again.", seconds=14)
-        # The first press arrived after all. The second one is refused, and the page shows what is true.
+        # The first press arrived after all. The owner presses again and is refused, or the page sees it before that.
+        # Both ways, the page shows what is true.
         runtime.store.write("agents.json", runtime.store.agents()[:1])
         hilait.wire.repair()
-        await page.click("Delete agent access", "#modal .actions")
+        if first == "press":
+            hilait.wire.cut_live()  # without news from Hilait, the page cannot be faster than the press
+            await page.click("Delete agent access", "#modal .actions")
         await page.until("document.querySelectorAll('[data-agent]').length === 1")
+        assert len(runtime.store.agents()) == 1
         assert "did not answer" not in await page.text()
 
 
