@@ -466,7 +466,8 @@ capture the password; this is documented, not solved. Every command asks the own
 * **A copy between two sessions** needs two approved grants of the same agent: two machines, or two accounts of one machine.
   `copy_remote` reads a piece into memory and writes it to the other side; nothing of it is written on this server, also not in the
   log. Before each piece and before the final rename it calls `check`, which raises when one of the grants is not `Approved`
-  any more. The half file is then removed.
+  any more. The half file is then removed. `copy_started` is recorded for both sessions before the first byte, and `copy_ended` at the end, with
+  the number of files that arrived and the `error`, if any. The thread that copies writes both, so they do not depend on who waits for the answer.
 * Up to 1.3.5 there was a transfer folder on this server. Nothing reads or writes it now. `Runtime.find_old_files` looks at the
   unlock whether it has files; `oldFiles` in the state shows the note until `POST /api/old-files/seen`.
 
@@ -518,11 +519,11 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `host_key_trusted`, `agent_created/revoked/deleted/permissions_changed`, `*_settings_changed`,
   `backup_created/restored`, `session_opened/closed/error`, `terminal_output`,
   `terminal_input_sent`, `human_terminal_input`, `file_request/result/error`,
-  `copy_completed`, `access_requested`, `access_state_changed` (`period` of an approval: once, hour, permanent, or standing: nobody was asked), `access_not_opened`,
+  `copy_started/ended`, `access_requested`, `access_state_changed` (`period` of an approval: once, hour, permanent, or standing: nobody was asked), `access_not_opened`,
   `sudo_requested/rejected/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
   `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `activity_retention_applied`, `secret_kept`,
-  only in older logs: `sudo_password_typed`, `activity_exported`, `session_log_deleted`, `transfer_*`, `automatic_approval_file_access_changed`.
+  only in older logs: `copy_completed`, `sudo_password_typed`, `activity_exported`, `session_log_deleted`, `transfer_*`, `automatic_approval_file_access_changed`.
 
 ---
 

@@ -251,7 +251,7 @@ ABOUT_SESSIONS = {"activity_reviewed", "review_access_revoked"}
 INDEX_VERSION = 4  # raise it when _summarize changes; summaries are then made again from a few records each
 
 # What an agent does in a session. Without any of these there is nothing to review.
-AGENT_ACTIONS = {"terminal_input_sent", "sudo_requested", "secret_used", "command_refused", "file_request", "copy_completed"}
+AGENT_ACTIONS = {"terminal_input_sent", "sudo_requested", "secret_used", "command_refused", "file_request", "copy_started", "copy_completed"}
 STATS_VERSION = 3  # raise it when _tally changes: every record is then counted again in the background
 STOPPED_BY_REVIEW = "Review score at or below configured revocation threshold"
 

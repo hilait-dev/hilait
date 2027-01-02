@@ -175,17 +175,31 @@ class FileService:
         destination = remote_path(destination, windows)
         locks = {source.id: source.file_lock, target.id: target.file_lock}
 
+        def about(session: Session, side: str) -> dict:
+            return {f"{side}Session": session.id, f"{side}Connection": session.profile.get("name"), f"{side}Account": session.profile.get("account")}
+        what, arrived = {"copy": str(uuid.uuid4()), "path": path, "destination": destination}, []
+        records = {source.id: (source.context(), {**what, **about(target, "destination")})}
+        records.setdefault(target.id, (target.context(), {**what, **about(source, "source")}))
+
+        def record(kind: str, **more) -> None:
+            for context, data in records.values():
+                self.audit.write(kind, context, {**data, **more})
+
         def run() -> None:
-            with source.client.open_sftp() as reader, target.client.open_sftp() as writer:
-                copy_remote(reader, path, writer, destination, check=check, windows=windows)
+            # Both records are written here: the copy goes on in this thread also if nobody waits for its answer any more.
+            try:
+                record("copy_started")
+                with source.client.open_sftp() as reader, target.client.open_sftp() as writer:
+                    copy_remote(reader, path, writer, destination, check=check, windows=windows, arrived=arrived.append)
+            except BaseException as exc:
+                record("copy_ended", files=len(arrived), error=str(exc) or type(exc).__name__)
+                raise
+            record("copy_ended", files=len(arrived))
         async with AsyncExitStack() as stack:
             for key in sorted(locks):
                 await stack.enter_async_context(locks[key])
             await asyncio.to_thread(run)
-        result = {"source": path, "destination": destination}
-        self.audit.write("copy_completed", source.context(), {"direction": "remote", "path": path, "destinationSession": target.id,
-                         "destinationConnection": target.profile.get("name"), "destinationAccount": target.profile.get("account"), **result})
-        return result
+        return {"source": path, "destination": destination}
 
 
 def _exists(sftp, path: str) -> bool:
@@ -225,8 +239,9 @@ def _ensure_copyable(sftp, path: str, destination_exists: bool) -> int:
     return mode
 
 
-def copy_remote(source, path: str, target, dest: str, depth: int = 0, *, check: Callable[[], None], windows: bool = False) -> None:
-    """Every piece goes from one machine to the other through memory. Nothing of it is written here."""
+def copy_remote(source, path: str, target, dest: str, depth: int = 0, *, check: Callable[[], None], windows: bool = False,
+                arrived: Callable[[str], None] = lambda name: None) -> None:
+    """Every piece goes from one machine to the other through memory. Nothing of it is written here. `arrived` gets each finished file."""
     if depth > 64:
         raise ValueError("Directory depth exceeds 64.")
     check()
@@ -235,7 +250,7 @@ def copy_remote(source, path: str, target, dest: str, depth: int = 0, *, check: 
         target.mkdir(dest)
         for name in source.listdir(path):
             name = child_name(name, windows=windows)
-            copy_remote(source, posixpath.join(path, name), target, posixpath.join(dest, name), depth + 1, check=check, windows=windows)
+            copy_remote(source, posixpath.join(path, name), target, posixpath.join(dest, name), depth + 1, check=check, windows=windows, arrived=arrived)
     else:
         temp = dest + "." + uuid.uuid4().hex + ".part"
         try:
@@ -245,6 +260,7 @@ def copy_remote(source, path: str, target, dest: str, depth: int = 0, *, check: 
                     writer.write(block)
             check()
             target.rename(temp, dest)
+            arrived(dest)
         finally:
             if _exists(target, temp):
                 target.remove(temp)

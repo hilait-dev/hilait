@@ -1,7 +1,9 @@
 """Every approved session has the file tools, and a copy goes straight from one approved account to another."""
+import asyncio
 import base64
 import json
 import os
+import threading
 from pathlib import Path
 
 import httpx
@@ -43,6 +45,10 @@ async def test_every_approved_access_has_the_file_tools(machine, asked):  # noqa
     assert "entries" in await tool(machine, "files", access=access["access"], action="list", path="/")
 
 
+def copies(m, grant):
+    return [(r["kind"], r["data"]) for r in m.runtime.audit.session(grant.id) if r["kind"].startswith("copy")]
+
+
 async def test_copy_between_two_approved_accounts(two, tmp_path):
     with pytest.raises(PermissionError, match="Pending"):
         await tool(two, "copy", **two.copy)
@@ -53,8 +59,13 @@ async def test_copy_between_two_approved_accounts(two, tmp_path):
     session = two.runtime.sessions.get(two.grant.session_id)
     assert session.notes[-1][1] == {"type": "file", "action": "copy", "path": "/site.tar",
                                     "destination": "the account admin on harbor-fixture"}
-    record = next(r for r in reversed(two.runtime.audit.records()) if r["kind"] == "copy_completed")
-    assert record["data"] | {"path": "/site.tar", "destination": "/copied.tar", "destinationSession": two.second.session_id} == record["data"]
+    here, there = (copies(two, grant) for grant in (two.grant, two.second))
+    assert [kind for kind, _ in here] == [kind for kind, _ in there] == ["copy_started", "copy_ended"]
+    for _, data in here + there:
+        assert (data["path"], data["destination"], data["copy"]) == ("/site.tar", "/copied.tar", here[0][1]["copy"])
+    assert here[0][1]["destinationAccount"] == "admin" and here[0][1]["destinationSession"] == two.second.session_id
+    assert there[0][1]["sourceAccount"] == "harbor-test" and there[0][1]["sourceSession"] == two.grant.session_id
+    assert here[1][1]["files"] == 1 and "error" not in here[1][1]
     # Nothing of the file is on the Hilait server, not even in the log.
     assert CONTENT[:60] not in json.dumps(two.runtime.audit.records()).encode()
     assert not [p for p in (tmp_path / "data").rglob("*") if p.is_file() and CONTENT[:60] in p.read_bytes()]
@@ -96,6 +107,70 @@ async def test_a_copy_ends_when_one_of_the_approvals_ends(two, monkeypatch, whic
     with pytest.raises(PermissionError, match="Paused"):
         await tool(two, "copy", **two.copy)
     assert len(calls) == 3 and not list(two.remote.glob("copied*")), "no half file stays behind"
+
+
+async def test_every_copy_is_in_the_log_from_its_start_to_its_end(two, monkeypatch):
+    runtime, grants = two.runtime, (two.grant, two.second)
+    await runtime.agents.approve(two.second.id)
+    assert runtime.audit.unused(two.grant.id) and runtime.audit.unused(two.second.id)
+    real, before = files_module.copy_remote, []
+
+    def first(*args, **more):
+        if not before:
+            before.append([[kind for kind, _ in copies(two, grant)] for grant in grants])
+        return real(*args, **more)
+    monkeypatch.setattr(files_module, "copy_remote", first)
+    folder = two.remote / "project"
+    folder.mkdir()
+    for name in ("a.txt", "b.txt"):
+        (folder / name).write_text(name)
+    (folder / "zz").symlink_to("a.txt")
+    with pytest.raises(ValueError, match="symbolic links"):
+        await tool(two, "copy", **{**two.copy, "path": "/project", "destination": "/out"})
+    assert before == [[["copy_started"]] * 2], "before the first byte"
+    for grant in grants:
+        (_, start), (kind, end) = copies(two, grant)
+        assert kind == "copy_ended" and "symbolic links" in end["error"] and end["copy"] == start["copy"]
+        assert end["files"] == sum(path.is_file() for path in (two.remote / "out").iterdir())
+        assert not runtime.audit.unused(grant.id), "such a session is reviewed"
+
+    # The connection to the other side breaks on the way.
+    async def lost():
+        await runtime.sessions.close(two.second.session_id, "SSH connection closed")
+    loop, calls = asyncio.get_running_loop(), []
+
+    def piece(check):
+        calls.append(1)
+        if len(calls) == 2:
+            asyncio.run_coroutine_threadsafe(lost(), loop).result(10)
+    monkeypatch.setattr(files_module, "copy_remote", lambda *args, check, **more: real(*args, check=lambda: piece(check), **more))
+    with pytest.raises(Exception):
+        await tool(two, "copy", **two.copy)
+    assert all(copies(two, grant)[-1][0] == "copy_ended" and copies(two, grant)[-1][1]["error"] for grant in grants)
+
+
+async def test_a_copy_that_nobody_waits_for_is_recorded_to_its_end(two, monkeypatch):
+    await two.runtime.agents.approve(two.second.id)
+    began, goes_on = threading.Event(), threading.Event()
+    real = files_module.copy_remote
+
+    def slow(*args, **more):
+        began.set()
+        goes_on.wait(10)
+        return real(*args, **more)
+    monkeypatch.setattr(files_module, "copy_remote", slow)
+    job = asyncio.create_task(tool(two, "copy", **two.copy))
+    await asyncio.to_thread(began.wait, 10)
+    job.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await job
+    assert [kind for kind, _ in copies(two, two.grant)] == ["copy_started"]
+    goes_on.set()
+    for _ in range(200):
+        if len(copies(two, two.second)) == 2:
+            break
+        await asyncio.sleep(0.02)
+    assert [kind for kind, _ in copies(two, two.second)] == ["copy_started", "copy_ended"] and (two.remote / "copied.tar").exists()
 
 
 async def test_the_old_directions_say_what_to_do_instead(two):

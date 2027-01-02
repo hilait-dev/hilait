@@ -29,6 +29,9 @@ WORK = [("terminal_input_sent", raw("tail -n 2 /var/log/nginx/error.log\n")), ("
         ("sudo_requested", {"command": "systemctl reload nginx", "reason": "Use the corrected configuration."}), ("sudo_output", {"exitCode": 1, **raw("Job failed.\n")}),
         ("sudo_rejected", {"command": "rm -rf /srv/app", "reason": "Start again."}),
         ("copy_completed", {"path": "/srv/site.tar", "destination": "/backup/site.tar", "destinationConnection": "backup-01"}),
+        ("copy_started", {"copy": "one", "path": "/srv/app.tar", "destination": "/backup/app.tar", "destinationConnection": "backup-01", "destinationAccount": "admin"}), ("copy_ended", {"copy": "one", "files": 1}),
+        ("copy_started", {"copy": "two", "path": "/srv/logs", "destination": "/backup/logs", "sourceConnection": "db-01", "sourceAccount": "deploy"}),
+        ("copy_ended", {"copy": "two", "files": 2, "error": "Copying symbolic links is refused."}),
         (STATE, {"state": "Paused", "reason": "Paused by user"}), (STATE, {"state": "Approved", "reason": "Continued by user"})]
 
 
@@ -84,7 +87,8 @@ async def test_the_log_and_what_one_agent_did(tmp_path, screen):
         await page.js("document.querySelectorAll('#log-page .card')[1].click()")
         await page.sees("Codex on web-01", "Stopped by you", "What happened", "Approved by you for one hour at", "Typed at", "You typed at", "Keystrokes hidden to protect passwords.",
                         "Read /srv/app/app.conf", "listen 8080;", "Deleted /srv/app/old", "This did not work: Permission denied", "Sudo, approved by you at", "Use the corrected configuration.",
-                        "Ended with error 1", "Sudo, denied by you at", "Copied /srv/site.tar to backup-01: /backup/site.tar", "Paused by you at", "Continued by you at", "Stopped by you at",
+                        "Ended with error 1", "Sudo, denied by you at", "Copied /srv/site.tar to backup-01: /backup/site.tar", "Copied /srv/app.tar to backup-01, admin: /backup/app.tar",
+                        "Copied db-01, deploy: /srv/logs to /backup/logs", "This did not work: Copying symbolic links is refused.", "2 files arrived before that.", "Paused by you at", "Continued by you at", "Stopped by you at",
                         'open() "/srv/app/current/index.html" failed')
         text = await page.text()
         assert text.count("I look at the log first") == 9 and text.count("You typed at") == 1 and "\x1b" not in text and await page.js(FITS)

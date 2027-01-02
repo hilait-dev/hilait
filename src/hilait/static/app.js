@@ -1249,6 +1249,12 @@
         if (kind === 'file_error') { box.classList.add('bad'); box.append(said(`This did not work: ${data.error || 'unknown error'}`)); }
         else if (found.entries) box.append(said(found.entries.map(one => one.name).join('\n') || 'Empty folder'));
         else if (data.action === 'read') box.append(fileContent(found.base64));
+      } else if (kind === 'copy_started') {
+        const place = side => data[`${side}Connection`] ? [name(data[`${side}Connection`]), ...(data[`${side}Account`] ? [', ', name(data[`${side}Account`])] : []), ': '] : [];
+        files.set(data.copy, block('', ['Copied ', ...place('source'), make('code', '', visibleText(data.path || '', true)), ' to ', ...place('destination'), make('code', '', visibleText(data.destination || '', true))], make('p', 'answer', 'No answer was recorded.')));
+      } else if (kind === 'copy_ended') {
+        const box = files.get(data.copy); box?.querySelector('.answer')?.remove();
+        if (data.error) { box?.classList.add('bad'); box?.append(said(`This did not work: ${data.error}`), ...(data.files ? [said(`${counted(data.files, 'file')} arrived before that.`)] : [])); }
       } else if (kind === 'copy_completed') block('', ['Copied ', make('code', '', visibleText(data.path || '', true)), ' to ', ...(data.destinationConnection ? [name(data.destinationConnection), ...(data.destinationAccount ? [', ', name(data.destinationAccount)] : []), ': '] : []), make('code', '', visibleText(data.destination || '', true))]);
       else if (kind === 'session_error') block('bad', 'The connection had an error' + at, said(data.error));
       else if (kind === 'access_not_opened' || kind === 'automatic_approval_failed' && before?.kind !== 'access_not_opened') block('bad', 'Could not connect' + at, said(data.error));
