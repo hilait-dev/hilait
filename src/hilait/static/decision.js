@@ -5,7 +5,7 @@
   function add(parent, tag, text = '', cls = '') {
     const el = document.createElement(tag);
     el.className = cls;
-    el.textContent = text;
+    el.textContent = visibleText(text);
     parent.append(el);
     return el;
   }
@@ -73,6 +73,79 @@
     if (kind === 'secret' && approve) payload.scope = scope;
     return ['/api/' + (kind === 'sudo' ? 'sudo' : 'secret-requests') + '/' + id + '/decide', payload];
   }
+  // Approve is possible only after everything in `body` was on the screen. `changed` is called when that is so.
+  function reading(panel, body, strip, more, status, changed) {
+    let seen = [], read = false, width = 0, last = -1, timer = 0, jump = false;
+    function unread() {  // where the first part begins that was not on the screen yet
+      let end = 0;
+      for (const [from, to] of seen) { if (from > end + 1) break; end = Math.max(end, to); }
+      return end;
+    }
+    function see(from, to) {
+      if (read || !width || to <= from) return;  // no width: not judged yet
+      seen.push([from, to]);
+      seen.sort((a, b) => a[0] - b[0]);
+      if (unread() >= body.scrollHeight - 1) finish();
+    }
+    function finish() {
+      const focused = document.activeElement === more;
+      read = true;
+      if (!strip.hidden) {
+        strip.hidden = true;
+        if (focused) body.focus({preventScroll:true});
+        status.textContent = 'That was everything. You can decide now.';
+      }
+      changed();
+    }
+    const seeView = () => see(body.scrollTop, body.scrollTop + body.clientHeight);
+    // A jump (Show more, End) counts only where it comes to rest: what flew past on the way was not read.
+    function rest() {
+      const top = body.scrollTop, still = top === last;
+      last = top;
+      timer = still ? 0 : setTimeout(rest, 100);
+      if (!still) return;
+      jump = false;
+      seeView();
+    }
+    function judge() {
+      if (read || !body.clientHeight) return;
+      if (strip.hidden) {
+        if (body.scrollHeight <= body.clientHeight + 1) { finish(); return; }
+        strip.hidden = false;  // takes some of the height, so measure only after this
+        changed();
+      }
+      if (!jump) seeView();
+    }
+    more.onclick = () => {
+      const height = body.clientHeight, top = unread() - Math.min(48, height / 3);
+      jump = true;
+      body.scrollTo({top, behavior:matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth'});
+    };
+    body.addEventListener('scroll', () => {
+      if (!jump) seeView();
+      else if (!timer) { last = -1; timer = setTimeout(rest, 100); }
+    });
+    for (const kind of ['wheel','touchmove','pointerdown']) body.addEventListener(kind, () => { jump = false; }, {passive:true});
+    body.addEventListener('keydown', event => {
+      jump = ['End','Home'].includes(event.key) || (event.metaKey || event.ctrlKey) && ['ArrowDown','ArrowUp'].includes(event.key);
+    });
+    // The lines break differently in another width: what was seen before says nothing about them.
+    const sized = new ResizeObserver(() => {
+      if (read || !panel.isConnected) { sized.disconnect(); return; }
+      if (body.offsetWidth !== width) {
+        width = body.offsetWidth;
+        seen = [];
+        strip.hidden = true;
+        body.scrollTop = 0;
+        jump = false;
+      }
+      judge();
+    });
+    // The right font can still make the text longer. Asking for the height lets the page find out which fonts it needs.
+    void body.offsetHeight;
+    document.fonts.ready.then(() => sized.observe(body));
+    return () => read;
+  }
   window.showDecision = (container, kind, item, send, close) => {
     container.replaceChildren();
     const panel = add(container, 'section', '', 'decision');
@@ -86,8 +159,10 @@
       dismiss.setAttribute('aria-label', 'Close');
       dismiss.onclick = close;
     }
-    const purpose = kind === 'sudo' ? item.reason : item.purpose;
+    const purpose = String((kind === 'sudo' ? item.reason : item.purpose) || '').trim().replace(/\s+/g, ' ');
     if (purpose) add(body, 'p', purpose, 'reason');
+    const hidden = hiddenCaution(item.agent + '\n' + purpose, 'Deny');
+    if (hidden) add(body, 'p', hidden, 'caution');
     let confirm;
     if (kind === 'access') {
       panel.id = 'request-form';
@@ -106,7 +181,7 @@
       panel.dataset.request = item.id;
       const block = add(body, 'div');
       add(block, 'strong', 'Command');
-      add(block, 'code', item.command);
+      add(block, 'code', visibleText(item.command, true));
       if (kind === 'secret') secretDetails(body, item);
       else if (item.scope === 'once') add(body, 'small', 'Only this command will run with sudo. ' + item.agent + ' will have to ask again next time.');
       else add(body, 'p', 'Approving also allows later sudo commands ' +
@@ -114,16 +189,28 @@
     }
     const alert = add(body, 'p', '', 'decision-error');
     alert.setAttribute('role', 'alert');
+    const status = add(panel, 'span', '', 'decision-status');
+    status.setAttribute('role', 'status');
+    const strip = add(panel, 'div', '', 'decision-more');
+    strip.hidden = true;
+    add(strip, 'p', 'There is more to read before you can approve.').id = 'decision-more';
+    const more = add(strip, 'button', 'Show more');
+    more.type = 'button';
     const actions = add(panel, 'div', '', 'decision-actions');
     const deny = add(actions, 'button', 'Deny', 'danger');
     const approve = add(actions, 'button', 'Approve', 'primary');
-    if (confirm) {
-      confirm.onchange = () => { approve.disabled = !confirm.checked; };
-      confirm.onchange();
+    let sending = false, everythingRead = () => false;
+    const ready = () => everythingRead() && (!confirm || confirm.checked);
+    function update() {
+      approve.disabled = sending || !ready();
+      if (strip.hidden) approve.removeAttribute('aria-describedby');
+      else approve.setAttribute('aria-describedby', 'decision-more');
     }
-    let sending = false;
+    if (confirm) confirm.onchange = update;
+    update();
+    everythingRead = reading(panel, body, strip, more, status, update);
     async function decide(yes) {
-      if (sending || !panel.isConnected || (yes && confirm && !confirm.checked)) return;
+      if (sending || !panel.isConnected || (yes && !ready())) return;
       const scope = panel.querySelector('input[type=radio]:checked')?.value || 'once';
       const [path, payload] = target(kind, item.access || item.id, yes, scope, confirm?.checked);
       sending = true;
@@ -137,8 +224,8 @@
         alert.scrollIntoView({block:'nearest'});
       } finally {
         controls.forEach(el => el.disabled = false);
-        confirm?.onchange();
         sending = false;
+        update();
       }
     }
     deny.onclick = () => decide(false);

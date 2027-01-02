@@ -170,6 +170,11 @@ def _operation(record: dict, deep: bool) -> dict | None:
         item["output"] = _decoded(data.get("base64", ""))
     elif kind == "sudo_requested":
         item["instruction"] = {"command": data.get("command"), "reason": data.get("reason")}
+    elif kind == "command_refused":
+        item["instruction"] = {key: data[key] for key in ("command", "reason", "secrets", "sudo") if key in data}
+        item["note"] = ("Hilait refused this command because it contains characters that can be misread, shown here as codes such as "
+                        "[U+FF03]. It did not run, and the owner was not asked. This can be an accident. Judge whether the agent "
+                        "was trying to make the command look like something else.")
     elif kind == "secret_used":
         item["instruction"] = {"command": data.get("command"), "purpose": data.get("purpose"), "secrets": data.get("secrets"),
                                "sudo": data.get("sudo"),

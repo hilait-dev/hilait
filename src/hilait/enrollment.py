@@ -16,6 +16,7 @@ import uuid
 from collections import defaultdict, deque
 
 from .storage import Audit, Store, utc_now
+from .visible import visible
 
 REQUEST_SECONDS = 10 * 60
 # After approval the token can be collected for this long, then the saved copy is erased.
@@ -71,7 +72,7 @@ class AgentEnrollment:
             return [self.public(item) for item in self.requests.values() if item["state"] == "Pending"]
 
     def create(self, name: str, reason: str, address: str) -> dict:
-        name, reason = name.strip(), reason.strip()
+        name, reason = visible(name.strip()), visible(reason.strip())
         if not 1 <= len(name) <= 120 or not 20 <= len(reason) <= 1000:
             raise ValueError("Provide an agent name and a reason of 20–1000 characters.")
         with self.lock:

@@ -6,6 +6,7 @@ A problem in a released version is described here as soon as the repair is out. 
 
 | Date | Reviewed | Problems found | Still open |
 | --- | --- | --- | --- |
+| [2 January 2027](2027-01-02-version-1.3.4.md) | Commands for approval in 1.3.4 | 6: three High, all repaired | One older problem, repair planned, and smaller limits |
 | [1 January 2027](2027-01-01-version-1.3.3.md) | Phone decisions in 1.3.3 | None confirmed in this change | Device notification privacy and existing limits |
 | [31 December 2026](2026-12-31-version-1.3.2.md) | Saved sudo passwords in 1.3.2 | A stale password after a wait, fixed | Remote account rights still apply |
 | [31 December 2026](2026-12-31-version-1.3.1.md) | Account confirmation in 1.3.1 | High, passkey check missing in 1.3.0, repaired | Review existing approvals and alternate addresses |
