@@ -169,7 +169,7 @@ async def test_connect_and_disconnect_a_model(hilait, provider):
     assert (await connect(provider="openai", api_key="private-key")).json() == {"models": ["one", "two"]}
     assert not runtime.reviewer.settings()["model"], "not before the owner has chosen one"
     done = await connect(provider="openai", api_key="private-key", model="two")
-    assert done.json() == {"provider": "openai", "model": "two", "stop": True, "off": False, "problem": None, "last": None, "tooLong": 0}
+    assert done.json() == {"provider": "openai", "model": "two", "stop": True, "off": False, "problem": None, "last": None, "tooLong": 0, "failed": 0}
     assert runtime.reviewer.pending() == [], "only what happens from now on goes to the model"
     _seed_sessions(runtime, 1)
     await app.state.review_batch()
@@ -231,6 +231,65 @@ async def test_a_session_that_is_too_long_says_so(hilait, provider, monkeypatch)
     assert runtime.reviewer.results()["grant-1"]["summary"] == "Fine." and runtime.reviewer.pending() == [], "it is not tried again and again"
     runtime.reviewer.disconnect()
     assert await shown() == (dict.fromkeys(("grant-0", "grant-1", "grant-2")), 0), "without a model nothing mentions a review"
+
+
+async def test_a_session_whose_review_failed_says_so_until_one_works(hilait, provider):
+    """Whatever the reason, and also when the next session is reviewed well."""
+    app, runtime, client = hilait
+    _seed_sessions(runtime, 2)
+    runtime.reviewer.save_settings({"provider": "openai", "model": "example-model", "api_key": "sk-x"})
+    real, broken = runtime.reviewer.score, {"grant-0": ValueError("Model did not return valid review JSON.")}
+
+    async def score(job, records):
+        records = list(records)
+        if problem := broken.get(records[0]["context"]["grant"]):
+            raise problem
+        return await real(job, records)
+    runtime.reviewer.score = score
+
+    async def shown():
+        runtime.reviewer.grant_backoff.clear()
+        runtime.reviewer.provider_retry = 0
+        await app.state.review_batch()
+        listed = {item["grant"]: item["notReviewed"] for item in (await client.get("/api/logs")).json()["sessions"]}
+        for grant, what in listed.items():
+            assert (await client.get(f"/api/logs/{grant}")).json()["notReviewed"] == what
+        settings = (await client.get("/api/state")).json()["reviewSettings"]
+        return listed["grant-0"], listed["grant-1"], settings["failed"], settings["problem"]
+    assert await shown() == ("failed", None, 1, None)
+    runtime.reviewer._fresh_start()  # as after a restart
+    runtime.reviewer.forget()
+    assert await shown() == ("failed", None, 1, "Model did not return valid review JSON."), "also while no other session was reviewed since"
+    broken.clear()
+    assert await shown() == (None, None, 0, None) and runtime.reviewer.results()["grant-0"]["summary"] == "Fine."
+
+    # It goes on, and the review of the rest fails.
+    _seed_sessions(runtime, 2)
+    broken["grant-0"] = ReviewProviderError("The model provider refused the request.")
+    first = await shown()
+    assert first == ("failed_rest", None, 1, "The model provider refused the request.")
+    assert runtime.reviewer.results()["grant-0"]["summary"] == "Fine.", "what was found before is not lost"
+    broken.clear()
+    assert await shown() == (None, None, 0, None)
+    # One that failed is tried again also if nothing new happened, and the mark goes although the model has nothing new to read.
+    runtime.store.write_secure("reviews.enc", {**runtime.reviewer.results(), "grant-0": {**runtime.reviewer.results()["grant-0"], "failed": True}})
+    runtime.reviewer.forget()
+    asked = provider["count"]
+    assert await shown() == (None, None, 0, None) and provider["count"] == asked
+    runtime.reviewer.disconnect()
+    assert await shown() == (None, None, 0, None)
+
+
+async def test_a_session_that_failed_and_is_then_too_long_says_only_that(hilait, provider, monkeypatch):
+    app, runtime, _ = hilait
+    _seed_sessions(runtime, 1)
+    runtime.reviewer.save_settings({"model": "example-model"})
+    runtime.store.write_secure("reviews.enc", {"grant-0": {"failed": True}})
+    runtime.reviewer.forget()
+    assert runtime.reviewer.not_reviewed() == {"grant-0": "failed"}
+    monkeypatch.setattr(review_module, "MAX_EVIDENCE", 10)
+    await app.state.review_batch()
+    assert runtime.reviewer.not_reviewed() == {"grant-0": "all"} and runtime.reviewer.pending() == []
 
 
 async def test_who_reviewed_on_demand_turns_the_review_on_first(hilait, provider):

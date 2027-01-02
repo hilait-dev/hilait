@@ -517,9 +517,15 @@
   /** The boxes of a login behave the same for a new machine, a new account and a saved one. */
   function prepareLogin(form, profile, account) {
     const box = form.elements, el = selector => form.querySelector(selector); let method = account?.auth_method || 'password', known = null;
-    form.chosen = {agents: account?.allowed_agent_ids || []};
-    if (account) form.allowed = () => state.profiles.find(p => p.id === profile.id)?.accounts.find(a => a.id === account.id)?.allowed_agent_ids;
-    box.username.value = account?.username || ''; box.sudo.checked = Boolean(account?.has_saved_sudo_secret);
+    form.chosen = {agents: account?.allowed_agent_ids || [], sudo: Boolean(account?.has_saved_sudo_secret)};
+    const saved = () => account && state.profiles.find(p => p.id === profile.id)?.accounts.find(a => a.id === account.id);
+    if (account) form.allowed = () => saved()?.allowed_agent_ids;
+    box.username.value = account?.username || ''; box.sudo.checked = form.chosen.sudo;
+    form.update = () => {  // as with the agents: what another window changed shows here too, unless it was pressed here
+      const now = saved()?.has_saved_sudo_secret; if (now === undefined || now === form.chosen.sudo) return;
+      if (box.sudo.checked === form.chosen.sudo) box.sudo.checked = now;
+      form.chosen.sudo = now; form.refresh();
+    };
     form.refresh = () => {
       const same = account?.auth_method === method, root = box.username.value.trim() === 'root' || profile?.platform === 'windows';
       form.querySelectorAll('[data-method]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.method === method)));
@@ -529,8 +535,8 @@
       el('.key-passphrase').classList.toggle('hidden', !(form.locked || keyIsLocked(box.private_key.value)));
       el('.sudo').classList.toggle('hidden', root);
       el('.sudo-secret').classList.toggle('hidden', !box.sudo.checked);
-      box.sudo_secret.placeholder = account?.has_saved_sudo_secret && !(method === 'password' && account.sudo_uses_login) ? KEEP : method === 'password' ? 'Leave empty if it is the same password' : '';
-      el('.stops-agents').classList.toggle('hidden', !account || !(box.username.value.trim() !== account.username || !same || box.secret.value || box.private_key.value || box.sudo_secret.value || box.sudo.checked !== account.has_saved_sudo_secret));
+      box.sudo_secret.placeholder = form.chosen.sudo && !(method === 'password' && (saved() || account).sudo_uses_login) ? KEEP : method === 'password' ? 'Leave empty if it is the same password' : '';
+      el('.stops-agents').classList.toggle('hidden', !account || !(box.username.value.trim() !== account.username || !same || box.secret.value || box.private_key.value || box.sudo_secret.value || box.sudo.checked !== form.chosen.sudo));
       if (account) el('.stops-agents').textContent = `This stops agents that use ${account.username} now, and they have to ask again.`;
       const here = known && state.profiles.find(p => p.host.toLowerCase() === known.host.toLowerCase() && p.port === known.port), user = box.username.value.trim(), line = el('.known-machine');
       if (line) { line.classList.toggle('hidden', !here || !user || here.accounts.some(a => a.username === user)); if (here) write(line, [name(here.name), ' is already in Hilait. This adds the account ', name(user), ' to it.']); }
@@ -548,7 +554,7 @@
       form.about = () => ({host: known?.host || box.address.value.trim(), name: (known?.host || box.address.value.trim()).replace(/^([^.:]*[a-z][^.:]*)\..*$/i, '$1')});
     }
     form.values = () => ({address: box.address?.value, account: account?.id, username: box.username.value, auth_method: method, secret: method === 'password' ? box.secret.value : '', private_key: method === 'key' ? box.private_key.value : '', passphrase: box.passphrase.value,
-      agents: [...form.querySelectorAll('.agents input:checked')].map(item => item.value), agents_before: account && form.chosen.agents, sudo: box.sudo.checked, sudo_secret: el('.sudo-secret').classList.contains('hidden') ? '' : box.sudo_secret.value});
+      agents: [...form.querySelectorAll('.agents input:checked')].map(item => item.value), agents_before: account && form.chosen.agents, sudo: box.sudo.checked, sudo_before: account && form.chosen.sudo, sudo_secret: el('.sudo-secret').classList.contains('hidden') ? '' : box.sudo_secret.value});
   }
   function savedText({profile, account}) {
     const row = profile.accounts.find(a => a.id === account), names = agentNames(row.allowed_agent_ids), what = profile.accounts.length > 1 ? `The account ${row.username} on ${profile.name}` : profile.name;
@@ -988,7 +994,7 @@
   }
   const MODELS_FROM = [['local', 'Ollama, on your own computer'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['google', 'Google (Gemini)'], ['grok', 'Grok (xAI)']];
   function reviewSettings() {
-    const box = settingsBox('review'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last, saved.off, saved.tooLong]), shown = box.querySelector('[data-review]');
+    const box = settingsBox('review'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last, saved.off, saved.tooLong, saved.failed]), shown = box.querySelector('[data-review]');
     if (saved.model && shown?.dataset.review === key) { const stop = shown.querySelector('input'); if (stop) stop.checked = saved.stop; return; }  // drawing it again would take it away from under the finger
     if (!saved.model && box.querySelector('form')) return;  // nor what was typed
     const hint = text => make('p', 'setting-hint', text);
@@ -1000,9 +1006,9 @@
       return;
     }
     if (saved.model) {
-      const lines = saved.problem ? [['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'], [visibleText(saved.problem)]]
-        : [[saved.last ? `Last review ${moment(saved.last.utc)}: ${visibleText(saved.last.problem || 'no problem')}` : 'No review yet'],
-          ...(saved.tooLong ? [[`${counted(saved.tooLong, 'session')} ${saved.tooLong === 1 ? 'was' : 'were'} not reviewed completely: too much text for the AI review. The log says which.`, 'caution-text']] : [])];
+      const missing = (count, why) => count ? [[`${counted(count, 'session')} ${count === 1 ? 'was' : 'were'} not reviewed completely: ${why}. The log says which.`, 'caution-text']] : [];
+      const lines = [...(saved.problem ? [['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'], [visibleText(saved.problem)]] : [[saved.last ? `Last review ${moment(saved.last.utc)}: ${visibleText(saved.last.problem || 'no problem')}` : 'No review yet']]),
+        ...missing(saved.tooLong, 'too much text for the AI review'), ...missing(saved.failed, 'the AI review failed')];
       const row = toggleRow('Stop the agent when the review finds something dangerous', 'stop', saved.stop), switches = make('div', 'switches'); switches.append(row); switches.dataset.review = key;
       row.lastChild.onchange = ({target}) => { target.disabled = true; change('stop', {stop: target.checked}).then(() => { target.disabled = false; target.checked = state.reviewSettings.stop; }); };
       box.replaceChildren(card(['Connected to ', name(saved.model)], lines, [...(saved.problem ? [press('Check again', event => { event.target.disabled = true; change('connect', {}).then(() => { event.target.disabled = false; }); })] : []), press('Disconnect', () => change('disconnect', {}))]),
@@ -1151,7 +1157,8 @@
   const outcome = item => item.outcome === 'idle' ? [`Ended after ${item.idleMinutes ?? 10} minutes without activity`] : OUTCOMES[item.outcome];
   const outcomeTag = item => outcome(item) ? [make('span', `tag ${outcome(item)[1] || ''}`, outcome(item)[0])] : [];
   const who = item => [name(item.agent || 'An agent'), ' on ', name(item.connection || 'a machine'), ...(item.account ? [', ', name(item.account)] : [])];
-  const notReviewed = item => ({all: 'Not reviewed: too much text for the AI review.', rest: 'Only the beginning was reviewed: too much text for the AI review.'})[item.notReviewed];
+  const notReviewed = item => ({all: 'Not reviewed: too much text for the AI review.', rest: 'Only the beginning was reviewed: too much text for the AI review.',
+    failed: 'Not reviewed: the AI review failed.', failed_rest: 'Only the beginning was reviewed: the AI review failed.'})[item.notReviewed];
   const counted = (number, what) => `${number} ${what}${number === 1 ? '' : 's'}`;
   function facts(item) {
     const end = ['working', 'waiting'].includes(item.outcome) ? Date.now() : new Date(item.lastUtc);
@@ -1213,7 +1220,7 @@
     box.dataset.drawn = key; box.replaceChildren(backTo('Log', backToLog));
     const top = make('div', 'page-top'); top.append(heading(''), ...outcomeTag(entry)); write(top.firstChild, who(entry)); box.append(top);
     box.append(make('p', 'hint', `${dayName(entry.startUtc)} · ${facts(entry)}`), make('p', 'entry-purpose', visibleText(entry.purpose || '')));
-    if (entry.review) box.append(make('h2', '', 'AI review'), ...(entry.review.summary ? [make('p', 'entry-purpose', visibleText(entry.review.summary))] : []), ...(notReviewed(entry) ? [make('p', 'caution-text', notReviewed(entry))] : []));
+    if (entry.review || entry.notReviewed) box.append(make('h2', '', 'AI review'), ...(entry.review?.summary ? [make('p', 'entry-purpose', visibleText(entry.review.summary))] : []), ...(notReviewed(entry) ? [make('p', 'caution-text', notReviewed(entry))] : []));
     box.append(make('h2', '', 'What happened'), entryEvents(entry));
   }
   function decoded(values) {

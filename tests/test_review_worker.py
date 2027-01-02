@@ -87,7 +87,7 @@ async def test_a_dying_review_process_is_only_a_failed_review(reviewer, model, p
     model.answer = lambda handler: (processes[-1].kill(), time.sleep(0.2))
     with pytest.raises(ValueError, match="ended unexpectedly"):
         await reviewer.review("grant-1")
-    assert reviewer.results() == {}
+    assert reviewer.results() == {"grant-1": {"failed": True}}
     model.answer = model.scores
     assert (await reviewer.review("grant-1"))["safety"] == 9
 

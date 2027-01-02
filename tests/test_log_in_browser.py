@@ -232,6 +232,28 @@ async def test_what_was_not_reviewed_is_said(tmp_path, screen, monkeypatch):
         await page.open(f"{hilait.url}/#log={other}")
         await page.sees("The commands fit the purpose. Only the beginning was reviewed: too much text for the AI review.")
 
+        # The same for reviews that failed, also while the model does not work.
+        saved = runtime.store.read_secure("reviews.enc", {})
+        runtime.store.write_secure("reviews.enc", {whole: {"failed": True}, other: {**saved[other], "too_long": False, "failed": True}})
+        runtime.reviewer.forget()
+        for works in (True, False):
+            if not works:
+                runtime.reviewer.record_failure("x", ValueError("Model did not return valid review JSON."))
+            await page.open(hilait.url)
+            await page.click("Log", ".nav")
+            await page.sees("Not reviewed: the AI review failed.", "Only the beginning was reviewed: the AI review failed.")
+            assert await page.js(FITS)
+            await page.open(f"{hilait.url}/#log={whole}")
+            await page.sees("AI review Not reviewed: the AI review failed.")
+            await page.open(f"{hilait.url}/#log={other}")
+            await page.sees("Only the beginning was reviewed: the AI review failed.")
+            assert ("The commands fit the purpose." in await page.text()) == works
+            await page.open(hilait.url)
+            await page.click("Settings", ".nav")
+            await page.click("Change: AI review")
+            await page.sees("no problem" if works else "Not working", "2 sessions were not reviewed completely: the AI review failed. The log says which.")
+            assert await page.js(FITS) and "too much text" not in await page.text()
+
 
 def test_the_outcome_of_a_review_is_one_of_the_words():
     """The page and the log use the same reason."""

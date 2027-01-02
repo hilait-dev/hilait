@@ -673,11 +673,17 @@ def create_app(root: Path | None = None) -> FastAPI:
         else:
             raise ValueError("Choose password or key.")
         row["auth_method"] = method
-        if payload.get("sudo") is not True or row["username"] == "root" or windows:
+        saved, sudo = bool(before and before.get("sudo_secret")), payload.get("sudo") is True
+        if row["username"] == "root" or windows:
+            sudo = False
+        elif before and sudo == (payload.get("sudo_before", saved) is True):  # not changed in this window: what is saved now counts
+            if sudo and not saved and typed["sudo_secret"]:
+                raise ValueError("Something else was changed in Hilait at the same time. Try again.")
+            sudo = saved
+        if not sudo:
             row["sudo_secret"] = None
             return row
         # Nobody tries this password: sudo gets it only with a command that the owner approved.
-        saved = before and before.get("sudo_secret")
         if typed["sudo_secret"]:
             row["sudo_secret"] = store.encrypt(typed["sudo_secret"])
         elif method == "password" and (not saved or logins.sudo_uses_login(before)):
@@ -1033,7 +1039,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise ValueError("Unknown access action.")
         return grant.public()
 
-    def log_item(item: dict, profiles: list[dict], too_long: dict[str, str]) -> dict:
+    def log_item(item: dict, profiles: list[dict], missing: dict[str, str]) -> dict:
         """One entry of the log as the owner sees it. Old entries keep the names that they were written with."""
         several = item.pop("multipleAccounts")
         if several is None:
@@ -1043,7 +1049,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         grant = runtime.agents.grants.get(item["grant"])
         if grant and grant.state not in ENDED:
             item["outcome"] = "waiting" if grant.state == "Pending" else "working"
-        return {**item, "account": account if several else None, "notReviewed": too_long.get(item["grant"])}
+        return {**item, "account": account if several else None, "notReviewed": missing.get(item["grant"])}
 
     @app.get("/api/logs", dependencies=[Depends(admin)])
     async def logs(limit: int = 25, before: str | None = None):
@@ -1051,14 +1057,14 @@ def create_app(root: Path | None = None) -> FastAPI:
         return await asyncio.to_thread(log_page, max(1, min(limit, 100)), before)
 
     def log_page(limit: int, before: str | None) -> dict:
-        audit, profiles, too_long = runtime.audit, runtime.store.profiles(), runtime.reviewer.too_long()
+        audit, profiles, missing = runtime.audit, runtime.store.profiles(), runtime.reviewer.not_reviewed()
         order = lambda item: f"{item['startUtc']} {item['grant']}"
         found = sorted(audit.log_summaries(), key=order, reverse=True)
         older = [item for item in found if before is None or order(item) < before]
         left = audit.unread + audit.uncounted
         for item in older[:limit]:
             item["purpose"] = (item["purpose"] or "")[:300]  # the page of the entry shows the rest
-        return {"sessions": [log_item(item, profiles, too_long) for item in older[:limit]], "next": order(older[limit - 1]) if len(older) > limit else None,
+        return {"sessions": [log_item(item, profiles, missing) for item in older[:limit]], "next": order(older[limit - 1]) if len(older) > limit else None,
                 "loading": {"read": audit.sequence - left, "total": audit.sequence} if left else None}
 
     @app.put("/api/activity/settings", dependencies=[Depends(admin)])
@@ -1139,7 +1145,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         item = next((item for item in audit.log_summaries() if item["grant"] == grant_id), None)
         if item is None:
             raise HTTPException(404, "This entry is not in the log.")
-        return {**log_item(item, runtime.store.profiles(), runtime.reviewer.too_long()), "events": audit.session(grant_id),
+        return {**log_item(item, runtime.store.profiles(), runtime.reviewer.not_reviewed()), "events": audit.session(grant_id),
                 "review": runtime.reviewer.results().get(grant_id) if runtime.reviewer.working else None}
 
     def review_changed() -> dict:

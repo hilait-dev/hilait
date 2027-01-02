@@ -356,6 +356,32 @@ async def test_a_permission_that_another_window_takes_away_stays_away(owner):
     await page.sees("web-01 is saved. Claude Code can ask to use it now.")
 
 
+async def test_sudo_that_another_window_switches_off_stays_off(owner):
+    hilait, page = owner
+    store, agents = hilait.app.state.runtime.store, hilait.app.state.runtime.agents
+    switch = "document.querySelector('#page [name=sudo]').checked"
+    await save_first(hilait, page)
+    change_account(store, sudo_secret=machine(hilait)["accounts"][0]["secret"])
+    agents._notify({"type": "profiles"})
+    await page.click("Change", "#machine-page .card")
+    await page.until(switch)
+    await write(page, "secret", PASSWORD)
+    change_account(store, sudo_secret=None)
+    agents._notify({"type": "profiles"})
+    await page.until(f"!{switch}")
+    assert await value(page, "secret") == PASSWORD, "and nothing that was typed is lost"
+    await page.click("Check and save")
+    await page.sees("web-01 is saved.")
+    assert machine(hilait)["accounts"][0]["sudo_secret"] is None
+    # What was pressed in this window counts.
+    await page.click("Change", "#machine-page .card")
+    await page.click("Agents may ask to use sudo", "#page")
+    agents._notify({"type": "profiles"})
+    await page.click("Check and save")
+    await page.sees("web-01 is saved.")
+    assert machine(hilait)["accounts"][0]["sudo_secret"]
+
+
 async def test_what_sudo_can_do_is_said_where_it_counts(owner):
     hilait, page = owner
     store = hilait.app.state.runtime.store

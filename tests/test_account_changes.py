@@ -151,3 +151,28 @@ async def test_a_login_that_is_saved_never_gives_an_agent_its_permission_back(pa
     goes_on.set()
     refused = await saving
     assert refused.status_code == 400 and "Try again" in refused.text and allowed() == []
+
+
+async def test_a_login_that_is_saved_never_brings_sudo_back(page):
+    """The owner switches sudo off in one window while another one still shows it. Only what was changed in a window counts."""
+    runtime, client, _ = page
+    row = lambda: runtime.store.profile("web")["accounts"][0]
+    sudo = lambda: row()["sudo_secret"] and runtime.store.decrypt(row()["sudo_secret"])
+    login = {"account": "first", "username": "viewer", "auth_method": "password", "unchecked": True}
+
+    async def save(**more):
+        return await client.post("/api/profiles/web/accounts", json={**login, **more})
+    assert (await save(sudo=True, sudo_before=False)).status_code == 200 and sudo() == "sample-password"
+    assert (await save(sudo=False, sudo_before=True)).status_code == 200 and sudo() is None
+    assert (await save(sudo=True, sudo_before=True, secret="other-password")).status_code == 200
+    assert sudo() is None and runtime.store.decrypt(row()["secret"]) == "other-password"
+    before = runtime.store.profiles()
+    refused = await save(sudo=True, sudo_before=True, secret="third-password", sudo_secret="sudo-password")
+    assert refused.status_code == 400 and "Try again" in refused.text and runtime.store.profiles() == before, "a typed sudo password is not lost without a word"
+
+    assert (await save(sudo=True, sudo_before=False, sudo_secret="sudo-password")).status_code == 200 and sudo() == "sudo-password"
+    assert (await save(sudo=False, sudo_before=False, secret="third-password")).status_code == 200
+    assert sudo() == "sudo-password", "the other way round, it does not go either"
+    for odd in (None, "x", 5, []):
+        assert (await save(sudo=True, sudo_before=odd)).status_code == 200 and sudo() == "sudo-password"
+    assert (await save(username="root", sudo=True, sudo_before=True)).status_code == 403, "another login asks as before"

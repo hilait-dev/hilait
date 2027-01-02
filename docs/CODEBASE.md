@@ -284,6 +284,7 @@ The `id` never changes, and is the `privilege` of grants, revisions and standing
   approvals of every account whose login changed, and of agents that may no longer ask.
 * **Two windows:** `check_and_save` refuses when the machines changed since it began, also while a key was read. The page sends `agents_before`, the
   agents that it showed as saved, and only the difference to `agents` counts. So a permission that was taken away meanwhile does not come back.
+  `sudo_before` does the same for the switch "Agents may ask to use sudo". A sudo password that was typed for a switch that is off by now is refused, not dropped.
 * `FieldError` is what the owner can correct in one box: 400 `{error, field}`. `read_address` reads what people paste, and never runs it.
 * `guard_login`: another address needs the step `connection_address`, also without a saved password, because agents and secrets would
   go to the other machine. Another username for an account, and an account whose address and username are saved already, need
@@ -531,8 +532,8 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
 
 ## 10. AI review (`review.py`)
 
-* **Without a model that works, nothing mentions a review:** no page except its settings, no entry of the log, no notification and
-  no text for agents. `Reviewer.working` is the one question to ask: a model is connected and on, and its newest answer was usable
+* **Without a model that works, nothing looks as if there were a review:** no page except its settings, no notification and
+  no text for agents. An entry of the log only says what was not reviewed, and only while a model is connected and on. `Reviewer.working` is the one question to ask: a model is connected and on, and its newest answer was usable
   (`problem` is empty). `REVIEW_WARNING` is added to `AGENT_WARNING` only if `limits()` is not empty too. An entry that a review ended keeps that word.
 
 * Providers: `local` (Ollama/OpenAI-compatible; native `/api/chat` when the
@@ -542,8 +543,9 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `google` is Gemini through its OpenAI-compatible address; its model list drops the `models/` prefix and
   models that cannot review text. Any OpenAI-compatible HTTPS service works as `openai` with its server URL.
   All calls stream; response capped at 1 MiB; evidence capped at 400 KB. A longer session gets `too_long` in its
-  saved result, beside the review of its beginning, if there was one, and is not tried again. `Reviewer.too_long()` tells the log
-  (`notReviewed`: `all` or `rest`) and the settings (`tooLong`).
+  saved result, beside the review of its beginning, if there was one, and is not tried again. Any other error of a review
+  leaves `failed` in the saved result, until a later review of this session works. `Reviewer.not_reviewed()` tells the log
+  (`notReviewed`: `all` or `rest`, `failed` or `failed_rest`) and the settings (`tooLong`, `failed`).
 * **Light** review (only from settings of versions up to 1.3.5) sends the stated purpose + agent inputs/requests (with a
   short preceding prompt/menu excerpt from `_prompt_context`), scores
   `safety` and `purpose_alignment`. **Deep** adds outputs and file results

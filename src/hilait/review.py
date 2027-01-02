@@ -430,9 +430,10 @@ class Reviewer:
         return {axis: limit for axis, limit in found.items() if limit is not None} if settings["stop"] else {}
 
     def public_settings(self) -> dict:
-        settings = self.settings()
+        settings, missing = self.settings(), list(self.not_reviewed().values())
+        failed = sum(what.startswith("failed") for what in missing)
         return {**{key: settings[key] for key in ("provider", "model", "stop", "off")}, "problem": self.problem,
-                "last": self.last() if self.working else None, "tooLong": len(self.too_long())}
+                "last": self.last() if self.working else None, "tooLong": len(missing) - failed, "failed": failed}
 
     def last(self) -> dict | None:
         """When the newest review was made, and what it says if it found a problem."""
@@ -441,15 +442,17 @@ class Reviewer:
             finding["label"] in {"problematic", "dangerous"} for finding in found.get("findings") or [])
         return {"utc": found["reviewed_utc"], "problem": found.get("summary") if bad else None} if found.get("reviewed_utc") else None
 
-    def too_long(self) -> dict[str, str]:
-        """The sessions with more text than a model gets: "all" if nothing of it was reviewed, "rest" if only its beginning was."""
-        return self._read()[1] if self.working else {}
+    def not_reviewed(self) -> dict[str, str]:
+        """What the model did not read. More text than it gets: "all" of the session, or the "rest" after its beginning. The newest
+        review did not work: "failed", or "failed_rest". Also while the model does not work: an agent may have caused that."""
+        return self._read()[1] if self.on else {}
 
     def _read(self) -> tuple[dict, dict[str, str]]:
         if self._known is None:
             results = self.results()
             self._known = (max(results.values(), key=lambda result: result.get("reviewed_utc") or "", default={}),
-                           {grant: "rest" if result.get("summary") else "all" for grant, result in results.items() if result.get("too_long")})
+                           {grant: (("failed_rest" if result.get("summary") else "failed") if result.get("failed") else "rest" if result.get("summary") else "all")
+                            for grant, result in results.items() if result.get("failed") or result.get("too_long")})
         return self._known
 
     def forget(self) -> None:
@@ -554,7 +557,7 @@ class Reviewer:
 
     def outdated(self, grant_id: str, result: dict | None, settings: dict) -> bool:
         """Whether a session has no review for these settings, or went on after it. Rarely needs to read the session."""
-        if (not result or result.get("level") != settings["review_level"] or
+        if (not result or result.get("failed") or result.get("level") != settings["review_level"] or
                 result.get("provider") != settings["provider"] or result.get("model") != settings["model"]):
             return True
         if result.get("too_long"):  # it can only get longer
@@ -569,12 +572,25 @@ class Reviewer:
     async def review(self, grant_id: str) -> dict:
         lock = self._locks.setdefault(grant_id, asyncio.Lock())
         async with lock:
-            return await self._review(grant_id)
+            if not self.on:
+                raise ValueError("The AI review is off.")
+            try:
+                return await self._review(grant_id)
+            except NothingToReview:
+                raise
+            except Exception as exc:  # whatever the reason: the owner has to know that nobody read it
+                if not self.audit.last_sequence(grant_id):
+                    raise  # there is no such session
+                saved, settings = self.results().get(grant_id) or {}, self.settings()
+                if str(exc) == TOO_LONG:
+                    self._save(grant_id, {**saved, "level": settings["review_level"], "provider": settings["provider"], "model": settings["model"],
+                                          "too_long": True, "failed": False})
+                else:
+                    self._save(grant_id, {**saved, "failed": True})
+                raise
 
     async def _review(self, grant_id: str) -> dict:
         settings = self.settings()
-        if not self.on:
-            raise ValueError("The AI review is off.")
         if not await asyncio.to_thread(lambda: any(record["kind"] in INPUT_KINDS for record in self.audit.iter_session(grant_id))):
             if not self.audit.last_sequence(grant_id):
                 raise KeyError("Session log not found.")
@@ -588,16 +604,14 @@ class Reviewer:
         job = {"level": level, "known": saved.get("evidence_hash") if reusable else None,
                "settings": {**{name: settings[name] for name in ("provider", "endpoint", "model", "review_level")},
                             "api_key": self.store.decrypt(settings.get("api_key"))}}
-        about = {"level": level, "provider": settings["provider"], "model": settings["model"]}
-        try:
-            scored = await self.score(job, self.audit.iter_session(grant_id))
-        except ValueError as exc:
-            if str(exc) == TOO_LONG:
-                self._save(grant_id, {**(saved or {}), **about, "too_long": True})
-            raise
+        scored = await self.score(job, self.audit.iter_session(grant_id))
         if scored is None:  # nothing changed since the saved review
+            if saved.get("failed"):
+                saved = {**saved, "failed": False}
+                self._save(grant_id, saved)
             return saved
-        result = {**scored, "schema_version": REVIEW_SCHEMA_VERSION, **about, "reviewed_utc": utc_now(), "through": through}
+        result = {**scored, "schema_version": REVIEW_SCHEMA_VERSION, "level": level, "provider": settings["provider"], "model": settings["model"],
+                  "reviewed_utc": utc_now(), "through": through}
         self._save(grant_id, result)
         self.audit.write("activity_reviewed", {"grant": grant_id}, {
             "scores": {axis: result[axis] for axis in _axes(level)}, "level": level,
