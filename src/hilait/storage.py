@@ -250,7 +250,7 @@ ABOUT_SESSIONS = {"activity_reviewed", "review_access_revoked"}
 INDEX_VERSION = 4  # raise it when _summarize changes; summaries are then made again from a few records each
 
 # What an agent does in a session. Without any of these there is nothing to review.
-AGENT_ACTIONS = {"terminal_input_sent", "sudo_requested", "secret_used", "file_request", "copy_completed"}
+AGENT_ACTIONS = {"terminal_input_sent", "sudo_requested", "secret_used", "command_refused", "file_request", "copy_completed"}
 STATS_VERSION = 2  # raise it when _tally changes: every record is then counted again in the background
 STATS = ("actions", "commands", "output", "reads", "looks", "changes", "copies", "sudo", "sudoFailed", "errors", "takeovers")
 

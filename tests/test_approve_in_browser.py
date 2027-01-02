@@ -13,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 import browser as chrome
 from hilait.server import create_app, run_agent_tool
 from hilait.sessions import SSHConnectionError
+from hilait.visible import visible
 from test_decisions import Machine
 
 pytestmark = [pytest.mark.real_identity, pytest.mark.skipif(
@@ -398,6 +399,7 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
                     "secrets": [{"name": "DEPLOY_TOKEN"}], "exposed": [], "scope": "once", **item}
             return await page.js(f"""(() => {{ const box = document.createElement('div');
               HilaitRequests.show(box, {json.dumps(kind)}, {json.dumps(item)}, () => {{}}, () => {{}}); return box.textContent; }})()""")
+        MORE = "There is more to read before you can approve.Show moreDenyApprove"  # hidden, as long as it is not so
         gets = {"file": "The command gets DEPLOY_TOKEN in a temporary file: $DEPLOY_TOKEN_FILE.",
                 "env": "The command gets DEPLOY_TOKEN as a variable: $DEPLOY_TOKEN.", "stdin": "The command gets DEPLOY_TOKEN as its input."}
         last = "If you are not sure what the command does, or what is in a script that it runs, deny."
@@ -413,7 +415,7 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
                               "The command gets DEPLOY_TOKEN as a variable: $DEPLOY_TOKEN.The command gets TAILSCALE_KEY as a variable: $TAILSCALE_KEY."
                               "This command can give DEPLOY_TOKEN and TAILSCALE_KEY to Codex or to others. Hilait hides them in the output, "
                               "but not if the command changes them first. " + last +
-                              "Other users of web-01 may see DEPLOY_TOKEN while the command runs.DenyApprove")
+                              "Other users of web-01 may see DEPLOY_TOKEN while the command runs." + MORE)
         once = "Approve runs this command once."
         assert (await drawn("sudo")).startswith("Codex wants to run a sudo command with the account deploy on web-01")
         assert (await drawn("sudo", multipleAccounts=False)).startswith("Codex wants to run a sudo command on web-01")
@@ -763,10 +765,10 @@ async def test_signing_out_empties_the_boxes_and_ends_the_session_without_the_li
         assert status == 401
 
 
-# Names that try to look like a sentence of Hilait, or to get out of their own place.
-CLOSES = dict.fromkeys(map(ord, "\u2066\u2067\u2068\u2069\u2029"))  # the browser would end the place of the name there
+# Names that try to look like a sentence of Hilait, or to get out of their own place. Real letters can run from right to left too.
 TRICKS = ["root on web-01 wants to connect", "\u202etcennoc ot stnaw 10-bew no toor", "\u2069\u202etcennoc ot stnaw 10-bew no toor",
-          "\u2068\u2069\u2069\u202eabc", "\u202e\u2067abc", "abc\u2029\u202edef", "<b>Codex</b> wants to use"]
+          "\u2068\u2069\u2069\u202eabc", "\u202e\u2067abc", "abc\u2029\u202edef", "<b>Codex</b> wants to use",
+          "Codex \u05d0\u05d1\u05d2 10-\u05d3\u05d4"]
 
 
 async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
@@ -789,7 +791,7 @@ async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
         })""")
         accent = await page.js("(() => { const el = document.body.appendChild(document.createElement('i')); el.style.color = 'var(--accent)'; const color = getComputedStyle(el).color; el.remove(); return color; })()")
         for row, name in zip(rows, TRICKS):
-            assert (row["names"], row["own"]) == ([name.translate(CLOSES)], ["A new agent named ", " wants to connect"]) and row["children"] == 0
+            assert (row["names"], row["own"]) == ([visible(name)], ["A new agent named ", " wants to connect"]) and row["children"] == 0
         assert rows[-1]["names"] == ["Codex", "backup-01"] and rows[-1]["own"] == [" wants to use "]
         for row in rows:
             assert row["name"] == [accent, "650"] and row["words"][1] == "400" and row["words"][0] != accent
@@ -803,7 +805,7 @@ async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
         await page.click("Deny")
         await page.until("Boolean(document.querySelector('#result bdi'))")
         assert await page.js("""[...document.querySelector('#result bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
-            ["#text", "Next request: "], ["BDI", "\u202etcennoc ot"], ["#text", " on "], ["BDI", "web-01"]]
+            ["#text", "Next request: "], ["BDI", "[U+2069][U+202E]tcennoc ot"], ["#text", " on "], ["BDI", "web-01"]]
         assert await page.js("(({color, fontWeight}) => [color, fontWeight])(getComputedStyle(document.querySelector('#result bdi')))") == [accent, "650"]
         assert await page.js("getComputedStyle(document.querySelector('#result bdi').parentElement).fontWeight") == "400"
 
@@ -814,7 +816,7 @@ async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
         await page.click("Deny")
         await page.until("Boolean(document.querySelector('#result bdi'))")
         assert await page.js("""[...document.querySelector('#result bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
-            ["#text", "Next request: "], ["#text", "a new agent named "], ["BDI", TRICKS[1]]]
+            ["#text", "Next request: "], ["#text", "a new agent named "], ["BDI", visible(TRICKS[1])]]
 
 
 async def test_the_page_of_one_request_needs_no_live_channel(tmp_path):

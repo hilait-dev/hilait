@@ -8,6 +8,7 @@ from urllib.parse import quote, urlsplit
 import httpx
 
 from .storage import Audit, Store
+from .visible import visible
 
 
 def _url(value: str, label: str) -> str:
@@ -59,6 +60,7 @@ class NtfyNotifier:
 
     async def _post(self, config: dict, payload: dict) -> None:
         headers = {"Authorization": "Bearer " + config["token"]} if config.get("token") else {}
+        payload = {**payload, "title": visible(payload["title"]), "message": visible(payload["message"])}
         async with httpx.AsyncClient(timeout=8, follow_redirects=False) as client:
             response = await client.post(config["server_url"] + "/", json=payload, headers=headers)
             response.raise_for_status()

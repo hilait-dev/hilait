@@ -49,6 +49,7 @@ from .security import SecurityMiddleware
 from .transfers import TransferArea
 from .updates import UpdateManager
 from .updater import VERSION_PATTERN, version_key
+from .visible import check_and_record, reason as one_line
 
 STATIC = Path(__file__).parent / "static"
 ENROLLMENT_WAIT_SECONDS = 20
@@ -1979,7 +1980,7 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
         return {**grant.public(), "idleTimeoutMinutes": agents.idle_timeout_minutes(grant.profile_id),
                 "warning": ELEVATED_WARNING if grant.extra_checks else AGENT_WARNING}
     if tool == "request_access":
-        grant = await agents.request(identity, payload["connection"], runtime.hiding.text(payload["purpose"]),
+        grant = await agents.request(identity, payload["connection"], one_line(runtime.hiding, payload["purpose"]),
                                      payload.get("fileAccess", "None"), payload.get("privilege"), payload.get("account"))
         return access_view(grant)
     if tool == "access_status":
@@ -2026,7 +2027,7 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
             return await files.copy(session_id, payload["direction"], payload["path"], payload["destination"],
                                     destination_id=target_id, local_folder=grant.local_folder, guard=copy_guard)
         if tool == "request_sudo":
-            return await _sudo(runtime, grant, payload["command"], runtime.hiding.text(payload["reason"]))
+            return await _sudo(runtime, grant, payload["command"], one_line(runtime.hiding, payload["reason"]))
         if tool == "use_secret":
             return await runtime.secret_use.use(grant, payload)
     raise ValueError("Unknown agent tool.")
@@ -2036,6 +2037,11 @@ async def _sudo(runtime: Runtime, grant, command: str, reason: str) -> dict:
     profile = runtime.agents.sudo_login(grant)
     if not command.strip() or not reason.strip():
         raise ValueError("State the command and reason for sudo.")
+    if len(command) > 8000:
+        raise ValueError("State the command to run, with at most 8000 characters.")
+    check_and_record(runtime, grant, command, reason)
+    if len(reason) > 2000:
+        raise ValueError("State the reason for sudo with at most 2000 characters.")
     # Kept apart from Paused: finishing a sudo request must never undo a pause or takeover by the owner.
     grant.waiting_for_sudo = True
     runtime.agents._notify({"type": "access", "grant": grant.public()})

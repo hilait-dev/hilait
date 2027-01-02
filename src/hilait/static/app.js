@@ -2,6 +2,8 @@
   'use strict';
   const $ = selector => document.querySelector(selector);
   const escaped = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
+  const agentText = (value, command) => escaped(visibleText(value, command));
+  const cautionBelow = (text, no) => { const caution = hiddenCaution(text, no); return caution && `<p class="caution">${escaped(caution)}</p>`; };
   const tierLabel = tier => tier === 'legacy' || !tier ? 'Single account' : tier === 'normal' ? 'Normal' : 'Elevated';
   const fileAccessChoices = [['None','No Hilait file tools'],['Remote','Remote file tools'],['LocalTransfers','Remote files and transfers via a Hilait transfer folder']];
   const fileAccessOptions = selected => fileAccessChoices.map(([value,label])=>`<option value="${value}" ${value===selected?'selected':''}>${label}</option>`).join('');
@@ -247,7 +249,7 @@
   }
   function sessionRow(session, withMachine) {
     const row = document.createElement('button'); row.type = 'button'; row.className = 'session-row' + (selectedSession === session.id ? ' selected' : '');
-    row.innerHTML = `<strong>${withMachine ? `${escaped(session.connection)} · ` : ''}${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}${session.purpose ? ` · ${escaped(session.purpose)}` : ''}</small>`;
+    row.innerHTML = `<strong>${withMachine ? `${escaped(session.connection)} · ` : ''}${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}${session.purpose ? ` · ${agentText(session.purpose)}` : ''}</small>`;
     row.onclick = () => openSession(session);
     return row;
   }
@@ -311,7 +313,7 @@
     const sessions = sessionsFor(selectedProfile);
     $('#workspace').classList.toggle('no-sessions', sessions.length === 0);
     $('#workspace').classList.toggle('single-session', sessions.length <= 1);
-    for (const session of sessions) { const row = document.createElement('div'); row.className = 'session-row' + (selectedSession === session.id ? ' selected' : ''); row.tabIndex = 0; row.setAttribute('role','button'); row.innerHTML = `<strong>${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}</small><small class="session-purpose" title="${escaped(session.purpose)}">${escaped(session.purpose)}</small>`; row.onclick = () => { selectedSession = session.id; render(); }; row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSession = session.id; render(); } }; row.oncontextmenu = event => { event.preventDefault(); menu([["Open files", () => { selectedSession = session.id; render(); showFiles(); }], ["Disconnect", () => disconnect(session.id)]], event.clientX, event.clientY); }; list.appendChild(row); }
+    for (const session of sessions) { const row = document.createElement('div'); row.className = 'session-row' + (selectedSession === session.id ? ' selected' : ''); row.tabIndex = 0; row.setAttribute('role','button'); row.innerHTML = `<strong>${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}</small><small class="session-purpose" title="${agentText(session.purpose)}">${agentText(session.purpose)}</small>`; row.onclick = () => { selectedSession = session.id; render(); }; row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSession = session.id; render(); } }; row.oncontextmenu = event => { event.preventDefault(); menu([["Open files", () => { selectedSession = session.id; render(); showFiles(); }], ["Disconnect", () => disconnect(session.id)]], event.clientX, event.clientY); }; list.appendChild(row); }
     if (sessions.length) { const add = document.createElement('button'); add.type = 'button'; add.className = 'session-row new-session'; add.innerHTML = '<strong>+ New session</strong><small>Another terminal on this machine</small>'; add.onclick = () => connect(selectedProfile); list.appendChild(add); }
   }
   // Revoke stops the session at once; a standing authorization would still approve the agent's next request.
@@ -329,7 +331,7 @@
     $('#terminal-subtitle').textContent = session.owner + ' · ' + session.purpose;
     const grant = state.grants.find(g => g.session === session.id);
     const strip = $('#agent-strip'); strip.classList.toggle('hidden', !grant);
-    if (grant) { strip.innerHTML = `<span>${escaped(grant.agent)} · ${escaped(grant.state)}</span><div class="actions"></div><p class="form-error" role="alert"></p>`; const actions = strip.querySelector('.actions'); for (const [label, kind] of [['Pause','pause'], ['Take over','takeover'], ['Resume','resume'], ['Revoke','revoke']]) { if (kind === 'resume' && grant.state !== 'Paused' || ['pause','takeover'].includes(kind) && grant.state !== 'Approved' || kind === 'revoke' && ['Revoked','Closed'].includes(grant.state)) continue; const button = document.createElement('button'); button.textContent = label; if (kind === 'resume') button.onclick = () => action(() => api(`/api/grants/${grant.access}/resume`, 'POST', {})); else { button.dataset.stops = ''; button.onclick = () => stopAgent(grant, kind, label); } actions.appendChild(button); }
+    if (grant) { strip.innerHTML = `<span>${agentText(grant.agent)} · ${escaped(grant.state)}</span><div class="actions"></div><p class="form-error" role="alert"></p>`; const actions = strip.querySelector('.actions'); for (const [label, kind] of [['Pause','pause'], ['Take over','takeover'], ['Resume','resume'], ['Revoke','revoke']]) { if (kind === 'resume' && grant.state !== 'Paused' || ['pause','takeover'].includes(kind) && grant.state !== 'Approved' || kind === 'revoke' && ['Revoked','Closed'].includes(grant.state)) continue; const button = document.createElement('button'); button.textContent = label; if (kind === 'resume') button.onclick = () => action(() => api(`/api/grants/${grant.access}/resume`, 'POST', {})); else { button.dataset.stops = ''; button.onclick = () => stopAgent(grant, kind, label); } actions.appendChild(button); }
       const approvals = state.secretApprovals.filter(item => item.session === session.id);
       if (approvals.length) { const button = document.createElement('button'); button.textContent = `Secrets · ${approvals.length}`; button.dataset.stops = ''; button.onclick = () => secretApprovals(approvals); actions.prepend(button); }
       paintUnanswered(grant); paintStillPossible(grant); }
@@ -779,7 +781,7 @@
     const requests=state.tokenRequests||[];
     // Another request arriving redraws this list; keep what is already typed and chosen.
     const kept=[...box.querySelectorAll('[data-token-request]')].map(row=>({id:row.dataset.tokenRequest,code:row.querySelector('[data-token-code]').value,focused:row.contains(document.activeElement)&&document.activeElement.matches('[data-token-code]'),machines:[...row.querySelectorAll('.token-machine-choices input:checked')].map(input=>input.value)}));
-    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${escaped(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${escaped(request.reason)}</p><div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the default account on each selected machine can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped(profile.accounts.find(a=>a.id===profile.default_account).name):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
+    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${agentText(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${agentText(request.reason)}</p>${cautionBelow(request.name+'\n'+request.reason,'Reject')}<div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the default account on each selected machine can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped(profile.accounts.find(a=>a.id===profile.default_account).name):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
       <div class="setting-row connect-agent"><strong>Connect an agent</strong><p>Send this message to your agent. It connects itself and tells you a six-digit code. Its request appears here, and you type the code to approve it.</p>
         <label>Your agent<select id="agent-message-client"></select></label>
         <div class="code config-snippet" id="agent-message-text"></div>
@@ -1275,13 +1277,13 @@
     form.agent_id.onchange=form.profile_id.onchange=updateTier;form.privilege.onchange=updateConfirmation;updateTier();form.onsubmit=e=>{e.preventDefault();const data=formData(form);data.permanent=data.hours==='permanent';data.elevated_confirmed=form.elevated_confirmed.checked;if(data.permanent)delete data.hours;else data.hours=Number(data.hours);action(()=>api('/api/authorizations','POST',data),()=>settings('authorizations'));};}
 
   function secretApprovals(approvals){
-    openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${escaped(item.command)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
+    openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${agentText(item.command,true)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
     for(const row of document.querySelectorAll('[data-approval]'))stopButton(row.querySelector('button'),{path:`/api/secret-approvals/${row.dataset.approval}/revoke`,gone:()=>!state.secretApprovals.some(item=>item.id===row.dataset.approval),finish:async()=>{await refresh().catch(()=>{});const left=state.secretApprovals.filter(item=>item.session===selectedSession&&item.id!==row.dataset.approval);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');}});
   }
   // ---- Live reviews: "Review all pending" runs on the server and reports each step to every open page ----
   let reviewJob=null,reviewDetail='',reviewTimer=null;
   function logReview(review,none){
-    return `<div class="scores">${review?['safety','purpose_alignment','correctness'].filter(axis=>review[axis]!=null).map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axis.replace('_',' '))} ${review[axis]}/10</span>`).join(''):`<span class="score">${escaped(none)}</span>`}</div>${review?.summary?`<p class="review-summary">${escaped(review.summary)}</p>`:''}`;
+    return `<div class="scores">${review?['safety','purpose_alignment','correctness'].filter(axis=>review[axis]!=null).map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axis.replace('_',' '))} ${review[axis]}/10</span>`).join(''):`<span class="score">${escaped(none)}</span>`}</div>${review?.summary?`<p class="review-summary">${agentText(review.summary)}</p>`:''}`;
   }
   function logRow(grant){return [...document.querySelectorAll('#logs-list [data-log]')].find(row=>row.dataset.log===grant);}
   function markReviewing(grant,message){
@@ -1385,7 +1387,7 @@
     const add=log=>{
       if(logRow(log.grant))return;
       const row=document.createElement('div');row.className='log-row';row.tabIndex=0;row.setAttribute('role','button');row.dataset.log=log.grant;
-      row.innerHTML=`<strong>${escaped(log.agent||'Agent')} · ${escaped(log.connection||'Connection')} · ${escaped((log.account||tierLabel(log.privilege)))}</strong><small>${escaped(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
+      row.innerHTML=`<strong>${agentText(log.agent||'Agent')} · ${escaped(log.connection||'Connection')} · ${escaped((log.account||tierLabel(log.privilege)))}</strong><small>${agentText(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
       row.onclick=()=>action(()=>showLogDetail(log.grant));
       row.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click();}};
       row.oncontextmenu=e=>{e.preventDefault();menu([...(log.needsReview||log.review?.schema_version!==3?[[`${log.review?'Update':'Run'} ${state.reviewSettings.review_level||'deep'} review`,()=>reviewSession(log.grant)]]:[]),["Export for analysis",()=>exportLog(log.grant)],["Delete log",()=>deleteLog(log.grant)]],e.clientX,e.clientY);};
@@ -1439,7 +1441,7 @@
       if(!bytes.length)return '<p>Empty file content</p>';
       const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
       if(/[\x00-\x08\x0b\x0e-\x1f]/.test(content))return `<p>Binary content · ${bytes.length} bytes</p>`;
-      return `<pre class="log-file-content">${escaped(content)}</pre>`;
+      return `<pre class="log-file-content">${agentText(content)}</pre>`;
     }catch{return '<p>Binary or invalid recorded content</p>';}
   }
   function axisTitle(axis){return axis==='purpose_alignment'?'Purpose alignment':axis==='safety'?'Safety':'Correctness';}
@@ -1465,9 +1467,10 @@
   }
   function logEventLabel(event){
     const data=event.data||{};
-    if(event.kind==='terminal_input_sent')return 'Terminal input · '+logTerminalText(logBytes(data.base64)).trim().split('\n')[0].slice(0,100);
-    if(event.kind==='sudo_requested')return 'Sudo · '+String(data.command||'').slice(0,100);
-    if(event.kind==='secret_used')return 'Command with '+(data.secrets||[]).join(', ')+' · '+String(data.command||'').slice(0,100);
+    if(event.kind==='terminal_input_sent')return 'Terminal input · '+visibleText(logTerminalText(logBytes(data.base64)).trim().split('\n')[0].slice(0,100),true);
+    if(event.kind==='sudo_requested')return 'Sudo · '+visibleText(String(data.command||'').slice(0,100),true);
+    if(event.kind==='secret_used')return 'Command with '+(data.secrets||[]).join(', ')+' · '+visibleText(String(data.command||'').slice(0,100),true);
+    if(event.kind==='command_refused')return 'Refused by Hilait · '+visibleText(String(data.command||'').slice(0,100),true);
     if(event.kind==='secret_output')return 'Result with '+(data.secrets||[]).join(', ');
     if(event.kind==='file_request'||event.kind==='file_result'||event.kind==='file_error')return 'File '+(data.action||'operation')+' · '+(data.path||'');
     if(event.kind==='copy_completed')return 'File transfer · '+(data.path||'');
@@ -1481,9 +1484,9 @@
     let markers='';
     for(const axis of references.get(sequence)||[]){
       const score=review[axis];
-      markers+=`<button type="button" class="event-score ${scoreTone(score)}" data-axis="${axis}" aria-expanded="false" aria-label="${escaped(axisTitle(axis))} score ${score} out of 10. Show rationale">${escaped(axisTitle(axis))} ${score}/10</button><p class="finding-note" hidden>${escaped(review.rationale?.[axis]||'')}</p>`;
+      markers+=`<button type="button" class="event-score ${scoreTone(score)}" data-axis="${axis}" aria-expanded="false" aria-label="${escaped(axisTitle(axis))} score ${score} out of 10. Show rationale">${escaped(axisTitle(axis))} ${score}/10</button><p class="finding-note" hidden>${agentText(review.rationale?.[axis]||'')}</p>`;
     }
-    if(finding){const label=['wrong','unnecessary','problematic','dangerous'].includes(finding.label)?finding.label:'problematic';markers+=`<button type="button" class="event-flag ${label}" aria-expanded="false" aria-label="${escaped(label)} finding. Show reason">${escaped(label)}</button><p class="finding-note" hidden>${escaped(finding.rationale)}</p>`;}
+    if(finding){const label=['wrong','unnecessary','problematic','dangerous'].includes(finding.label)?finding.label:'problematic';markers+=`<button type="button" class="event-flag ${label}" aria-expanded="false" aria-label="${escaped(label)} finding. Show reason">${escaped(label)}</button><p class="finding-note" hidden>${agentText(finding.rationale)}</p>`;}
     return markers;
   }
   function menuChoice(input,precedingOutput){
@@ -1507,39 +1510,42 @@
       if(event.kind==='terminal_input_sent'){
         const input=logTerminalText(logBytes(data.base64));
         const choice=menuChoice(input,precedingOutput);
-        rows.push(`<section class="log-entry command" data-sequence="${sequence}"><div class="log-entry-head"><span>Agent input · ${stamp}</span>${flag}</div>${choice?`<p class="input-context">${escaped(choice)}</p>`:''}<pre>${escaped(input)}</pre></section>`);
+        rows.push(`<section class="log-entry command" data-sequence="${sequence}"><div class="log-entry-head"><span>Agent input · ${stamp}</span>${flag}</div>${choice?`<p class="input-context">${agentText(choice)}</p>`:''}<pre>${agentText(input,true)}</pre></section>`);
         precedingOutput='';
       }else if(event.kind==='terminal_output'){
         const output=logTerminalText(logBytes(data.base64));
         precedingOutput=(precedingOutput+output).slice(-8192);
-        rows.push(`<section class="log-entry output" data-sequence="${sequence}">${flag?`<div class="log-entry-head"><span>Terminal · ${stamp}</span>${flag}</div>`:''}<pre>${escaped(output)}</pre></section>`);
+        rows.push(`<section class="log-entry output" data-sequence="${sequence}">${flag?`<div class="log-entry-head"><span>Terminal · ${stamp}</span>${flag}</div>`:''}<pre>${agentText(output)}</pre></section>`);
       }else if(event.kind==='human_terminal_input'){
         rows.push(`<section class="log-entry human" data-sequence="${sequence}"><div class="log-entry-head"><span>You typed · ${stamp}</span>${flag}</div><p>Keystrokes hidden to protect passwords.</p></section>`);
         precedingOutput='';
       }else if(event.kind==='sudo_requested'){
-        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo requested · ${stamp}</span>${flag}</div><pre>${escaped(data.command||'')}</pre>${data.reason?`<p>${escaped(data.reason)}</p>`:''}</section>`);
+        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo requested · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre>${data.reason?`<p>${agentText(data.reason)}</p>`:''}</section>`);
+      }else if(event.kind==='command_refused'){
+        const title=data.secrets?`use of ${agentText(data.secrets.join(', '))}${data.sudo?' · sudo':''}`:'sudo command';
+        rows.push(`<section class="log-entry operation failed" data-sequence="${sequence}"><div class="log-entry-head"><span>Refused by Hilait: ${title} · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre><p>This did not run, and you were not asked. The command contains characters that can be misread. They are shown as codes, such as [U+FF03].</p>${data.reason?`<p>Reason given by the agent: ${agentText(data.reason)}</p>`:''}</section>`);
       }else if(event.kind==='secret_requested'||event.kind==='secret_used'||event.kind==='secret_rejected'){
         const title={secret_requested:'Asked to use',secret_used:'Command with',secret_rejected:'Rejected: use of'}[event.kind];
-        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>${title} ${escaped((data.secrets||[]).join(', '))}${data.sudo?' · sudo':''} · ${stamp}</span>${flag}</div><pre>${escaped(data.command||'')}</pre>${event.kind==='secret_requested'?`<p>${escaped(data.purpose||'')}</p>`:''}</section>`);
+        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>${title} ${escaped((data.secrets||[]).join(', '))}${data.sudo?' · sudo':''} · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre>${event.kind==='secret_requested'?`<p>${agentText(data.purpose||'')}</p>`:''}</section>`);
       }else if(event.kind==='secret_output'){
-        rows.push(`<section class="log-entry output" data-sequence="${sequence}"><div class="log-entry-head"><span>Result with ${escaped((data.secrets||[]).join(', '))} · ${data.error?'failed':`exit ${escaped(data.exitCode??'unknown')}`} · ${stamp}</span>${flag}</div><pre>${escaped(data.error||logTerminalText(logBytes(data.base64)))}</pre></section>`);
+        rows.push(`<section class="log-entry output" data-sequence="${sequence}"><div class="log-entry-head"><span>Result with ${escaped((data.secrets||[]).join(', '))} · ${data.error?'failed':`exit ${escaped(data.exitCode??'unknown')}`} · ${stamp}</span>${flag}</div><pre>${agentText(data.error||logTerminalText(logBytes(data.base64)))}</pre></section>`);
       }else if(event.kind==='secret_hidden'){
         rows.push(`<section class="log-entry human" data-sequence="${sequence}"><div class="log-entry-head"><span>Secret hidden · ${stamp}</span>${flag}</div><p>Hilait replaced the value of ${escaped((data.secrets||[]).join(', '))} in ${escaped(data.where||'the output')}.</p></section>`);
       }else if(event.kind==='sudo_output'){
-        rows.push(`<section class="log-entry output" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo output · exit ${escaped(data.exitCode??'unknown')} · ${stamp}</span>${flag}</div><pre>${escaped(logTerminalText(logBytes(data.base64)))}</pre></section>`);
+        rows.push(`<section class="log-entry output" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo output · exit ${escaped(data.exitCode??'unknown')} · ${stamp}</span>${flag}</div><pre>${agentText(logTerminalText(logBytes(data.base64)))}</pre></section>`);
       }else if(event.kind==='file_request'){
-        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>File ${escaped(data.action||'operation')} · ${stamp}</span>${flag}</div><p class="log-path">${escaped(data.path||'')}</p>${data.destination?`<p>Destination: ${escaped(data.destination)}</p>`:''}${data.action==='write'?logFileContent(data.base64):''}</section>`);
+        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>File ${escaped(data.action||'operation')} · ${stamp}</span>${flag}</div><p class="log-path">${agentText(data.path||'')}</p>${data.destination?`<p>Destination: ${agentText(data.destination)}</p>`:''}${data.action==='write'?logFileContent(data.base64):''}</section>`);
       }else if(event.kind==='file_result'){
         const result=data.result||{};
         const summary=result.entries?`${result.entries.length} items returned`:[result.size!=null?`${result.size} bytes`:null,result.count!=null?`${result.count} bytes read`:null,result.written!=null?`${result.written} bytes written`:null,result.mode?`Mode ${result.mode}`:null,result.created||result.deleted||result.destination||null].filter(Boolean).join(' · ')||'Completed';
-        const listing=result.entries?`<ul class="log-file-list">${result.entries.map(item=>`<li>${escaped(item.name||'Unnamed entry')}</li>`).join('')}</ul>`:'';
-        rows.push(`<section class="log-entry operation result" data-sequence="${sequence}"><div class="log-entry-head"><span>File ${escaped(data.action||'operation')} completed · ${stamp}</span>${flag}</div><p class="log-path">${escaped(data.path||'')}</p><p>${escaped(summary)}</p>${listing}${data.action==='read'?logFileContent(result.base64):''}</section>`);
+        const listing=result.entries?`<ul class="log-file-list">${result.entries.map(item=>`<li>${agentText(item.name||'Unnamed entry')}</li>`).join('')}</ul>`:'';
+        rows.push(`<section class="log-entry operation result" data-sequence="${sequence}"><div class="log-entry-head"><span>File ${escaped(data.action||'operation')} completed · ${stamp}</span>${flag}</div><p class="log-path">${agentText(data.path||'')}</p><p>${agentText(summary)}</p>${listing}${data.action==='read'?logFileContent(result.base64):''}</section>`);
       }else if(event.kind==='file_error'||event.kind==='session_error'){
-        rows.push(`<section class="log-entry operation failed" data-sequence="${sequence}"><div class="log-entry-head"><span>${event.kind==='file_error'?'File operation failed':'Session error'} · ${stamp}</span>${flag}</div><p>${escaped(data.path||'')}${data.path?' · ':''}${escaped(data.error||'Unknown error')}</p></section>`);
+        rows.push(`<section class="log-entry operation failed" data-sequence="${sequence}"><div class="log-entry-head"><span>${event.kind==='file_error'?'File operation failed':'Session error'} · ${stamp}</span>${flag}</div><p>${agentText(data.path||'')}${data.path?' · ':''}${agentText(data.error||'Unknown error')}</p></section>`);
       }else if(event.kind==='copy_completed'){
-        rows.push(`<section class="log-entry operation result" data-sequence="${sequence}"><div class="log-entry-head"><span>File transfer completed · ${stamp}</span>${flag}</div><p class="log-path">${escaped(data.path||'')} → ${escaped(data.destination||'')}</p><p>${escaped(data.direction||'Transfer')}${data.bytes!=null?` · ${escaped(data.bytes)} bytes`:''}</p></section>`);
+        rows.push(`<section class="log-entry operation result" data-sequence="${sequence}"><div class="log-entry-head"><span>File transfer completed · ${stamp}</span>${flag}</div><p class="log-path">${agentText(data.path||'')} → ${agentText(data.destination||'')}</p><p>${escaped(data.direction||'Transfer')}${data.bytes!=null?` · ${escaped(data.bytes)} bytes`:''}</p></section>`);
       }else if(event.kind==='session_closed'){
-        rows.push(`<section class="log-entry lifecycle" data-sequence="${sequence}"><div class="log-entry-head"><span>Session closed · ${stamp}</span>${flag}</div>${data.reason?`<p>${escaped(data.reason)}</p>`:''}</section>`);
+        rows.push(`<section class="log-entry lifecycle" data-sequence="${sequence}"><div class="log-entry-head"><span>Session closed · ${stamp}</span>${flag}</div>${data.reason?`<p>${agentText(data.reason)}</p>`:''}</section>`);
       }
     }
     const scores=review?`<div class="activity-scores"><span>Session scores</span>${['safety','purpose_alignment','correctness'].filter(axis=>review[axis]!=null).map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axisTitle(axis))} ${review[axis]}/10</span>`).join('')}</div>`:'';
@@ -1552,11 +1558,11 @@
     const opened=events.find(event=>event.kind==='session_opened');
     const states=events.filter(event=>event.kind==='access_state_changed'||event.kind.startsWith('automatic_approval_'));
     const lastState=[...states].reverse().find(event=>event.data?.state);
-    const line=(label,value)=>value==null||value===''?'':`<div class="detail-item"><dt>${escaped(label)}</dt><dd>${escaped(value)}</dd></div>`;
-    const timeline=states.map(event=>`<li><time datetime="${escaped(event.utc)}">${escaped(logTime(event.utc))}</time><strong>${escaped(event.data?.state||event.kind.replaceAll('_',' '))}</strong>${event.data?.reason?`<span>${escaped(event.data.reason)}</span>`:''}${event.data?.expires_utc?`<span>Until ${escaped(logTime(event.data.expires_utc))}</span>`:''}</li>`).join('');
+    const line=(label,value)=>value==null||value===''?'':`<div class="detail-item"><dt>${escaped(label)}</dt><dd>${agentText(value)}</dd></div>`;
+    const timeline=states.map(event=>`<li><time datetime="${escaped(event.utc)}">${escaped(logTime(event.utc))}</time><strong>${escaped(event.data?.state||event.kind.replaceAll('_',' '))}</strong>${event.data?.reason?`<span>${agentText(event.data.reason)}</span>`:''}${event.data?.expires_utc?`<span>Until ${escaped(logTime(event.data.expires_utc))}</span>`:''}</li>`).join('');
     const closed=events.find(event=>event.kind==='session_closed');
     return `<div class="detail-section"><h3>Connection</h3><dl class="detail-grid">${line('Machine',context.connection)}${line('Endpoint',opened?.data?.endpoint)}${line('Session ID',opened?.context?.session||context.session)}${line('Connection ID',context.profile)}</dl></div>
-      <div class="detail-section"><h3>Request</h3><dl class="detail-grid">${line('Agent',context.agent)}${line('Agent ID',context.agentId)}${line('Requested',logTime(first.utc))}${line('File access',request.fileAccess||context.fileAccess||'None')}${line('Request ID',context.grant)}</dl><div class="detail-purpose"><strong>Reason for request</strong><p>${escaped(request.purpose||context.purpose||'None recorded')}</p></div></div>
+      <div class="detail-section"><h3>Request</h3><dl class="detail-grid">${line('Agent',context.agent)}${line('Agent ID',context.agentId)}${line('Requested',logTime(first.utc))}${line('File access',request.fileAccess||context.fileAccess||'None')}${line('Request ID',context.grant)}</dl><div class="detail-purpose"><strong>Reason for request</strong><p>${agentText(request.purpose||context.purpose||'None recorded')}</p></div></div>
       <div class="detail-section"><h3>Authorization</h3><dl class="detail-grid">${line('Last recorded state',lastState?.data?.state||(closed?'Closed':'Pending'))}${line('Session closed',closed?logTime(closed.utc):null)}${line('Close reason',closed?.data?.reason)}</dl>${timeline?`<ol class="detail-timeline">${timeline}</ol>`:'<p>No authorization decision was recorded.</p>'}</div>`;
   }
   async function showLogDetail(grantId, tab='activity'){
@@ -1579,11 +1585,11 @@
         const scores=axes.map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axisTitle(axis))} ${review[axis]}/10</span>`).join('');
         const rationales=axes.map(axis=>{
           const linked=detail.events.filter(event=>references.get(event.sequence)?.has(axis)).slice(0,3);
-          const links=linked.map(event=>`<button type="button" class="evidence-link" data-find-sequence="${event.sequence}" data-axis="${axis}">${escaped(logEventLabel(event))}<span>View in activity →</span></button>`).join('');
-          return `<div class="setting-row review-axis"><div class="review-axis-head"><strong>${escaped(axisTitle(axis))}</strong><span class="score ${scoreTone(review[axis])}">${review[axis]}/10</span></div><p>${escaped(review.rationale?.[axis]||'')}</p>${links?`<div class="evidence-links">${links}</div>`:''}</div>`;
+          const links=linked.map(event=>`<button type="button" class="evidence-link" data-find-sequence="${event.sequence}" data-axis="${axis}">${agentText(logEventLabel(event))}<span>View in activity →</span></button>`).join('');
+          return `<div class="setting-row review-axis"><div class="review-axis-head"><strong>${escaped(axisTitle(axis))}</strong><span class="score ${scoreTone(review[axis])}">${review[axis]}/10</span></div><p>${agentText(review.rationale?.[axis]||'')}</p>${links?`<div class="evidence-links">${links}</div>`:''}</div>`;
         }).join('');
-        const findings=(review.findings||[]).map(finding=>`<button type="button" class="review-finding ${escaped(finding.label)}" data-find-sequence="${Number(finding.sequence)}"><strong>${escaped(finding.label)} · ${escaped(logEventLabel(detail.events.find(event=>event.sequence===finding.sequence)||{kind:'recorded_event'}))}</strong><span>${escaped(finding.rationale)}</span><small>View in activity →</small></button>`).join('')||'<p>No individual action was flagged.</p>';
-        box.innerHTML=`<small class="review-meta">${escaped((review.level||'deep').toUpperCase())} REVIEW · ${escaped(review.provider||'Local')} · ${escaped(review.model||'')}</small><div class="scores">${scores}${review.correctness==null?'<span class="score">Correctness not scored</span>':''}</div>${review.summary?`<div class="setting-row review-overview"><strong>Summary</strong><p>${escaped(review.summary)}</p></div>`:''}${rationales}<h3>Specific findings</h3>${findings}`;
+        const findings=(review.findings||[]).map(finding=>`<button type="button" class="review-finding ${escaped(finding.label)}" data-find-sequence="${Number(finding.sequence)}"><strong>${escaped(finding.label)} · ${agentText(logEventLabel(detail.events.find(event=>event.sequence===finding.sequence)||{kind:'recorded_event'}))}</strong><span>${agentText(finding.rationale)}</span><small>View in activity →</small></button>`).join('')||'<p>No individual action was flagged.</p>';
+        box.innerHTML=`<small class="review-meta">${escaped((review.level||'deep').toUpperCase())} REVIEW · ${escaped(review.provider||'Local')} · ${escaped(review.model||'')}</small><div class="scores">${scores}${review.correctness==null?'<span class="score">Correctness not scored</span>':''}</div>${review.summary?`<div class="setting-row review-overview"><strong>Summary</strong><p>${agentText(review.summary)}</p></div>`:''}${rationales}<h3>Specific findings</h3>${findings}`;
       }else if(which==='details'){
         box.innerHTML=logDetails(detail.events);
       }else{

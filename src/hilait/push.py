@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .encoding import b64url, unb64url
 from .storage import Audit, Store, utc_now
+from .visible import visible
 
 # Not encrypted with the data key: Hilait must be able to say "I restarted, unlock me" while it is locked.
 # It holds only push addresses and the key that signs notifications; nothing here opens Hilait.
@@ -172,7 +173,7 @@ class WebPush:
         if not targets:
             return {}
         key = self._key(data)
-        message = {"title": title[:120], "body": body[:400], "url": url, "tag": tag}
+        message = {"title": visible(title)[:120], "body": visible(body)[:400], "url": url, "tag": tag}
         async with self.client_factory() as client:
             results = await asyncio.gather(*(self._send(client, key, item, message, urgency, ttl) for item in targets))
         outcome = {item["id"]: result for item, result in zip(targets, results, strict=True)}
