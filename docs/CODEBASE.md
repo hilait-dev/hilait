@@ -77,6 +77,7 @@ src/hilait/
   secret_use.py    Requests and approvals to run one exact command with secrets (memory only)
   remote_exec.py   Commands beside the terminal: managed sudo, and the script that hands values to a command
   hiding.py        Removes saved values, and their usual encodings, from output, answers and records
+  visible.py       Text from agents as the owner reads it: marks unseen characters, and refuses them in commands for approval
   files.py         Audited SFTP operations and collision-safe copy/upload/download
   security.py      ASGI middleware: security headers (frame/sniff/referrer/permissions, HSTS over HTTPS) and 2 MiB body limit
   passkeys.py      WebAuthn: invitations, registration, sign-in, step-up checks, approval policy
@@ -100,6 +101,7 @@ src/hilait/
     terminal-entry.js  Source for vendor/xterm.js bundle; exposes window.HilaitTerminal(+Appearance)
     qr-entry.js    Source for vendor/qr.js (qrcode-generator); exposes window.HilaitQR(text, label), an SVG drawn in the browser
     terminal.css   Terminal pane styling
+    visible.js     The same marks as visible.py, for the pages (older records, names); a test compares the two
     passkey.js     Shared WebAuthn helper: maps approval API calls to step-up actions, runs navigator.credentials
     reveal.js      Eye button for every password box on both pages (a MutationObserver finds new ones); shows typed text only
     approve.html/.js/.css  Mobile approval page opened from ntfy links (/approve/{grant_id})
@@ -430,6 +432,10 @@ loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 
 ### Managed sudo (`server._sudo`)
 Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and migrated normal accounts and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end. The owner’s own terminal checks the saved value before typing it.
+
+`visible.check_command` refuses a sudo command, or a command with a secret, that contains unseen characters or unusual
+blanks. This happens under every sudo policy and before anything is asked. Reasons, purposes and names of new agents pass
+through `visible()` after `Hiding`; notifications pass through it once more when they are sent.
 
 Managed sudo sets `grant.waiting_for_sudo` (never `Paused`: finishing a
 request must not undo a pause or takeover), emits a `sudo_request` UI event, waits up to
@@ -865,3 +871,6 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
     to the browser or written to the audit log in clear.
 17. No page, API answer, agent tool, log record or exception contains the value of a saved secret. A value is used only for a command
     that the owner approved with a passkey, exactly as shown, by an allowed agent on an allowed machine.
+18. A command that the owner decides about reads on the screen as it runs: it has only visible characters, spaces, tabs and
+    line feeds (`visible.check_command`), and pages draw it strictly from left to right. Any new place that shows text from
+    an agent uses `visible()` or `visibleText()`.

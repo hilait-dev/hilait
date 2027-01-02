@@ -5,7 +5,7 @@
   function add(parent, tag, text = '', cls = '') {
     const el = document.createElement(tag);
     el.className = cls;
-    el.textContent = text;
+    el.textContent = visibleText(text);
     parent.append(el);
     return el;
   }
@@ -106,7 +106,7 @@
       panel.dataset.request = item.id;
       const block = add(body, 'div');
       add(block, 'strong', 'Command');
-      add(block, 'code', item.command);
+      add(block, 'code', visibleText(item.command, true));
       if (kind === 'secret') secretDetails(body, item);
       else if (item.scope === 'once') add(body, 'small', 'Only this command will run with sudo. ' + item.agent + ' will have to ask again next time.');
       else add(body, 'p', 'Approving also allows later sudo commands ' +

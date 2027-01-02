@@ -14,6 +14,7 @@ from . import remote_exec
 from .agents import login_profile
 from .hiding import reaches_arguments
 from .storage import utc_now
+from .visible import check_command, visible
 
 WAIT_SECONDS = 600   # a request stays open this long
 HOLD_SECONDS = 45    # one call waits this long: some agent programs give up on a tool after a minute
@@ -70,10 +71,11 @@ class SecretUse:
 
     async def use(self, grant, payload: dict) -> dict:
         runtime, command = self.runtime, payload.get("command")
-        purpose = runtime.hiding.text(" ".join(str(payload.get("purpose") or "").split()))
+        purpose = visible(runtime.hiding.text(" ".join(str(payload.get("purpose") or "").split())))
         delivery, as_root = payload.get("delivery") or "file", bool(payload.get("sudo"))
         if not isinstance(command, str) or not command.strip() or len(command) > 8000 or "\0" in command:
             raise ValueError("State the command to run, with at most 8000 characters.")
+        check_command(command)
         if not 20 <= len(purpose) <= 2000:
             raise ValueError("Say in 20 to 2000 characters what the command does and why it needs the secret.")
         if delivery not in DELIVERIES:

@@ -245,6 +245,7 @@ body.modal-open { overflow: hidden; }
 .log-entry-head { display: flex; align-items: center; flex-wrap: wrap; gap: 7px 12px; margin-bottom: 5px; color: #a9c8bb; font: 11px/1.4 var(--font-sans); }
 .log-entry-head time { color: #88a69b; }
 .log-entry pre { margin: 0; color: inherit; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.log-entry.command pre, .log-entry.operation pre:not(.log-file-content), [data-approval] .code { direction: ltr; unicode-bidi: bidi-override; }
 .log-entry p { margin: 4px 0 0; color: #bfcbc5; font: 11px/1.5 var(--font-sans); overflow-wrap: anywhere; }
 .log-entry .log-path { color: #e8f0ec; font: 12px/1.5 var(--font-mono); }
 .log-entry .input-context { margin: 0 0 6px; color: #a8e5c7; font-size: 11px; font-weight: 650; }

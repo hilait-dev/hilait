@@ -14,7 +14,8 @@
 .decision p { white-space:pre-wrap; font-size:15px; color:var(--text); line-height:1.48; unicode-bidi:plaintext; }
 .decision small, .decision strong { font-size:13px; color:var(--muted); line-height:1.5; }
 .decision code { display:block; border:1px solid var(--line); padding:12px; border-radius:8px; margin-top:4px;
-  font:13px/1.6 var(--font-mono); white-space:pre-wrap; overflow-wrap:anywhere; background:var(--pane); }
+  font:13px/1.6 var(--font-mono); white-space:pre-wrap; overflow-wrap:anywhere; background:var(--pane);
+  direction:ltr; unicode-bidi:bidi-override; }
 .decision fieldset { border:0; min-width:0; padding:0; margin-top:auto; }
 .decision legend { padding:0 0 4px; font-weight:650; }
 .decision label { display:flex; gap:12px; align-items:center; border:1px solid var(--line-strong); color:var(--text);

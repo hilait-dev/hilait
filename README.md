@@ -284,6 +284,8 @@ An agent often needs a token or password that belongs to another service. Save i
 
 Agents call `secrets` to see the names, and `use_secret(access, command, secrets, purpose, delivery, sudo)` to ask for one exact command in an approved session. You see the secret, the machine, the command and the reason, and approve with your passkey: **One time**, or **This connection only**, which lets the agent repeat exactly that command until the session closes. The value reaches the command in a private temporary file (`$NAME_FILE`, the default), on its standard input, or in a variable (`$NAME`). It is never part of the command text. This works on Linux, macOS and other Unix machines.
 
+Hilait refuses commands for sudo or with a secret that contain invisible characters or unusual spaces, so that you can read exactly what runs. In other text from agents, such characters appear as their number, for example `[U+200B]`.
+
 Hilait replaces the value with `[secret NAME]` in terminals (yours included), command results, files that agents read, and the activity log. It also recognizes the usual encodings, such as base64. A file that you download or that an agent copies is not changed.
 
 **What this does not stop.** Hiding is a net against accidents. What protects a secret is that you approve the exact command. An agent that controls the account on the machine and sets out to deceive can capture a value while a command uses it, as with sudo passwords. So can the machine's administrators. Read the command before you approve it, and give agents you do not fully trust an account of their own.
