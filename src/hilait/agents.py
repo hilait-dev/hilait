@@ -222,7 +222,7 @@ class AgentRuntime:
         profile = self.store.profile(profile_id)
         tier = resolve_privilege(profile, privilege)
         if self.active_authorization(agent_id, profile_id, tier):
-            raise ValueError("An active authorization already exists. Extend or revoke it.")
+            raise ValueError("An active authorization already exists.")
         agent = next((a for a in self.store.agents() if a["id"] == agent_id and a["active"]), None)
         if not agent:
             raise KeyError("Active agent not found.")
@@ -235,33 +235,6 @@ class AgentRuntime:
         items = self.authorizations()
         items.append(item)
         self.audit.write("automatic_approval_enabled", {"agentId": agent_id, "profile": profile_id}, item)
-        self.store.write("authorizations.json", items)
-        self._notify({"type": "authorizations"})
-        return item
-
-    def extend_authorization(self, authorization_id: str, hours: float | None = None,
-                             *, permanent: bool = False, elevated_confirmed: bool = False) -> dict:
-        if permanent:
-            if hours is not None:
-                raise ValueError("Choose either a duration or permanent authorization.")
-        elif hours is None or not 0 < hours <= 8760:
-            raise ValueError("Choose a period up to 365 days.")
-        items = self.authorizations()
-        item = next((a for a in items if a["id"] == authorization_id and not a["revoked"]), None)
-        if not item:
-            raise KeyError("Active or expired authorization not found.")
-        if item.get("permanent"):
-            raise ValueError("Permanent authorization does not expire.")
-        if permanent and not elevated_confirmed and logins.account(
-                self.store.profile(item["profile_id"]), item.get("privilege", "legacy"))["extra_checks"]:
-            raise ValueError("Confirm permanent access to this account.")
-        if permanent:
-            item["permanent"] = True
-            item["expires_utc"] = None
-        else:
-            start = max(datetime.now(timezone.utc), datetime.fromisoformat(item["expires_utc"]))
-            item["expires_utc"] = (start + timedelta(hours=hours)).isoformat()
-        self.audit.write("automatic_approval_extended", {"agentId": item["agent_id"], "profile": item["profile_id"]}, item)
         self.store.write("authorizations.json", items)
         self._notify({"type": "authorizations"})
         return item

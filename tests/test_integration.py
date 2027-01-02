@@ -119,8 +119,7 @@ async def test_api_token_and_machine_authorization(tmp_path, unlock):
         assert "Obfuscated" in status.json()["warning"]
         denied = await client.post("/agent/files", headers=agent_headers, json={"access":access,"action":"list","path":"/"})
         assert denied.status_code == 403
-        saved = await client.post("/api/authorizations", headers=headers, json={"agent_id":agent["agent"]["id"],"profile_id":profile["id"],"hours":1})
-        assert saved.status_code == 200, saved.text
+        runtime.agents.create_authorization(agent["agent"]["id"], profile["id"], 1)
         listed = await client.post("/api/profiles/order", headers=headers, json={"ids":[profile["id"]]})
         assert listed.status_code == 200
         changed = await client.post(f"/api/profiles/{profile['id']}/accounts", headers=headers, json={**login, "account":created.json()["account"], "agents":[]})

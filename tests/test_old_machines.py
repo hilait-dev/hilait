@@ -35,7 +35,7 @@ def old_machines(encrypt, agent, folder):
          "username": "viewer", "secret": encrypt("viewer-password"), "sudo_secret": encrypt("never-used"), "allowed_agent_ids": [agent],
          "elevated_username": "operator", "elevated_auth_method": "password", "elevated_secret": encrypt("operator-password"),
          "elevated_sudo_secret": encrypt("operator-sudo"), "elevated_sudo_policy": "per_connection", "elevated_allowed_agent_ids": [agent]},
-        {**shared, "id": "named", "name": "films-01", "host": "films-01.example.com", "access_mode": "named", "default_account": "a2",
+        {**shared, "id": "named", "name": "lab-01", "host": "lab-01.example.com", "access_mode": "named", "default_account": "a2",
          "credential_revisions": {"a1": 4, "a2": 1}, "accounts": [
              {**row, "id": "a1", "name": "admin", "username": "deploy", "secret": encrypt("one"), "allowed_agent_ids": [agent]},
              {**row, "id": "a2", "name": "videos", "username": "admin", "secret": encrypt("two"), "allowed_agent_ids": None, "extra_checks": True},
@@ -47,7 +47,7 @@ def old_machines(encrypt, agent, folder):
 
 
 keys = {"plain": pem(), "locked": pem("pass")}
-PLACES = {"web-01": 2222, "db-01": 22, "films-01": 22, "plain": 22, "locked": 22, "no-passphrase": 22, "missing": 22}
+PLACES = {"web-01": 2222, "db-01": 22, "lab-01": 22, "plain": 22, "locked": 22, "no-passphrase": 22, "missing": 22}
 KNOWN = {f"[{name}.example.com]:{port}": "SHA256:" + "A" * 43 for name, port in PLACES.items()}
 
 
@@ -162,7 +162,7 @@ async def test_agents_may_go_on_with_the_old_names(updated):
     # "admin" was the name of one account and is the username of another one: the agent has to say which.
     with pytest.raises(PermissionError) as refused:
         await asked(codex, "named", account="admin")
-    assert str(refused.value) == ('"admin" can mean two accounts on films-01. '
+    assert str(refused.value) == ('"admin" can mean two accounts on lab-01. '
                                   'For the account that had this name before, now deploy, leave out account and ask with privilege "a1". '
                                   'For the username admin, leave out account and ask with privilege "a2".')
     assert await asked(codex, "named", privilege="a1") == "a1" and await asked(codex, "named", privilege="a2") == "a2"

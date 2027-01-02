@@ -3,20 +3,18 @@
   const $ = selector => document.querySelector(selector);
   const escaped = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const agentText = (value, command) => escaped(visibleText(value, command));
-  const cautionBelow = (text, no) => { const caution = hiddenCaution(text, no); return caution && `<p class="caution">${escaped(caution)}</p>`; };
   const tierLabel = tier => tier === 'legacy' || !tier ? 'Single account' : tier === 'normal' ? 'Normal' : 'Elevated';
   const logsPage = document.body.classList.contains('logs-page'); // /logs: a tab with only the session logs and the report
   let token = sessionStorage.getItem('hilait-token') || '';
   const fragment = new URLSearchParams(location.hash.slice(1));
   // One-time link that adds a passkey: the first one (#setup=) or another (#add=).
   const linkToken = fragment.get('setup') || fragment.get('add') || '';
-  // Notification links such as /#settings=agents open a settings tab after sign-in.
-  let pendingSettingsTab = ['agents','authorizations','secrets','updates','passkeys','backup'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
-  // Links from the approval page open one machine, or the terminal of one agent.
-  let pendingPlace = fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : null;
+  // Links such as /#settings=backup open a settings tab after sign-in.
+  let pendingSettingsTab = ['secrets','updates','passkeys','backup'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
+  // Other links open one machine, the terminal of one agent, the request of a new agent, or the agents (/#settings=agents, up to 1.3.5).
+  let pendingPlace = fragment.get('agent') ? {request: fragment.get('agent')} : fragment.get('settings') === 'agents' ? {agents: true} : fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : null;
   if (location.hash && !logsPage) history.replaceState(null, '', location.pathname);
   let state = null, selectedProfile = null, selectedSession = null, terminal = null, terminalSocket = null, eventsSocket = null, currentFile = null, currentFilePath = '/', contextMenu = null;
-  const authorizationFilters = {agent: '', machine: ''};
   let draggedMachine = null, dragPlaceholder = null;
 
   function status(message) { $('#status').textContent = message; }
@@ -58,7 +56,7 @@
   async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { toast(error.message, true); status(error.message); failedStatus = error.message; } }
   // ---- Taking access away. These buttons stay on without the live channel, and a press without an answer says so. ----
   const stop = (path, method = 'POST', body = method === 'POST' ? {} : undefined) => api(path, method, body, true);
-  const {write, name, target} = window.HilaitRequests;
+  const {write, name, target, sentence} = window.HilaitRequests;
   const notAnswered = (about, label) => ['Hilait did not answer, so ', ...about, `. Press ${label} again.`];
   async function stopRefused(error) { if (error.status === 401 || error.status === 423) await showSignIn(); else toast(error.message, true); }
   let unseen = null;  // {gone, finish, look} of a press that was not answered, until Hilait shows that it happened
@@ -251,7 +249,7 @@
   function pressBegins(event) { clearTimeout(pressed?.timer); pressed = {pointer: event.pointerId, waiting: pressed?.waiting, timer: setTimeout(pressEnds, 10000)}; }
   function pressReleased(event) { if (pressed && pressed.pointer === event.pointerId) { clearTimeout(pressed.timer); pressed.timer = setTimeout(pressEnds, 500); } }
   function pressEnds() { if (!pressed) return; const {timer, waiting} = pressed; clearTimeout(timer); pressed = null; if (waiting) render(); }
-  const agentPress = event => event.target.closest?.('#watch button, #working button, #machine-page button');
+  const agentPress = event => event.target.closest?.('#watch button, #working button, #page button');
   document.addEventListener('pointerdown', event => { if (agentPress(event)) pressBegins(event); });
   document.addEventListener('keydown', event => { if (event.key === ' ' && !event.repeat && agentPress(event)) pressBegins(event); });
   for (const end of ['pointerup', 'pointercancel', 'keyup']) document.addEventListener(end, pressReleased);
@@ -370,14 +368,18 @@
     const list = $('#open-session-list'); list.innerHTML = '';
     for (const session of sessions) list.appendChild(sessionRow(session, true));
   }
-  // ---- Pages: one machine, and the forms for a machine, an account and an address ----
-  // `page` is {machine, ...} or {form}. A form stays in the page, hidden, until it is saved: going back loses nothing.
+  // ---- Pages: one machine, the agents, and the forms ----
+  // `page` is {machine, ...}, {agents: true} or {form, ...}. A form stays in the page, hidden, until it is saved: going back loses nothing.
   let page = null;
   const forms = new Map();
   const shownAddress = ({host, port}) => port === 22 ? host : host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
   const agentNames = ids => state.agents.filter(agent => agent.active && ids.includes(agent.id)).map(agent => agent.name);
-  const both = names => names.length > 2 ? `${names.length} agents` : names.join(' and ');
+  const both = (names, what = 'agents') => names.length > 2 ? `${names.length} ${what}` : names.join(' and ');
   const clock = value => new Date(value).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const isToday = value => new Date(value).toDateString() === new Date().toDateString();
+  const moment = value => `${isToday(value) ? 'today' : new Date(value).toLocaleDateString()} at ${clock(value)}`;
+  /** How long an approval without asking lasts. Those from earlier versions can last for months. */
+  const until = item => `until ${item.permanent ? 'you revoke it' : isToday(item.expires_utc) ? clock(item.expires_utc) : moment(item.expires_utc)}`;
   const unchecked = profile => profile.accounts.some(account => account.unchecked) || profile.check === 'unchecked';
   const NOT_CHECKED = 'Not checked yet. Agents cannot use it until you check the login.';
   const machineProblem = profile => ({unchecked: NOT_CHECKED, changed: 'Identity changed. Agents cannot use it until you check it.'})[profile.check] || '';
@@ -389,12 +391,20 @@
 
   function renderPage() {
     for (const [key, form] of forms) if (form.machine && !state.profiles.some(p => p.id === form.machine && (!form.account || p.accounts.some(a => a.id === form.account)))) { form.remove(); forms.delete(key); }
+    // The page that waits for an agent turns into its request. One that was there before could be anybody's.
+    const asks = page?.before && !selectedSession && state.tokenRequests.find(item => !page.before.includes(item.id));
+    if (asks) page = {form: requestForm(asks.id)};
+    for (const [key, form] of forms) if (form.gone?.(page?.form === key)) { form.remove(); forms.delete(key); if (page?.form === key) page = {agents: true}; }
     if (page?.machine && !state.profiles.some(p => p.id === page.machine) || page?.form && !forms.has(page.form)) page = null;
     const shown = page && !selectedSession;
     $('#page').classList.toggle('hidden', !shown);
-    for (const [key, form] of forms) { form.classList.toggle('hidden', page?.form !== key); showAgents(form); }
+    for (const [key, form] of forms) { form.classList.toggle('hidden', page?.form !== key); showAgents(form); form.update?.(); }
     $('#machine-page').classList.toggle('hidden', !page?.machine);
     if (shown && page.machine) renderMachine(state.profiles.find(p => p.id === page.machine));
+    $('#agents-page').classList.toggle('hidden', !page?.agents);
+    if (shown && page.agents) renderAgents();
+    showSeen();
+    if (asks) { $('#page').scrollTop = 0; $('#page > :not(.hidden) h1').focus({preventScroll: true}); }
     return Boolean(shown);
   }
   function card(title, lines, button) {
@@ -415,14 +425,14 @@
     if (rows.length) box.append(make('h2', '', 'Working now'), ...rows.map(workingRow));
     box.append(make('h2', '', 'Accounts'));
     for (const account of profile.accounts) {
-      const free = standing.filter(item => (item.privilege || 'legacy') === account.id).map(item => [`${state.agents.find(a => a.id === item.agent_id)?.name} may use it without asking, until ${item.permanent ? 'you revoke it' : clock(item.expires_utc)}`]);
+      const free = standing.filter(item => (item.privilege || 'legacy') === account.id).map(item => [`${state.agents.find(a => a.id === item.agent_id)?.name} may use it without asking, ${until(item)}`]);
       box.append(card(account.username, [mayAsk(account.allowed_agent_ids), window.HilaitRequests.sudoLine(account.sudo_line, profile.name),
         ...(account.unchecked && profile.check !== 'unchecked' ? [[NOT_CHECKED, 'caution-text']] : []), ...free], press('Change', () => accountForm(profile, account))));
     }
     const add = make('div', 'page-actions'); add.append(press('Add an account', () => accountForm(profile))); box.append(add, make('h2', '', 'Address'));
-    const last = profile.accounts.map(a => a.checked_utc).filter(Boolean).sort().at(-1), today = last && new Date(last).toDateString() === new Date().toDateString();
+    const last = profile.accounts.map(a => a.checked_utc).filter(Boolean).sort().at(-1);
     const how = profile.check === 'changed' ? [`${profile.name} does not identify itself as before. If you reinstalled it, this is normal. If not, somebody else may be answering at its address. Press Check now in both cases: it compares the fingerprint first. If it is a new one, your ${profile.accounts.every(a => a.auth_method === 'key') ? 'key is not used' : 'password is not sent'} before you say yes.`, 'caution-text']
-      : profile.check === 'unchecked' ? [page.problem ? 'Agents cannot use it until the login works.' : NOT_CHECKED, 'caution-text'] : [last ? `Checked ${today ? 'today' : new Date(last).toLocaleDateString()} at ${clock(last)}` : 'Checked'];
+      : profile.check === 'unchecked' ? [page.problem ? 'Agents cannot use it until the login works.' : NOT_CHECKED, 'caution-text'] : [last ? `Checked ${moment(last)}` : 'Checked'];
     const buttons = [press('Change', () => addressForm(profile))];
     if (unchecked(profile) || profile.check === 'changed') { const check = press(page.checking ? 'Checking…' : 'Check now', () => checkMachine(profile), 'primary'); check.disabled = Boolean(page.checking); buttons.unshift(check); }
     const address = card(shownAddress(profile), [how], buttons); box.append(address); address.classList.toggle('long', profile.check === 'changed');
@@ -529,13 +539,17 @@
     fail(form, field, text, details.machine && press('Open it', () => openPage({machine: details.machine}), 'link'));
   }
 
+  function toggleRow(text, value, on) {
+    const row = make('label', 'toggle'), toggle = make('input'); toggle.type = 'checkbox'; toggle.value = value; toggle.checked = on;
+    row.append(make('span', '', text), toggle); return row;
+  }
   /** The switches for the agents, also for those that were connected or removed while the form was open. */
   function showAgents(form) {
     const box = form.querySelector('.agents'); if (!box) return;
     const agents = state.agents.filter(agent => agent.active), old = new Map([...box.querySelectorAll('input')].map(item => [item.value, item.checked]));
     if (box.dataset.drawn !== JSON.stringify(agents.map(a => [a.id, a.name]))) {
       box.dataset.drawn = JSON.stringify(agents.map(a => [a.id, a.name]));
-      box.replaceChildren(...agents.map(agent => { const row = make('label', 'toggle'), toggle = make('input'); toggle.type = 'checkbox'; toggle.value = agent.id; toggle.checked = old.get(agent.id) ?? form.chosen.includes(agent.id); row.append(make('span', '', visibleText(agent.name)), toggle); return row; }));
+      box.replaceChildren(...agents.map(agent => toggleRow(visibleText(agent.name), agent.id, old.get(agent.id) ?? form.chosen.includes(agent.id))));
       box.classList.toggle('hidden', !agents.length);
     }
     const note = form.querySelector('.no-agent'), none = !box.querySelector('input:checked');
@@ -620,6 +634,186 @@
         form.about = () => ({host: form.elements.address.value.trim(), name: profile.name});
       }});
   }
+  // ---- The agents: all of them, one of them, how to connect one, and the request of a new one ----
+  const standingOf = agent => state.authorizations.filter(item => item.agent_id === agent.id)
+    .map(item => ({...item, multipleAccounts: state.profiles.find(p => p.id === item.profile_id)?.accounts.length > 1}));
+  const REVOKED = ['Revoked. It cannot connect again without a new code.', 'caution-text'];  // up to 1.3.5, an agent without a token stayed in the list
+  function seenText({lastSeenUtc}) {
+    if (!lastSeenUtc) return 'Not connected since Hilait last started';
+    const minutes = Math.floor((Date.now() - new Date(lastSeenUtc)) / 60000);
+    return `Last here ${minutes < 1 ? 'just now' : minutes < 60 ? `${minutes} minute${minutes === 1 ? '' : 's'} ago` : moment(lastSeenUtc)}`;
+  }
+  // Only this line changes by itself, so the rest is not drawn again for it.
+  function showSeen() { for (const line of document.querySelectorAll('[data-seen]')) { const agent = state.agents.find(item => item.id === line.dataset.seen); if (agent) line.textContent = seenText(agent); } }
+  function renderAgents() {
+    const box = $('#agents-page'), rows = state.agents.map(agent => ({...agent, lastSeenUtc: '', standing: standingOf(agent),
+      machines: state.profiles.filter(p => p.accounts.some(a => a.allowed_agent_ids.includes(agent.id))).map(p => p.name)})), key = JSON.stringify(rows);
+    if (box.dataset.drawn === key) return;  // drawing it again would take the focus away
+    box.dataset.drawn = key; box.replaceChildren(backTo('Machines', () => openPage(null)));
+    const connect = press('Connect an agent', openConnect, 'primary');
+    if (!rows.length) { box.append(heading('Connect your first agent'), make('p', '', 'It can then ask you to use your machines. It cannot do anything before you approve.'), connect); return; }
+    const top = make('div', 'page-top'); top.append(heading('Agents'), connect); box.append(top);
+    for (const agent of rows) {
+      const row = press('', () => openAgent(agent.id), 'card'), seen = make('small'); seen.dataset.seen = agent.id;
+      row.append(...card(name(agent.name), agent.active ? [agent.machines.length ? [`May ask to use ${both(agent.machines, 'machines')}`] : ['May not ask for any machine', 'caution-text'],
+        ...agent.standing.map(item => [['Without asking: ', ...target(item), `, ${until(item)}`]])] : [REVOKED]).childNodes);
+      if (agent.active) row.firstElementChild.append(seen);
+      box.append(row);
+    }
+  }
+
+  /** A switch for each account. One that was not pressed shows what is saved, also if that changes meanwhile. */
+  function accountSwitches(form, agentId) {
+    const box = make('div', 'switches accounts'), note = make('p', 'no-agent'), touched = new Map(); let drawn = null;
+    box.addEventListener('change', ({target: {dataset, value, checked}}) => { touched.set(`${dataset.machine} ${value}`, checked); form.update(); });
+    form.accounts = () => { const chosen = {}; for (const {dataset, value} of box.querySelectorAll('input:checked')) (chosen[dataset.machine] ||= []).push(value); return chosen; };
+    form.saved = () => touched.clear();
+    form.showAccounts = () => {
+      const rows = state.profiles.flatMap(p => p.accounts.map(a => ({machine: p.id, id: a.id, text: [name(p.name), ...(p.accounts.length > 1 ? [' · ', name(a.username)] : [])], on: a.allowed_agent_ids.includes(agentId)})));
+      if (drawn !== JSON.stringify(rows)) {
+        drawn = JSON.stringify(rows); const focused = document.activeElement?.value;
+        box.replaceChildren(...rows.map(({machine, id, text, on}) => { const row = toggleRow(text, id, touched.get(`${machine} ${id}`) ?? on); row.lastChild.dataset.machine = machine; return row; }));
+        if (focused) box.querySelector(`input[value="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
+      }
+      box.classList.toggle('hidden', !rows.length);
+      note.classList.toggle('hidden', Boolean(box.querySelector('input:checked'))); note.classList.toggle('caution', rows.length > 0);
+      note.textContent = rows.length ? 'It cannot ask for any machine until you choose one.' : 'You have no machine yet. Choose it when you add one.';
+    };
+    return [box, note];
+  }
+  function agentForm(key, back) {
+    const form = make('form', 'page-form'); form.noValidate = true;
+    form.append(backTo(...back)); forms.set(key, form); $('#page').append(form); return form;
+  }
+  const generalProblem = () => { const text = make('p', 'form-error'); text.dataset.problem = ''; text.setAttribute('role', 'alert'); return text; };
+  const submitButton = label => { const button = make('button', 'primary', label); button.type = 'submit'; return button; };
+  const toAgents = ['Agents', () => openPage({agents: true})];
+  /** Send such a form, and return the answer. What went wrong stands in the form, and nothing that was typed is lost. */
+  async function sendForm(form, send) {
+    if (form.busy) return null;
+    const button = form.querySelector('[type="submit"]'); form.busy = button.disabled = true;
+    form.querySelectorAll('[data-problem]').forEach(text => clear(form, text.dataset.problem));
+    let answer = null, problem = null;
+    try { answer = await send(); } catch (error) { problem = error; }
+    if (problem && !problem.offline) await refresh().catch(() => {});
+    form.busy = button.disabled = false;
+    if (!problem) return answer;
+    if (problem.status === 401 || problem.status === 423) { await showSignIn(); return null; }
+    render();
+    if (form.contains(button)) fail(form, problem.details?.field || '', problem.cancelled ? 'Not approved. Your passkey was not confirmed.'
+      : problem.offline ? `Hilait did not answer, so this may not have happened. Press ${button.textContent} again.` : problem.message);
+    return null;
+  }
+
+  function openAgent(id, saved) {
+    const key = `agent/${id}`, agent = state.agents.find(item => item.id === id);
+    if (agent && !forms.has(key)) {
+      const form = agentForm(key, toAgents), note = make('p', 'page-note'), free = make('div'); let drawn = '';
+      form.classList.add('wide'); note.setAttribute('role', 'status');
+      form.append(heading(name(agent.name)), note, free);
+      // What was pressed but not saved goes when the page is left: later it would look as if it were so.
+      form.gone = open => !open || !state.agents.some(item => item.id === id);
+      form.update = () => {
+        note.classList.toggle('hidden', !page?.saved); note.replaceChildren(); write(note, [].concat(page?.saved || []));
+        const items = standingOf(agent);
+        form.showAccounts?.();
+        if (drawn === JSON.stringify(items)) return;
+        drawn = JSON.stringify(items); free.replaceChildren(...(items.length ? [make('h2', '', 'May use without asking')] : []));
+        for (const item of items) {
+          const revoke = press('Revoke', null, 'danger', true), box = card(item.multipleAccounts ? ['The account ', ...target(item).slice(1)] : target(item), [[until(item).replace('u', 'U')]], revoke);
+          free.append(box);
+          stopButton(revoke, {path: `/api/authorizations/${item.id}/revoke`, gone: () => !state.authorizations.some(other => other.id === item.id), finish: () => {}, above: revoke});
+        }
+      };
+      if (agent.active) {
+        const actions = make('div', 'page-actions end'), switches = accountSwitches(form, id); actions.append(submitButton('Save'));
+        form.append(make('h2', '', 'May ask to use'), ...switches, generalProblem(), actions);
+        form.addEventListener('change', () => { if (page) page.saved = null; form.update(); });
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          if (!await sendForm(form, () => api(`/api/agents/${id}/permissions`, 'POST', {accounts: form.accounts()}))) return;
+          await refresh().catch(() => {}); form.saved();
+          if (page?.form === key) { page.saved = 'Saved.'; render(); }
+        });
+      } else form.append(make('p', 'caution', REVOKED[0]));
+      form.append(press(`Remove ${visibleText(agent.name)}`, () => stopDialog(`Remove ${visibleText(agent.name)}?`, 'It is stopped everywhere and cannot connect again without a new code. The log stays.', `Remove ${visibleText(agent.name)}`,
+        {path: `/api/agents/${id}`, method: 'DELETE', gone: () => !state.agents.some(item => item.id === id)}, toAgents[1]), 'danger page-remove', true));
+    }
+    openPage(agent ? {form: key, saved} : {agents: true});
+  }
+
+  /** The request of a new agent. It stays, also when it is over, until the owner leaves it. */
+  function requestForm(id) {
+    const key = `request/${id}`, waits = () => state.tokenRequests.find(item => item.id === id), request = waits();
+    if (forms.has(key)) return key;
+    const form = agentForm(key, toAgents); let over = false;
+    form.gone = open => !open && !waits();
+    form.update = () => {
+      if (over || form.busy || form.denied || waits()) { if (!over) form.showAccounts(); return; }
+      over = true; form.replaceChildren(form.firstChild, heading('This request is over'), make('p', '', 'It was approved or denied, or it waited longer than 10 minutes. The agent can ask again.'));
+    };
+    if (!request) return key;
+    const code = make('label', 'page-field code-field', 'Code that the agent gave you'), digits = make('input'), choices = make('fieldset', 'choices'), actions = make('div', 'page-actions end');
+    Object.assign(digits, {name: 'code', inputMode: 'numeric', autocomplete: 'off', maxLength: 7}); code.append(digits);
+    digits.addEventListener('input', () => clear(form, 'code'));
+    choices.append(make('legend', '', 'What may it ask to use?'), ...accountSwitches(form, null));
+    const deny = press('Deny', null, 'danger', true); actions.append(deny, submitButton('Approve'));
+    const hidden = hiddenCaution(request.name + '\n' + request.reason, 'Deny');
+    form.append(heading(sentence('agent', request)), make('p', 'reason', `“${visibleText(request.reason)}”`), ...(hidden ? [make('p', 'caution', hidden)] : []),
+      code, make('p', 'hint', 'No code from your own agent? Then it is somebody else’s: deny it.'), choices, generalProblem(), actions);
+    deny.addEventListener('click', () => { form.denied = true; });  // then the page goes on by itself
+    stopButton(deny, {path: `/api/agent-enrollment/${id}/reject`, gone: () => !waits(), finish: toAgents[1], above: actions});
+    form.addEventListener('submit', async event => {
+      event.preventDefault(); form.denied = false;
+      const answer = await sendForm(form, () => api(`/api/agent-enrollment/${id}/approve`, 'POST', {accounts: form.accounts(), code: digits.value}));
+      if (!answer) return;
+      const open = page?.form === key; form.denied = true;
+      await refresh().catch(() => {});
+      if (open && page?.form === key) openAgent(answer.agent_id, [name(request.name), ' is connected. Tell it to go on.']);
+    });
+    return key;
+  }
+  function openRequest(id) { openPage({form: requestForm(id)}); }
+
+  // ---- Connect an agent ----
+  let setupMessages = null;
+  function openConnect() {
+    if (!forms.has('connect')) connectForm();
+    openPage({form: 'connect', before: state.tokenRequests.map(item => item.id)});
+  }
+  function connectForm() {
+    const form = agentForm('connect', toAgents), el = selector => form.querySelector(selector); let asking = false, drawn = '';
+    form.append(heading('Connect an agent')); form.insertAdjacentHTML('beforeend', `
+      <label class="page-field">1. Which agent?<select name="client"></select></label>
+      <div class="page-field">2. Send it this message</div><div class="code config-snippet" id="agent-message"></div>
+      <div class="page-actions"><button type="button" class="primary" data-copy disabled>Copy message</button></div>
+      <details class="config-alternative"><summary>My agent cannot reach Hilait</summary><ul class="setting-hint">
+        <li>Open <code>${escaped(location.origin)}/health</code> in a browser on the agent’s computer. If that page does not open, the agent cannot reach Hilait either.${location.hostname.endsWith('.ts.net') ? ' That computer needs Tailscale, signed in to your network.' : ''}</li>
+        <li>Agents that run in the cloud need an address the internet can reach. If yours is different from this one, enter it here, and the message changes:</li></ul>
+        ${input('Address for this agent', 'address', 'url')}</details>
+      <div class="page-field">3. Wait here</div><p class="hint">Waiting for the agent. It gives you a code with six digits, and this page then asks for it.</p><div class="asked-before"></div>`);
+    const {client, address} = form.elements, text = el('#agent-message'), copy = el('[data-copy]');
+    // The address is in every message exactly as in url, so another one can take its place.
+    const paint = () => {
+      const other = address.value.trim(), usable = address.validity.valid && /^https?:\/\//.test(other);
+      text.textContent = setupMessages.messages.find(item => item.id === client.value).text.replaceAll(setupMessages.url, usable ? other : setupMessages.url);
+    };
+    async function ask() {
+      asking = true;
+      try { setupMessages = await api('/api/agent-setup-messages'); } catch (error) { text.textContent = error.message; }
+      asking = false; if (!setupMessages) return;
+      client.append(...setupMessages.messages.map(item => new Option(item.name, item.id)));
+      address.value = setupMessages.url; client.onchange = address.oninput = paint; paint(); copy.disabled = false;
+    }
+    copy.onclick = () => navigator.clipboard.writeText(text.textContent).then(() => toast('Copied. Send it to your agent.'), () => toast('Copy failed; select the text instead', true));
+    form.addEventListener('submit', event => event.preventDefault());
+    form.update = () => {
+      if (page?.form !== 'connect') return;
+      if (!setupMessages && !asking && !offline) ask();
+      const items = window.HilaitRequests.waiting(state).filter(item => item.kind === 'agent'), key = JSON.stringify(items.map(item => item.id));
+      if (drawn !== key) { drawn = key; el('.asked-before').replaceChildren(...items.map(waitingRow)); }
+    };
+  }
   // Requests wait here until the owner opens one. None of them ever covers what is on the screen.
   function renderWaiting() {
     const items = window.HilaitRequests.waiting(state), list = $('#waiting-list');
@@ -630,9 +824,14 @@
     if (list.dataset.shown === shown) return;  // drawing it again would take the focus away
     const focused = document.activeElement?.dataset?.waiting;
     list.dataset.shown = shown; list.replaceChildren();
-    for (const item of items) { const row = document.createElement('button'); row.type = 'button'; row.className = 'waiting-request'; row.dataset.waiting = item.id; window.HilaitRequests.write(window.HilaitRequests.add(row, 'strong'), item.parts); window.HilaitRequests.add(row, 'small', window.HilaitRequests.asked(item.since)); list.append(row); row.onclick = () => item.kind === 'agent' ? settings('agents') : location.assign(item.url); if (item.id === focused) row.focus({preventScroll: true}); }
+    for (const item of items) { const row = waitingRow(item); list.append(row); if (item.id === focused) row.focus({preventScroll: true}); }
   }
-  setInterval(() => { if (state && !logsPage) renderWaiting(); }, 20000);
+  function waitingRow(item) {
+    const row = press('', () => item.kind === 'agent' ? openRequest(item.id) : location.assign(item.url), 'waiting-request'); row.dataset.waiting = item.id;
+    if (item.kind === 'agent') row.dataset.stops = '';  // this opens without a connection, and there is Deny
+    row.append(make('strong', '', item.parts), make('small', '', window.HilaitRequests.asked(item.since))); return row;
+  }
+  setInterval(() => { if (state && !logsPage) { renderWaiting(); showSeen(); } }, 20000);
   function renderSessions() {
     const list = $('#session-list'); list.innerHTML = '';
     const sessions = sessionsFor(selectedProfile);
@@ -729,87 +928,8 @@
   async function uploadFile(file) { if (!selectedSession) return; const path = currentFilePath.replace(/\/$/,'') + '/' + file.name; let offset = 0; if (file.size === 0) await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'write',path,base64:''}); while (offset < file.size) { const bytes = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer()); let raw = ''; bytes.forEach(byte => raw += String.fromCharCode(byte)); await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'write',path,base64:btoa(raw),overwrite:offset > 0,offset}); offset += bytes.length; status(`Uploading ${file.name}: ${Math.round(offset/file.size*100)}%`); } await loadFiles(); status(`Uploaded ${file.name}`); }
   async function downloadFile() { if (!currentFile || currentFile.directory || !selectedSession) return; const path = currentFilePath.replace(/\/$/,'') + '/' + currentFile.name; const pieces = []; for(let offset=0;;){ const result = await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'read',path,offset,count:262144}); const bytes = Uint8Array.from(atob(result.base64), char=>char.charCodeAt(0)); pieces.push(bytes); offset+=bytes.length; if(bytes.length<262144)break; } const url=URL.createObjectURL(new Blob(pieces)); const a=document.createElement('a'); a.href=url; a.download=currentFile.name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),5000); }
 
-  function settings(tab) { openModal(head('Settings')+`<div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><button data-tab="authorizations">Authorizations</button><button data-tab="secrets">Secrets</button><button data-tab="notifications">Notifications</button><button data-tab="review">Activity review</button><button data-tab="agents">Agent Access</button><button data-tab="passkeys">Passkeys</button><button data-tab="updates">Updates</button><button data-tab="backup">Backup</button><button data-tab="storage">Activity storage</button><button data-tab="appearance">Appearance</button></nav><div id="settings-content"></div></div>`, false, 'tall'); $('#modal .settings-nav').onclick = event => { const next=event.target.dataset.tab; if(next) settingsTab(next); }; settingsTab(tab ?? $('#modal .settings-nav button').dataset.tab); }
-  let setupClient='any';
-  function seenText(agent){
-    if(!agent.lastSeenUtc)return 'Not connected since Hilait last started';
-    const minutes=Math.floor((Date.now()-new Date(agent.lastSeenUtc))/60000);
-    return `✓ Connected · last contact ${minutes<2?'just now':minutes<90?`${minutes} minutes ago`:escaped(new Date(agent.lastSeenUtc).toLocaleString())}`;
-  }
-  function onAgentSeen(data){
-    const agent=state?.agents.find(item=>item.id===data.agent);if(!agent)return;
-    agent.lastSeenUtc=data.utc;
-    const line=$(`[data-agent-seen="${agent.id}"]`);if(line)line.textContent=seenText(agent);
-  }
-  // The messages for an agent are there before the page that shows them: one that arrives later would move the buttons below it.
-  let setupMessages=null,setupProblem='';
-  async function loadSetupMessages(){try{setupMessages=await api('/api/agent-setup-messages');}catch(error){setupProblem=error.message;}}
-  function paintSetupMessage(){
-    const select=$('#agent-message-client'),text=$('#agent-message-text'),copy=$('#copy-agent-message'),address=$('#agent-address');
-    if(!setupMessages){text.textContent=setupProblem;loadSetupMessages();return;}  // for the next time that the page is opened
-    const {url,messages}=setupMessages;
-    select.innerHTML=messages.map(item=>`<option value="${escaped(item.id)}">${escaped(item.name)}</option>`).join('');
-    select.value=setupClient;address.value=url;
-    // The address is in every message exactly as in url, so another one can take its place.
-    const paint=()=>{
-      setupClient=select.value;
-      const other=address.value.trim(),usable=address.validity.valid&&/^https?:\/\//.test(other);
-      text.textContent=messages.find(item=>item.id===select.value).text.replaceAll(url,usable?other:url);
-    };
-    select.onchange=paint;address.oninput=paint;paint();copy.disabled=false;
-    copy.onclick=()=>navigator.clipboard.writeText(text.textContent).then(()=>toast('Copied. Send it to your agent.'),()=>toast('Copy failed; select the text instead',true));
-  }
-  function agentAccessSettings(box) {
-    const requests=state.tokenRequests||[];
-    // Another request arriving redraws this list; keep what is already typed and chosen.
-    const kept=[...box.querySelectorAll('[data-token-request]')].map(row=>({id:row.dataset.tokenRequest,code:row.querySelector('[data-token-code]').value,focused:row.contains(document.activeElement)&&document.activeElement.matches('[data-token-code]'),machines:[...row.querySelectorAll('.token-machine-choices input:checked')].map(input=>input.value)}));
-    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${agentText(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${agentText(request.reason)}</p>${cautionBelow(request.name+'\n'+request.reason,'Reject')}<div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the account that is named here can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped((profile.accounts.find(a=>a.id===profile.default_account)||profile.accounts[0]).username):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
-      <div class="setting-row connect-agent"><strong>Connect an agent</strong><p>Send this message to your agent. It connects itself and tells you a six-digit code. Its request appears here, and you type the code to approve it.</p>
-        <label>Your agent<select id="agent-message-client"></select></label>
-        <div class="code config-snippet" id="agent-message-text"></div>
-        <div class="actions"><button type="button" class="primary" id="copy-agent-message" disabled>Copy message</button></div>
-        <details class="config-alternative"><summary>My agent cannot reach Hilait</summary><ul class="setting-hint">
-          <li>Open <code>${escaped(location.origin)}/health</code> in a browser on the agent’s computer. If that page does not open, the agent cannot reach Hilait either.${location.hostname.endsWith('.ts.net')?' That computer needs Tailscale, signed in to your network.':''}</li>
-          <li>Agents that run in the cloud need an address the internet can reach. If yours is different from this one, enter it here, and the message changes:</li></ul>
-          <label>Address for this agent<input id="agent-address" type="url" autocomplete="off" spellcheck="false"></label></details></div>
-      ${state.agents.length?state.agents.map(a=>`<div class="setting-row" data-agent="${escaped(a.id)}"><strong>${escaped(a.name)} ${a.active?'':'· revoked'}</strong>${a.active?`<small data-agent-seen="${escaped(a.id)}">${seenText(a)}</small>`:''}<div class="actions"><button data-agent-action="permissions">Allowed connections</button><button data-agent-action="revoke">Revoke token</button><button class="danger" data-stops data-agent-action="delete">Delete agent access</button></div></div>`).join(''):'<p class="empty-message">No agent access configured.</p>'}`;
-    for(const old of kept){const row=[...box.querySelectorAll('[data-token-request]')].find(item=>item.dataset.tokenRequest===old.id);if(!row)continue;row.querySelector('[data-token-code]').value=old.code;row.querySelectorAll('.token-machine-choices input').forEach(input=>{input.checked=old.machines.includes(input.value);});if(old.focused)row.querySelector('[data-token-code]').focus();}
-    box.querySelectorAll('[data-token-code]').forEach(input=>input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();input.closest('[data-token-request]').querySelector('[data-enrollment-action="approve"]').click();}});
-    paintSetupMessage();
-    box.onclick=e=>{
-      const enrollment=e.target.closest('[data-enrollment-action]');
-      if(enrollment){const row=enrollment.closest('[data-token-request]'),id=row.dataset.tokenRequest,kind=enrollment.dataset.enrollmentAction;
-        if(kind==='reject'){stopDialog('Reject agent request','The agent will not receive a token or machine access.','Reject request',{path:`/api/agent-enrollment/${id}/reject`,gone:()=>!state.tokenRequests.some(item=>item.id===id)},()=>settings('agents'));return;}
-        const connection_ids=[...row.querySelectorAll('.token-machine-choices input:checked')].map(input=>input.value),field=row.querySelector('[data-token-code]'),code=field.value.replace(/\s/g,'');
-        if(!/^\d{6}$/.test(code)){toast('Type the six-digit code your agent gave you.',true);field.focus();return;}
-        action(()=>api(`/api/agent-enrollment/${id}/approve`,'POST',{connection_ids,code}),()=>{settingsTab('agents');toast('Approved. Now tell the agent to go on.');});return;}
-      const button=e.target.closest('[data-agent-action]');if(!button)return;
-      const id=button.closest('[data-agent]').dataset.agent,kind=button.dataset.agentAction;
-      if(kind==='permissions')showPermissions(id);
-      if(kind==='revoke')stopDialog('Revoke agent token','This also ends the agent’s active access.','Revoke token',{path:`/api/agents/${id}/revoke`,gone:()=>!state.agents.some(item=>item.id===id&&item.active)},()=>settings('agents'));
-      if(kind==='delete')stopDialog('Delete agent access','The token and its permissions will be removed. Recorded logs remain.','Delete agent access',{path:`/api/agents/${id}`,method:'DELETE',gone:()=>!state.agents.some(item=>item.id===id)},()=>settings('agents'));
-    };
-  }
+  function settings(tab) { openModal(head('Settings')+`<div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><button data-tab="secrets">Secrets</button><button data-tab="notifications">Notifications</button><button data-tab="review">Activity review</button><button data-tab="passkeys">Passkeys</button><button data-tab="updates">Updates</button><button data-tab="backup">Backup</button><button data-tab="storage">Activity storage</button><button data-tab="appearance">Appearance</button></nav><div id="settings-content"></div></div>`, false, 'tall'); $('#modal .settings-nav').onclick = event => { const next=event.target.dataset.tab; if(next) settingsTab(next); }; settingsTab(tab ?? $('#modal .settings-nav button').dataset.tab); }
   function settingsTab(tab) { $('#modal .settings-nav').querySelectorAll('button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');if(b.dataset.tab===tab)b.scrollIntoView({block:'nearest',inline:'nearest'});}); $('#settings-content').scrollTop=0; const box=$('#settings-content'); if(tab==='appearance'){appearanceSettings();}
-    else if(tab==='agents') { agentAccessSettings(box); }
-    else if(tab==='authorizations'){
-      const authorizations=state.authorizations;
-      const agents=[...new Set(authorizations.map(a=>a.agent_id))].map(id=>({id,name:state.agents.find(agent=>agent.id===id)?.name||id})).sort((a,b)=>a.name.localeCompare(b.name));
-      const machines=[...new Set(authorizations.map(a=>a.profile_id))].map(id=>({id,name:state.profiles.find(profile=>profile.id===id)?.name||authorizations.find(a=>a.profile_id===id)?.connection||id})).sort((a,b)=>a.name.localeCompare(b.name));
-      if(!agents.some(agent=>agent.id===authorizationFilters.agent))authorizationFilters.agent='';
-      if(!machines.some(machine=>machine.id===authorizationFilters.machine))authorizationFilters.machine='';
-      box.innerHTML=`<div class="actions"><button id="add-authorization" class="primary">＋ New authorization</button><button id="show-revocation-settings">Automatic revocation settings</button></div>
-        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Permanent until revoked':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button class="danger" data-stops data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No authorizations match these filters.</p>`:'<p class="empty-message">No active authorizations.</p>'}`;
-      $('#add-authorization').onclick=authorizationDialog;
-      $('#show-revocation-settings').onclick=()=>{settingsTab('review');$('#review-revocation-heading').scrollIntoView({block:'start'});};
-      if(authorizations.length){
-        const agentFilter=$('#authorization-agent-filter'),machineFilter=$('#authorization-machine-filter');
-        agentFilter.value=authorizationFilters.agent;machineFilter.value=authorizationFilters.machine;
-        const applyFilters=()=>{authorizationFilters.agent=agentFilter.value;authorizationFilters.machine=machineFilter.value;let visible=0;box.querySelectorAll('.authorization-row').forEach(row=>{const match=(!$('#account-filter').value||row.dataset.account===$('#account-filter').value)&&(!authorizationFilters.agent||row.dataset.agentId===authorizationFilters.agent)&&(!authorizationFilters.machine||row.dataset.machineId===authorizationFilters.machine);row.classList.toggle('hidden',!match);if(match)visible++;});$('#authorization-filter-count').textContent=`Showing ${visible} of ${authorizations.length} active authorizations`;$('#authorization-filter-empty').classList.toggle('hidden',visible!==0);};
-        $('#account-filter').onchange=applyFilters;agentFilter.onchange=applyFilters;machineFilter.onchange=applyFilters;applyFilters();
-      }
-      box.onclick=e=>{const button=e.target.closest('[data-extend],[data-revoke]');if(!button)return;const id=button.dataset.extend||button.dataset.revoke;if(button.dataset.extend)extendAuthorizationDialog(id);else {const a=authorizations.find(x=>x.id===id);stopDialog(`Revoke access to ${a.account} on ${a.connection}?`,['This ends ',name(state.agents.find(x=>x.id===a.agent_id)?.name),'’s authorization and active access to ',name(a.account),'. Other accounts keep their authorizations.'], 'Revoke access',{path:`/api/authorizations/${id}/revoke`,gone:()=>!state.authorizations.some(item=>item.id===id)},()=>settings('authorizations'));}};
-    }
     else if(tab==='secrets'){secretSettings(box);}
     else if(tab==='passkeys'){passkeySettings();}
     else if(tab==='backup'){backupSettings(box);}
@@ -1188,46 +1308,6 @@
       stopDialog('Remove '+button.dataset.name,'It can no longer open Hilait, and every other browser is signed out. Confirm with a passkey you are keeping.','Remove passkey',{path:`/api/passkeys/${encodeURIComponent(id)}/delete`,look:list.look,gone:()=>!list.has(item=>item.id===id)},async()=>{await refresh().catch(()=>{});settings('passkeys');});});
   }
   /** What to copy for one agent, and whether it has made contact. With `chosen`, that client's setup is shown first. */
-  function showPermissions(agentId) {
-    const agent=state.agents.find(a=>a.id===agentId);
-    openModal(head(`Allowed connections · ${agent.name}`,'Choose which accounts this agent may request. Each needs its own approval.')+
-      `<form id="permissions-form">${state.profiles.map(p=>`<div class="setting-row"><strong>${escaped(p.name)}</strong>
-        ${p.accounts.map(a=>`<label class="toggle">${escaped(a.username)}
-          <input type="checkbox" data-machine="${escaped(p.id)}" value="${escaped(a.id)}" ${a.allowed_agent_ids.includes(agentId)?'checked':''}></label>`).join('')}</div>`).join('')}
-        <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save permissions</button></div></form>`,true);
-    $('#permissions-form').onsubmit=e=>{
-      e.preventDefault();
-      const accounts=Object.fromEntries(state.profiles.map(p=>[p.id,[]]));
-      e.target.querySelectorAll('input:checked').forEach(el=>accounts[el.dataset.machine].push(el.value));
-      action(()=>api(`/api/agents/${agentId}/permissions`,'POST',{accounts}),()=>settings('agents'));
-    };
-  }
-  function authorizationDurationOptions(includeRequestOnly=false, selected='', includePermanent=true) { const choices=[['0.083333','5 minutes'],['0.25','15 minutes'],['0.5','30 minutes'],['1','1 hour'],['2','2 hours'],['4','4 hours'],['8','8 hours'],['24','24 hours']]; if(includePermanent)choices.push(['permanent','Permanent until revoked']); if(includeRequestOnly)choices.unshift(['','This request only']); return choices.map(([value,label])=>`<option value="${value}" ${value===selected?'selected':''}>${label}</option>`).join(''); }
-  function extendAuthorizationDialog(id) {
-    const authorization=state.authorizations.find(item=>item.id===id),elevated=authorization?.extra_checks;
-    openModal(head('Extend authorization','Add time to the current expiry or keep access until revoked.') + `<form id="extend-authorization-form"><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label>${elevated?'<label class="toggle hidden" id="extend-elevated-confirm">I authorize permanent SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label>':''}<div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Extend authorization</button></div></form>`,true);
-    const form=$('#extend-authorization-form'),duration=form.elements.namedItem('hours'),confirmation=form.elements.namedItem('elevated_confirmed');
-    const updateButton=()=>{const permanent=duration.value==='permanent';form.querySelector('.primary').textContent=permanent?'Make permanent':'Extend authorization';if(confirmation){$('#extend-elevated-confirm').classList.toggle('hidden',!permanent);confirmation.required=permanent;if(!permanent)confirmation.checked=false;}};
-    duration.onchange=updateButton;updateButton();
-    form.onsubmit=async e=>{e.preventDefault();const selected=duration.value;const payload=selected==='permanent'?{permanent:true,...(elevated?{elevated_confirmed:confirmation.checked}:{})}:{hours:Number(selected)};try{await api(`/api/authorizations/${id}/extend`,'POST',payload);await refresh();settings('authorizations');}catch(error){toast(error.message,true);}};
-  }
-  function authorizationDialog(){openModal(head('New authorization','Future requests are approved only for this agent, machine, and account.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>a.active).map(a=>`<option value="${escaped(a.id)}">${escaped(a.username)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Account<select name="privilege"></select></label><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I authorize standing SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create authorization</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{
-      const p=state.profiles.find(p=>p.id===form.profile_id.value);
-      const available=(p?.accounts||[]).filter(a=>a.allowed_agent_ids.includes(form.agent_id.value));
-      form.privilege.innerHTML=available.map(a=>`<option value="${escaped(a.id)}" ${a.id===p.default_account?'selected':''}>${escaped(a.username)}</option>`).join('');
-      form.querySelector('.primary').disabled=!available.length;
-      $('#authorization-tier-hint').textContent=available.length?'':'This agent cannot request any account on this machine.';
-      updateConfirmation();
-    };
-    const updateConfirmation=()=>{
-      const p=state.profiles.find(p=>p.id===form.profile_id.value);
-      const required=!!p?.accounts.find(a=>a.id===form.privilege.value)?.extra_checks;
-      $('#authorization-elevated-confirm').classList.toggle('hidden',!required);
-      form.elevated_confirmed.required=required;
-      form.elevated_confirmed.checked=false;
-    };
-    form.agent_id.onchange=form.profile_id.onchange=updateTier;form.privilege.onchange=updateConfirmation;updateTier();form.onsubmit=e=>{e.preventDefault();const data=formData(form);data.permanent=data.hours==='permanent';data.elevated_confirmed=form.elevated_confirmed.checked;if(data.permanent)delete data.hours;else data.hours=Number(data.hours);action(()=>api('/api/authorizations','POST',data),()=>settings('authorizations'));};}
-
   function secretApprovals(approvals){
     openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${agentText(item.command,true)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
     for(const row of document.querySelectorAll('[data-approval]'))stopButton(row.querySelector('button'),{path:`/api/secret-approvals/${row.dataset.approval}/revoke`,gone:()=>!state.secretApprovals.some(item=>item.id===row.dataset.approval),finish:async()=>{const left=state.secretApprovals.filter(item=>item.session===selectedSession&&item.id!==row.dataset.approval);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');}});
@@ -1621,11 +1701,10 @@
   async function onEvent(data) {
     if (data.type === 'review_progress') { onReviewProgress(data); return; }
     if (data.type === 'review_job') { onReviewJob(data); return; }
-    if (data.type === 'agent_seen') { onAgentSeen(data); return; }
+    if (data.type === 'agent_seen') { const agent = state?.agents.find(item => item.id === data.agent); if (agent) { agent.lastSeenUtc = data.utc; showSeen(); } return; }
     if (logsPage) return;
     await refresh(true);
     if (data.type === 'secrets' && $('#modal .settings-nav button[data-tab="secrets"]')?.classList.contains('active')) settingsTab('secrets');
-    if (data.type.startsWith('agent_token_') && $('#modal .settings-nav button[data-tab="agents"]')?.classList.contains('active')) settingsTab('agents');
     // On a phone only one pane shows, so never switch away from what the user is looking at; the session
     // appears under Working now or Open sessions instead. Wider layouts keep following new sessions as before.
     // Nor away from an agent: the next press of Stop would be meant for that one.
@@ -1656,12 +1735,13 @@
   }
   async function login(){
     if(!token){await showSignIn();return;}
-    try{await Promise.all([refresh(),!logsPage&&loadSetupMessages()]);if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
+    try{await refresh();if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
     catch(error){if(error.offline){setOffline(true);clearTimeout(heartbeat);heartbeat=setTimeout(login,TRY_EVERY);return;}await showSignIn(error.status===401||error.status===423?'':error.message);}
   }
   function openPendingPlace(){
     const place=pendingPlace;pendingPlace=null;
     if(place.watch){const session=state.sessions.find(item=>item.id===place.watch);if(session)openSession(session);return;}
+    if(place.request){openRequest(place.request);return;}if(place.agents){openPage(place);return;}
     const profile=state.profiles.find(item=>item.id===place.machine);if(!profile)return;
     openPage({machine:profile.id});
   }
@@ -1681,7 +1761,7 @@
   }
   $('#back-to-list').onclick=()=>{selectedSession=null;render();};
   $('#sign-out').onclick=async()=>{window.HilaitReveal.empty(document);await Promise.race([rawApi('/api/auth/logout','POST',{},true).catch(()=>{}),new Promise(done=>setTimeout(done,2000))]);sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
-  $('#new-profile').onclick=addMachine;$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=addMachine;$('#open-settings').onclick=()=>settings();$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#old-files button').onclick=()=>action(()=>api('/api/old-files/seen','POST'));$('#welcome-restore').onclick=()=>settings('backup');
+  $('#new-profile').onclick=addMachine;$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=addMachine;$('#open-settings').onclick=()=>settings();$('#open-agents').onclick=()=>state&&openPage({agents:true});$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#old-files button').onclick=()=>action(()=>api('/api/old-files/seen','POST'));$('#welcome-restore').onclick=()=>settings('backup');
   $('#search-profiles').oninput=()=>state&&renderMachines();
   $('#terminal-close').onclick=()=>selectedSession&&disconnect(selectedSession);
   $('#sudo-password').onclick=typeSudoPassword;

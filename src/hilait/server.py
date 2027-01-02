@@ -448,18 +448,6 @@ def create_app(root: Path | None = None) -> FastAPI:
             if target not in runtime.sudo_requests:
                 raise KeyError("Sudo request not found.")
             return target, True
-        if action == "authorization_extend":
-            item = next((a for a in runtime.agents.authorizations() if a["id"] == target), None)
-            if item is None:
-                raise KeyError("Authorization not found.")
-            return target, logins.account(runtime.store.profile(item["profile_id"]), item.get("privilege", "legacy"))["extra_checks"]
-        if action == "authorization_create":
-            agent_id, _, rest = target.partition("/")
-            profile_id, _, privilege = rest.partition("/")
-            if not agent_id or not profile_id:
-                raise ValueError("Choose the agent and machine first.")
-            selected = logins.account(runtime.store.profile(profile_id), privilege or None)
-            return f"{agent_id}/{profile_id}/{selected['id']}", selected["extra_checks"]
         if action == "sudo_password":
             runtime.sessions.get(target)
             return target, True  # types a root-capable password
@@ -771,19 +759,16 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.post("/api/agent-enrollment/{request_id}/approve")
     async def approve_agent_token(request_id: uuid.UUID, payload: dict, session: str = Depends(admin_session)):
         runtime.enrollment.check_code(str(request_id), str(payload.get("code", "")))
+        profiles, accounts = runtime.store.profiles(), payload.get("accounts", {})
+        known_accounts(profiles, accounts)  # before anything is approved
         require_passkey(session, "agent_token_approve", str(request_id), payload)
-        selected = set(payload.get("connection_ids", []))
-        if not selected <= {profile["id"] for profile in runtime.store.profiles()}:
-            raise ValueError("Unknown connection in permissions.")
         pending = next((item for item in runtime.enrollment.pending()
                         if item["id"] == str(request_id)), None)
         if not pending:
             raise ValueError("Pending token request not found.")
         entry, token = runtime.store.create_agent(pending["name"])
         runtime.audit.write("agent_created", {"agentId": entry["id"]}, {"name": entry["name"], "from_request": str(request_id)})
-        # Until the page asks for each account: the earlier default, or the first account.
-        await agent_permissions(entry["id"], {"accounts": {
-            p["id"]: [p.get("default_account") or logins.accounts(p)[0]["id"]] for p in runtime.store.profiles() if p["id"] in selected}})
+        await agent_permissions(entry["id"], {"accounts": accounts})
         result = runtime.enrollment.decide(str(request_id), True, token)
         runtime.agents._notify({"type": "agent_token_approved"})
         return {**result, "agent_id": entry["id"]}
@@ -1167,13 +1152,20 @@ def create_app(root: Path | None = None) -> FastAPI:
         url = public_url(request) + "/mcp"
         return {"url": url, "messages": setup_messages(url)}
 
+    def known_accounts(profiles: list[dict], chosen) -> None:
+        """`chosen` is {machine: [account, ...]}, and every one of them exists."""
+        rows = {p["id"]: {a["id"] for a in logins.accounts(p)} for p in profiles}
+        if not isinstance(chosen, dict) or not all(
+                isinstance(ids, list) and all(isinstance(key, str) for key in ids) and set(ids) <= rows.get(machine, set())
+                and machine in rows for machine, ids in chosen.items()):
+            raise ValueError("Something else was changed in Hilait at the same time. Try again.")
+
     @app.post("/api/agents/{agent_id}/permissions", dependencies=[Depends(admin)])
     async def agent_permissions(agent_id: str, payload: dict):
         if not any(agent["id"] == agent_id and agent["active"] for agent in runtime.store.agents()):
             raise KeyError("Active agent not found.")
         profiles, chosen = runtime.store.profiles(), payload.get("accounts", {})
-        if not set(chosen) <= {p["id"] for p in profiles}:
-            raise ValueError("Unknown machine in permissions.")
+        known_accounts(profiles, chosen)
         for profile in profiles:
             for row in logins.accounts(profile):
                 ids = set(row["allowed_agent_ids"]) - {agent_id}
@@ -1184,6 +1176,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             await end_access(profile["id"], "Agent permission removed",
                              lambda uid, key: uid == agent_id and (profile["id"], key) not in permitted)
         runtime.audit.write("agent_permissions_changed", {"agentId": agent_id}, {"accounts": permitted})
+        runtime.agents._notify({"type": "profiles"})
         return {"accounts": permitted}
 
     @app.post("/api/agents/{agent_id}/stop", dependencies=[Depends(admin)])
@@ -1193,55 +1186,24 @@ def create_app(root: Path | None = None) -> FastAPI:
         await runtime.agents.stop(agent_id, profile_id, privilege)
         return {"stopped": agent_id, "profile": profile_id, "privilege": privilege}
 
-    @app.post("/api/agents/{agent_id}/revoke", dependencies=[Depends(admin)])
-    async def revoke_agent(agent_id: str):
-        agents = runtime.store.agents()
+    @app.delete("/api/agents/{agent_id}", dependencies=[Depends(admin)])
+    async def remove_agent(agent_id: str):
+        """Its token stops working first. Then everything that it does or may do ends."""
+        agents, profiles = runtime.store.agents(), runtime.store.profiles()
         target = next((a for a in agents if a["id"] == agent_id), None)
         if not target:
             raise KeyError("Agent not found.")
-        target["active"] = False
-        runtime.store.write("agents.json", agents)
-        runtime.audit.write("agent_revoked", {"agentId": agent_id}, {"name": target["name"]})
-        for grant in list(runtime.agents.grants.values()):
-            if grant.agent_id == agent_id and grant.state not in ENDED:
-                runtime.agents.change(grant, "Revoked", "Agent token revoked")
-                if grant.session_id and grant.session_id in runtime.sessions.sessions:
-                    await runtime.sessions.close(grant.session_id, "Agent token revoked")
-        return {"revoked": agent_id}
-
-    @app.delete("/api/agents/{agent_id}", dependencies=[Depends(admin)])
-    async def delete_agent(agent_id: str):
-        await revoke_agent(agent_id)
-        runtime.store.write("agents.json", [a for a in runtime.store.agents() if a["id"] != agent_id])
+        runtime.store.write("agents.json", [a for a in agents if a["id"] != agent_id])
+        runtime.audit.write("agent_deleted", {"agentId": agent_id}, {"name": target["name"]})
         runtime.store.write("authorizations.json", [a for a in runtime.agents.authorizations() if a["agent_id"] != agent_id])
-        profiles = runtime.store.profiles()
         for profile in profiles:
             for row in logins.accounts(profile):
                 row["allowed_agent_ids"] = [v for v in row["allowed_agent_ids"] if v != agent_id]
         runtime.store.save_profiles(profiles)
-        runtime.audit.write("agent_deleted", {"agentId": agent_id}, {})
+        for profile in profiles:
+            await end_access(profile["id"], "Agent removed", lambda uid, key: uid == agent_id)
+        runtime.agents._notify({"type": "profiles"})
         return {"deleted": agent_id}
-
-    @app.post("/api/authorizations")
-    async def create_authorization(payload: dict, session: str = Depends(admin_session)):
-        row = logins.account(runtime.store.profile(payload["profile_id"]), payload.get("privilege"))
-        if row["extra_checks"] and payload.get("elevated_confirmed") is not True:
-            raise ValueError("Confirm this account before creating the authorization.")
-        require_passkey(session, "authorization_create",
-                        f"{payload.get('agent_id', '')}/{payload.get('profile_id', '')}/{payload.get('privilege') or ''}",
-                        payload)
-        return runtime.agents.create_authorization(payload["agent_id"], payload["profile_id"],
-                                                   None if payload.get("permanent") is True else float(payload["hours"]),
-                                                   permanent=payload.get("permanent") is True,
-                                                   privilege=payload.get("privilege"))
-
-    @app.post("/api/authorizations/{authorization_id}/extend")
-    async def extend_authorization(authorization_id: str, payload: dict, session: str = Depends(admin_session)):
-        require_passkey(session, "authorization_extend", authorization_id, payload)
-        permanent = payload.get("permanent") is True
-        hours = float(payload["hours"]) if "hours" in payload else None
-        return runtime.agents.extend_authorization(authorization_id, hours, permanent=permanent,
-                                                   elevated_confirmed=payload.get("elevated_confirmed") is True)
 
     @app.post("/api/authorizations/{authorization_id}/revoke", dependencies=[Depends(admin)])
     async def revoke_authorization(authorization_id: str):

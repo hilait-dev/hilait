@@ -225,7 +225,7 @@ class WebPush:
         await self.notify("agent_token_request", {"enrollment_id": request["id"]},
                           title=f"Unverified token request: {request['name']}",
                           body=f"Approve only if you started this agent, with the code it gives you. Reason: {reason}",
-                          url="/#settings=agents", tag=f"token-{request['id']}")
+                          url=f"/#agent={request['id']}", tag=f"token-{request['id']}")
 
     @staticmethod
     def _target(item: dict) -> str:

@@ -30,7 +30,7 @@ Paramiko) with a vanilla-JS browser UI. One server process:
    LLM score each agent session for safety / purpose alignment / correctness,
    optionally auto-revoking access on low scores.
 5. Optionally pushes access requests, agent token requests, and review
-   alerts to a phone via ntfy. Token-request links use `/#settings=agents`,
+   alerts to a phone via ntfy. Links to the request of a new agent use `/#agent=<id>`,
    which app.js opens after sign-in, like `/#machine=<id>&account=<id>` and `/#watch=<session>`.
 
 ---
@@ -319,8 +319,8 @@ The `id` never changes, and is the `privilege` of grants, revisions and standing
   `request_agent_token(name, reason)` → `POST /api/agent-enrollment`
   (requires Hilait unlocked; 20–1000-char reason; 5 req / 10 min per IP, 20
   pending max) → the agent tells its user the returned six-digit `code` → admin
-  types it in Agent Access (`check_code`, before the passkey check) and chooses
-  visible machines → `agent_token_status()` retrieves the token with the claim
+  types it into the request (`check_code`, before the passkey check) and chooses
+  the accounts that the agent may ask for (`accounts: {machine: [account, ...]}`) → `agent_token_status()` retrieves the token with the claim
   (`wait: true` holds the answer up to `ENROLLMENT_WAIT_SECONDS`). The bridge stores
   it locally; the hosted endpoint returns it with the `client_setups` texts so the
   agent can save it itself. Requests expire after 10 minutes, the saved copy of an
@@ -382,7 +382,8 @@ a `guard` after acquiring the session's file lock.
 Records in `authorizations.json`: `id, agent_id, profile_id, connection,
 expires_utc | permanent, privilege, credential_revision, revoked`. `active_authorizations()` filters out revoked,
 expired, agent-inactive, tier-disallowed, or credential-revision-stale
-entries. Revocation keeps the record (audit history).
+entries. Revocation keeps the record (audit history). Only the approval of a request makes one (`create_authorization`): none is given in
+advance or made longer. Removing an agent deletes its records.
 
 ### MCP tools (`mcp_server.py` → `server.run_agent_tool`)
 `request_agent_token`, `agent_token_status`, `connections`,
@@ -615,8 +616,7 @@ Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-stor
 `POST /api/secrets` (add or change; never returns the value), `DELETE /api/secrets/{id}`, `POST /api/secret-requests/{id}/decide` `{approved, scope: once|connection, password?}`,
 `POST /api/secret-approvals/{id}/revoke`,
 `POST /api/profiles/{id}/check` `{fingerprint?}`, `POST|DELETE /api/sessions[/{id}]`,
-`POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `{id}/revoke`, `DELETE {id}`), `/api/authorizations`
-(+ `{id}/extend|revoke`), `GET /api/grants/{id}`,
+`POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `DELETE {id}`, which ends everything of this agent), `POST /api/authorizations/{id}/revoke`, `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|continue}`, `POST /api/agents/{id}/stop`,
 `/api/logs?limit=&before=` (one page; + `{id}`, `DELETE {id}`, `{id}/export`), `GET /api/report`,
 `GET|PUT /api/activity/settings`, `POST /api/activity/export` `{days, encrypted, passphrase, passkey}` (sets a
@@ -654,8 +654,7 @@ token, only the enrollment tools without one; the SDK session manager runs insid
 refusals are raised as MCP `ToolError` so agents see the reason.
 `GET /api/agent-setup-messages` returns `{url, messages: [{id, name, text}]}` from `setup_messages()` in `clients.py`: the text
 the owner sends to an agent, one per client plus a neutral "Any agent". It is the only way the page offers to connect an agent;
-`paintSetupMessage` in `app.js` draws it and can replace `url`. `login()` loads it together with the state: Settings → Agent Access
-then has its final height when it is drawn, and no button moves under a finger. A message names only its own client. `client_setups()` there has
+`connectForm` in `app.js` loads it when the page is opened, and can replace `url`. Its box has a fixed height, so no button moves under a finger. A message names only its own client. `client_setups()` there has
 the same setups with a token, which `agent_token_status` returns after the approval. Add a client there and in
 `tests/test_clients.py`, and try it in the real program first, from the message to a call with the token: documentation of other programs has been wrong.
 `replace` removes an old entry where adding over it fails; `reload` is what the owner does so that the agent sees the tools.
@@ -742,7 +741,7 @@ model.
   after 10 s; what was given up must not arrive later, so no `keepalive` except for signing out. The buttons have `data-stops`, which keeps
   them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` or `pauseAgent` for an agent, for every new one, never `action(() => api(…))`. This includes
   deleting a secret, an account or a machine, removing a passkey, and the notifications of a device. What can also give access waits, such as
-  **Allowed connections**. `tests/test_taking_access_away.py` lists every request that the workspace can send and what was decided for it: a
+  **Save** on the page of an agent. `tests/test_taking_access_away.py` lists every request that the workspace can send and what was decided for it: a
   new one fails there until it is decided. `listFrom` reads what is not in the state (passkeys, devices). Success is shown only if the
   state or that list shows that it happened (or, for Stop and Pause, if the answer names the agent and account, or the access): a proxy or a Wi-Fi can answer 200 with a page of its own. For
   every request, a 200 that is not JSON, and a state without grants, count as no answer. Without an
@@ -750,7 +749,7 @@ model.
   happened. **Stop is the only one that is sent again**: every 1.5 s, at once when the connection is back, and after a sign-in, until
   no session of that press and no standing authorization is left (`stops`, `sendStop`, `seeStops`). It lives in the memory of the page.
   While the connection is lost, `renderWatch` also names the buttons that can still be pressed: a new button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.
-* **Drawing again does not lose a press.** From the moment a button in `#watch`, `#working` or `#machine-page` is pressed until its click, `render()` only remembers that
+* **Drawing again does not lose a press.** From the moment a button in `#watch`, `#working` or `#page` is pressed until its click, `render()` only remembers that
   there is something to draw (`pressBegins`, `pressEnds`). Otherwise the button would be replaced or move under the finger, and the press would
   do nothing, or something else. Without a click it is drawn 0.5 s after the release, and 10 s after the press at the latest. So do not
   rely on `render()` having drawn when it returns, and never change these buttons in another way.
@@ -767,8 +766,11 @@ model.
   still use the same action-specific passkey challenges. The access snapshot
   includes whether to name the account. Sudo shows the scope of consent.
 * **Pages** stand in the main pane (`#page`): one machine (`renderMachine`), and the forms (`openForm`) for a machine, an account and an
-  address. `page` says which one is open. A form stays in the page, hidden, until it is saved, so going back loses nothing. `fail()`
-  puts an error under its box. The forms of a login share `loginParts` and `prepareLogin`.
+  address. The agents have a list (`renderAgents`), a page each (`openAgent`), the page to connect one (`connectForm`), and the
+  request of a new one (`requestForm`). `page` says which one is open. A form stays in the page, hidden, until it is saved, so going back loses nothing. `fail()`
+  puts an error under its box. The forms of a login share `loginParts` and `prepareLogin`, and the
+  switches for accounts are `accountSwitches`. The page that waits for an agent turns only into a request that arrived after it was opened
+  (`page.before`): anybody who reaches Hilait can send one. The page of an agent forgets switches that were not saved when it is left.
 * Phone navigation (≤700 px): `renderOpenSessions()` lists every session in
   `#open-sessions` above the machine list; tapping a machine
   opens its page;
@@ -864,7 +866,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 11. An agent can copy between two accounts or machines only while it has an approved grant for both. This is checked again during
     the copy. Nothing of a copied file is written on the Hilait server.
 12. Actions that grant or widen access go through `require_passkey()` in
-    server.py (grant approve, sudo approve, authorization create/extend). So do the `ALWAYS` actions, which include agent token approval. The browser side is
+    server.py (grant approve, sudo approve). So do the `ALWAYS` actions, which include agent token approval. The browser side is
     automatic: `api()` in app.js/approve.js routes through
     `HilaitPasskey.attach()`, whose `stepFor()` or server-supplied step must cover every such
     endpoint. Narrowing actions (reject, pause, revoke) never require one.

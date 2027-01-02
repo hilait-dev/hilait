@@ -100,7 +100,7 @@ class NtfyNotifier:
                              {"channel": "ntfy", "error": type(exc).__name__})
 
     async def notify_agent_token(self, request: dict) -> None:
-        """Tell the administrator an agent asked for a token (approved in Settings → Agent Access)."""
+        """Tell the administrator an agent asked for a token."""
         config = self.settings()
         if not config.get("enabled"):
             return
@@ -109,8 +109,8 @@ class NtfyNotifier:
                    "message": f"Anyone who can reach Hilait can send this; approve only if you started this agent, with the six-digit code it gives you.\n"
                               f"Stated reason: {reason}\nExpires in 10 minutes. Machines stay off until you choose them.",
                    "priority": 4,
-                   "actions": [{"action": "view", "label": "Review in Agent Access",
-                                "url": config["hilait_url"] + "/#settings=agents"}]}
+                   "actions": [{"action": "view", "label": "Open the request",
+                                "url": config["hilait_url"] + "/#agent=" + request["id"]}]}
         context = {"enrollment_id": request["id"]}
         try:
             await self._post(config, payload)

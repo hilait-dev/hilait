@@ -17,7 +17,7 @@ Look at which tools of this plugin's `hilait` server you have:
 
 Call `request_agent_token`. As the name, use "Claude Code on" and the name of this computer. As the reason, say in 20 to 1000 characters what the user wants to use you for.
 
-Give the user the six-digit code from the answer, and tell them to open **Settings → Agent Access** in Hilait, choose the machines, type the code and approve. The request expires after ten minutes. Then end your turn, and wait until the user says that they approved it. Never show the `claim`.
+Give the user the six-digit code from the answer, and tell them to open the request under **Waiting for you** in Hilait, type the code, choose the machines and approve. The request expires after ten minutes. Then end your turn, and wait until the user says that they approved it. Never show the `claim`.
 
 ## 2. Save the token
 
@@ -31,7 +31,7 @@ Ignore the `setups` in the answer: they are for a Hilait entry without this plug
 
 ## 3. Load it
 
-Ask the user to type `/reload-plugins`. If the machine tools do not appear, ask them to restart Claude Code with `claude --continue`. Then call `connections` and tell the user which machines you see. An empty list is not an error: the user can turn on machines in Hilait under **Settings → Agent Access → Allowed connections**.
+Ask the user to type `/reload-plugins`. If the machine tools do not appear, ask them to restart Claude Code with `claude --continue`. Then call `connections` and tell the user which machines you see. An empty list is not an error: the user can turn on machines in Hilait under **Agents**, on the page of the agent.
 
 ## If the tools are missing
 

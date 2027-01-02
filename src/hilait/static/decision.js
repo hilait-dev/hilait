@@ -33,7 +33,7 @@
       ...state.grants.filter(item => item.state === 'Pending').map(item => entry('access', item.access, item.requestedUtc, item, '/approve/' + item.access)),
       ...state.sudoRequests.map(item => entry('sudo', item.id, item.requestedUtc, item, '/approve/sudo/' + item.id)),
       ...state.secretRequests.map(item => entry('secret', item.id, item.requestedUtc, item, '/approve/secret/' + item.id)),
-      ...state.tokenRequests.map(item => entry('agent', item.id, item.created_utc, item, '/#settings=agents')),
+      ...state.tokenRequests.map(item => entry('agent', item.id, item.created_utc, item, '/#agent=' + item.id)),
     ].sort((a, b) => a.since.localeCompare(b.since));
   }
   function asked(since) {
@@ -236,5 +236,5 @@
     everything = reading(panel, body, strip, more, status, paintApprove);
     return update;
   }
-  window.HilaitRequests = {waiting, asked, show, add, write, name, target, sudoLine};
+  window.HilaitRequests = {waiting, asked, show, add, write, name, target, sentence, sudoLine};
 })();

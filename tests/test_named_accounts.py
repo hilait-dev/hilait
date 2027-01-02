@@ -100,7 +100,5 @@ async def test_an_account_that_asks_for_confirmation_does_so_without_a_name_too(
     grant = await runtime.agents.request(agent, "studio", PURPOSE)
     assert grant.extra_checks and grant.used_default and grant.account == "renderer"
     assert (await client.post(f"/api/grants/{grant.id}/approve", json={})).status_code == 400
-    assert (await client.post(f"/api/grants/{grant.id}/approve", json={"elevated_confirmed": True})).status_code == 403
-    standing = await client.post("/api/authorizations", json=dict(agent_id=agent["id"], profile_id="studio", elevated_confirmed=True, permanent=True))
-    assert standing.status_code == 403
+    assert (await client.post(f"/api/grants/{grant.id}/approve", json={"elevated_confirmed": True, "permanent": True})).status_code == 403
     assert grant.state == "Pending" and not runtime.agents.active_authorizations()

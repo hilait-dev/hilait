@@ -102,7 +102,7 @@ async def test_agent_token_request_sends_notification_without_claim(tmp_path, mo
     payload = sent[0]
     assert payload["topic"] == "hilait-private"
     assert "Claude test" in payload["title"] and reason in payload["message"]
-    assert payload["actions"] == [{"action": "view", "label": "Review in Agent Access",
-                                   "url": "https://hilait.example/#settings=agents"}]
+    assert payload["actions"] == [{"action": "view", "label": "Open the request",
+                                   "url": "https://hilait.example/#agent=" + response.json()["id"]}]
     assert response.json()["claim"] not in str(payload) and response.json()["code"] not in str(payload)
     assert any(record["kind"] == "notification_sent" for record in runtime.audit.records())

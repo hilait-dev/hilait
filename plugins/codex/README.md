@@ -26,7 +26,7 @@ codex plugin add hilait@hilait
 1. Start Codex with `codex -a on-request`, so that it may ask you before it changes its own settings. Type `$hilait:connect`.
 2. Give Codex the address of your Hilait server, such as `https://hilait.example.com/mcp`.
 3. Close Codex and open the conversation again, in a terminal with `codex resume --last -a on-request`. Say "go on".
-4. Codex gives you a six-digit code. In Hilait, open **Settings → Agent Access**, choose the machines, type the code and approve it with your passkey. Tell Codex that you approved it.
+4. Codex gives you a six-digit code. In Hilait, open the request under **Waiting for you**, type the code, choose the machines and approve it with your passkey. Tell Codex that you approved it.
 5. Close and open Codex once more, and say "go on". Codex lists the machines that it may ask for.
 
 ## Examples
@@ -59,7 +59,7 @@ codex plugin remove hilait@hilait
 codex mcp remove hilait
 ```
 
-The second command removes the address and the token. Then delete the agent in Hilait under **Settings → Agent Access**.
+The second command removes the address and the token. Then remove the agent in Hilait under **Agents**.
 
 ## Help
 

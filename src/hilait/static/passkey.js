@@ -19,8 +19,6 @@
     if ((match = path.match(/^\/api\/sudo\/([^/]+)\/decide$/))) return body?.approved ? {action: 'sudo_approve', target: id(match[1])} : null;
     if (path === '/api/secrets') return {action: 'secret_save', target: String(body?.id || 'new')};
     if ((match = path.match(/^\/api\/secret-requests\/([^/]+)\/decide$/))) return body?.approved ? {action: 'secret_use', target: `${id(match[1])}/${body.scope}`} : null;
-    if (path === '/api/authorizations') return {action: 'authorization_create', target: `${body?.agent_id || ''}/${body?.profile_id || ''}/${body?.privilege || ''}`};
-    if ((match = path.match(/^\/api\/authorizations\/([^/]+)\/extend$/))) return {action: 'authorization_extend', target: id(match[1])};
     if ((match = path.match(/^\/api\/agent-enrollment\/([^/]+)\/approve$/))) return {action: 'agent_token_approve', target: id(match[1]), code: body?.code};
     if (path === '/api/update') return {action: 'hilait_update', target: String(body?.version || '')};
     if ((match = path.match(/^\/api\/sessions\/([^/]+)\/sudo-password$/))) return {action: 'sudo_password', target: id(match[1])};

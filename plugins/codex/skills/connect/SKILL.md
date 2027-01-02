@@ -35,7 +35,7 @@ Then ask the user to close Codex and open it again in this conversation (in a te
 
 Call `request_agent_token`. As the name, use "Codex on" and the name of this computer. As the reason, say in 20 to 1000 characters what the user wants to use you for.
 
-Give the user the six-digit code from the answer. Tell them to open **Settings → Agent Access** in Hilait, choose the machines, type the code and approve. The request expires after ten minutes. Then end your turn, and wait until the user says that they approved it. Never show the `claim`.
+Give the user the six-digit code from the answer. Tell them to open the request under **Waiting for you** in Hilait, type the code, choose the machines and approve. The request expires after ten minutes. Then end your turn, and wait until the user says that they approved it. Never show the `claim`.
 
 ## 3. Save the token
 
@@ -47,7 +47,7 @@ http_headers = { "Authorization" = "Bearer TOKEN" }
 
 The token works like a password. Do not repeat it to the user, and do not write it anywhere else. If the conversation was closed before you saved it, the token is gone: request a new one.
 
-Ask the user to close and open Codex once more, and to say "go on". Then call `connections` and tell the user which machines you see. An empty list is not an error: the user can turn on machines in Hilait under **Settings → Agent Access → Allowed connections**.
+Ask the user to close and open Codex once more, and to say "go on". Then call `connections` and tell the user which machines you see. An empty list is not an error: the user can turn on machines in Hilait under **Agents**, on the page of the agent.
 
 ## If the token was revoked
 

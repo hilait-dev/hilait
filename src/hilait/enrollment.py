@@ -15,6 +15,7 @@ import time
 import uuid
 from collections import defaultdict, deque
 
+from .accounts import FieldError
 from .storage import Audit, Store, utc_now
 from .visible import visible
 
@@ -120,10 +121,9 @@ class AgentEnrollment:
                 raise ValueError("Pending token request not found.")
             digits = "".join(str(code).split())
             if not re.fullmatch(r"[0-9]{6}", digits):
-                raise ValueError("Type the six-digit code your agent gave you.")
+                raise FieldError("code", "Enter the code with six digits that the agent gave you.")
             if not secrets.compare_digest(item.get("code", ""), digits):
-                raise ValueError("That code does not belong to this request. Check the code your agent gave you, "
-                                 "and that you are approving the right request.")
+                raise FieldError("code", "This is not the code of this agent. Check it and type it again.")
 
     def decide(self, request_id: str, approved: bool, token: str | None = None) -> dict:
         with self.lock:

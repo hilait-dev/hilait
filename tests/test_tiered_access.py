@@ -37,33 +37,6 @@ def test_authorizations_state_only_exposes_current_access(tmp_path, unlock):
 
 
 @pytest.mark.asyncio
-async def test_making_elevated_authorization_permanent_requires_confirmation(tmp_path, unlock):
-    app = create_app(tmp_path)
-    runtime = app.state.runtime
-    headers = {"Authorization": "Bearer " + unlock(runtime)}
-    agent, _ = runtime.store.create_agent("Elevated extension agent")
-    profile = {"id": "elevated-host", "name": "Elevated host", "host": "localhost", "port": 22,
-               "username": "viewer", "platform": "unix", "access_mode": "tiered",
-               "elevated_username": "operator", "allowed_agent_ids": [agent["id"]],
-               "elevated_allowed_agent_ids": [agent["id"]]}
-    runtime.store.save_profiles([profile])
-    authorization = runtime.agents.create_authorization(agent["id"], profile["id"], 1,
-                                                         privilege="elevated")
-
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        endpoint = f"/api/authorizations/{authorization['id']}/extend"
-        denied = await client.post(endpoint, headers=headers, json={"permanent": True})
-        assert denied.status_code == 400
-        assert runtime.agents.active_authorization(agent["id"], profile["id"], "elevated")["permanent"] is False
-
-        approved = await client.post(endpoint, headers=headers,
-                                     json={"permanent": True, "elevated_confirmed": True})
-        assert approved.status_code == 200, approved.text
-        assert approved.json()["permanent"] is True
-        assert approved.json()["expires_utc"] is None
-
-
-@pytest.mark.asyncio
 async def test_each_account_signs_in_with_its_own_login(tmp_path, unlock, monkeypatch):
     runtime = create_app(tmp_path / "data").state.runtime
     unlock(runtime)
@@ -129,14 +102,7 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
         normal_grant = runtime.agents.grants[normal.json()["access"]]
         with pytest.raises(PermissionError, match="No sudo password is saved"):
             await _sudo(runtime, normal_grant, "id", "Check my privileges")
-        unconfirmed = await client.post("/api/authorizations", headers=headers, json={
-            "agent_id": agent["id"], "profile_id": profile["id"], "privilege": "elevated",
-            "permanent": True})
-        assert unconfirmed.status_code == 400
-        confirmed = await client.post("/api/authorizations", headers=headers, json={
-            "agent_id": agent["id"], "profile_id": profile["id"], "privilege": "elevated",
-            "elevated_confirmed": True, "permanent": True})
-        assert confirmed.status_code == 200, confirmed.text
+        runtime.agents.create_authorization(agent["id"], profile["id"], None, permanent=True, privilege="elevated")
         assert runtime.agents.active_authorization(agent["id"], profile["id"], "normal") is None
         assert runtime.agents.active_authorization(agent["id"], profile["id"], "elevated") is not None
         saved = runtime.store.profile(profile["id"])

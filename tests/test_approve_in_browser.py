@@ -256,8 +256,10 @@ async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
             await page.click("Machines · Waiting for you: 2")
         await page.sees("Waiting for you Open a request to read it. Then approve or deny.", "Codex wants to use web-01", "A new agent named Gemini CLI wants to connect", "Asked just now")
         await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
-        await page.sees("I look after the backups of the example website.")
-        await page.click("Close", "#modal")
+        await page.sees("I look after the backups of the example website.", "Code that the agent gave you")
+        if screen == "phone":
+            await page.click("Agents", "#page")
+            await page.click("Machines", "#page")
         await page.click("Codex wants to use web-01", "#waiting")
         await page.click("Close")
         await page.sees("Codex wants to use web-01", "Waiting for you")
@@ -792,27 +794,21 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
         await page.sees(STOPPED)
         assert [item["profile_id"] for item in runtime.agents.active_authorizations()] == ["backup"]
 
-        await page.click("Settings")
-        await page.click("Authorizations")
-        await page.click("Revoke", "#authorization-list")
-        await page.click("Revoke access")
-        await page.sees("No active authorizations.")
-        assert runtime.agents.active_authorizations() == []
-        await page.click("Agent Access")
-        await page.click("Reject", "#modal")
-        await page.click("Reject request")
-        await page.until("!document.querySelector('[data-token-request]') && document.querySelectorAll('[data-agent]').length === 2")
+        await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
+        await page.until("[...document.querySelectorAll('#page form:not(.hidden) .primary')].every(b => b.disabled)")
+        await page.click("Deny", "#page")
+        await page.sees("Without asking: backup-01, until")
         assert runtime.enrollment.pending() == []
-        await page.click("Revoke token", "#modal [data-agent]:last-of-type")
-        await page.sees("This also ends the agent’s active access.")
-        await page.click("Revoke token", "#modal .actions")
-        await page.sees("· revoked")
-        await page.click("Delete agent access", "#modal [data-agent]:last-of-type")
-        await page.sees("Recorded logs remain.")
-        await page.click("Delete agent access", "#modal .actions")
-        await page.until("document.querySelectorAll('[data-agent]').length === 1")
-        assert len(runtime.store.agents()) == 1
-        assert await page.js("[...document.querySelectorAll('#modal .primary')].every(b => b.disabled)")
+        await page.click("Codex", "#agents-page")
+        await page.click("Revoke", "#page")
+        await page.until("!document.querySelector('#page form .card')")
+        assert runtime.agents.active_authorizations() == []
+        assert await page.js("document.querySelector('#page form:not(.hidden) .primary').disabled"), "Save can also give access"
+        await page.click("Remove Codex", "#page")
+        await page.sees("Remove Codex? × It is stopped everywhere and cannot connect again without a new code. The log stays.")
+        await page.click("Remove Codex", "#modal")
+        await page.until("document.querySelectorAll('#agents-page .card').length === 1")
+        assert [agent["name"] for agent in runtime.store.agents()] == ["Claude Code"]
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
@@ -878,63 +874,22 @@ async def test_a_stop_without_an_answer_is_sent_until_it_happened(tmp_path, scre
 async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_path, first):
     async with world(tmp_path, "phone") as (hilait, page):
         runtime = hilait.app.state.runtime
-        await page.click("Settings")
-        await page.click("Agent Access")
-        await page.click("Delete agent access", "#modal [data-agent]:last-of-type")
+        await page.click("Agents")
+        await page.click("Codex", "#agents-page")
+        await page.click("Remove Codex", "#page")
         hilait.wire.cut()
-        await page.click("Delete agent access", "#modal .actions")
-        await page.sees("Hilait did not answer, so this may not have happened. Press Delete agent access again.", seconds=14)
+        await page.click("Remove Codex", "#modal")
+        await page.sees("Hilait did not answer, so this may not have happened. Press Remove Codex again.", seconds=14)
         # The first press arrived after all. The owner presses again and is refused, or the page sees it before that.
         # Both ways, the page shows what is true.
         runtime.store.write("agents.json", runtime.store.agents()[:1])
         hilait.wire.repair()
         if first == "press":
             hilait.wire.cut_live()  # without news from Hilait, the page cannot be faster than the press
-            await page.click("Delete agent access", "#modal .actions")
-        await page.until("document.querySelectorAll('[data-agent]').length === 1")
+            await page.click("Remove Codex", "#modal")
+        await page.until("document.querySelectorAll('#agents-page .card').length === 1")
         assert len(runtime.store.agents()) == 1
         assert "did not answer" not in await page.text()
-
-
-# The message for the agent comes a second late, or not at all.
-SLOW = """window.messages = {wanted: 0, late: %s}; const real = window.fetch;
-  window.fetch = async (path, ...rest) => {
-    if (path !== '/api/agent-setup-messages') return real(path, ...rest);
-    messages.wanted++;
-    if (!messages.late) throw new TypeError('Failed to fetch');
-    await new Promise(done => setTimeout(done, messages.late));
-    return real(path, ...rest);
-  }"""
-PLACES = """[...document.querySelectorAll('#modal [data-agent] button')].map(button => {
-  const box = button.getBoundingClientRect(); return [button.innerText, box.left, box.top, box.width, box.height]; })"""
-OPEN_AGENTS = f"(document.querySelector('#open-settings').click(), document.querySelector('[data-tab=agents]').click(), {PLACES})"
-
-
-@pytest.mark.parametrize("screen", ["phone", "computer"])
-@pytest.mark.parametrize("late", [1000, 0], ids=["slow", "failed"])
-async def test_agent_access_does_not_move_after_it_is_drawn(tmp_path, screen, late):
-    async with world(tmp_path, screen, check=False) as (hilait, page):
-        await page.send("Page.addScriptToEvaluateOnNewDocument", source=SLOW % late)
-        await page.open(hilait.url)
-        await page.until("document.querySelector('#open-settings')?.getClientRects().length && !!document.querySelector('.machine')")
-        drawn = await page.js(OPEN_AGENTS)
-        assert [place[0] for place in drawn] == ["Allowed connections", "Revoke token", "Delete agent access"] * 2
-        if late:
-            await page.sees("Please connect yourself to my Hilait server.")
-        await asyncio.sleep(1.5)
-        assert await page.js(PLACES) == drawn
-        if late:
-            return
-        # It failed: the page says so and the buttons are there. The next time it is opened, it has the message.
-        await page.sees("No connection to Hilait. Trying again…")
-        await page.js("messages.late = 1")
-        await page.click("Secrets", "#modal")
-        await page.click("Agent Access", "#modal")
-        await page.until("messages.wanted > 2")
-        await asyncio.sleep(0.5)
-        await page.click("Secrets", "#modal")
-        await page.click("Agent Access", "#modal")
-        await page.sees("Please connect yourself to my Hilait server.")
 
 
 SECRET_BOXES = {  # where to go, the boxes there, and one that is not secret
@@ -1258,9 +1213,6 @@ async def test_what_can_also_give_access_waits_for_the_connection(tmp_path):
         for tab, form in (("Passkeys", "#passkey-policy-form"), ("Notifications", "#ntfy-form"), ("Activity review", "#review-form")):
             await page.click(tab, "#modal")
             await page.until(f"[...document.querySelectorAll('{form} .primary')].length && [...document.querySelectorAll('{form} .primary')].every(b => b.disabled)")
-        await page.click("Agent Access", "#modal")
-        await page.click("Allowed connections", "#modal")
-        await page.until("document.querySelector('#permissions-form .primary')?.disabled")
 
 
 async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp_path):

@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 from hilait.agents import login_profile  # noqa: E402
 from hilait.encoding import b64url  # noqa: E402
+from hilait.storage import utc_now  # noqa: E402
 from machines import allow_all, change_account, with_accounts  # noqa: E402
 from soft_authenticator import SoftAuthenticator, set_up  # noqa: E402
 
@@ -267,6 +268,37 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
             await page.sees("I look after the backups")
             await take("new-agent")
+            await page.type("#page form:not(.hidden) [name=code]", "000000")
+            await page.click("backup-01 · deploy", "#page")
+            await page.click("Approve", "#page")
+            await page.sees("This is not the code of this agent.")
+            await take("new-agent-wrong-code")
+            await page.click("Agents", "#page")
+            runtime.agents.create_authorization(store.agents()[1]["id"], "backup-01", None, permanent=True, privilege="admin")
+            runtime.agents_seen[store.agents()[1]["id"]] = utc_now()
+            runtime.agents._notify({"type": "agent_seen", "agent": store.agents()[1]["id"], "utc": utc_now()})
+            await page.sees("Without asking: the account admin on backup-01, until you revoke it", "Last here just now")
+            await take("agents")
+            await page.click("Codex", "#page")
+            await page.sees("May use without asking")
+            await take("agent")
+            await page.click("Agents", "#page")
+            await page.click("Connect an agent")
+            await page.sees("Please connect yourself to my Hilait server.")
+            await take("connect-agent")
+            agents, requests = store.agents(), dict(runtime.enrollment.requests)
+            store.write("agents.json", [])
+            runtime.enrollment.requests.clear()
+            await page.open(f"{hilait.url}/#settings=agents")
+            await page.sees("Connect your first agent")
+            await take("agents-first")
+            await page.open(f"{hilait.url}/#agent={next(iter(requests))}")
+            await page.sees("This request is over")
+            await take("new-agent-over")
+            store.write("agents.json", agents)
+            runtime.enrollment.requests.update(requests)
+            await page.open(hilait.url)
+            await page.click("Settings")
             await page.click("Secrets", "#modal")
             await page.sees("Read each command before you approve it.")
             await take("settings-secrets")

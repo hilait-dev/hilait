@@ -1,7 +1,7 @@
 {
   "name": "hilait",
   "displayName": "Hilait",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Connect Claude Code to your own Hilait server, which asks you before an agent gets SSH access to a machine",
   "author": { "name": "Hilait", "url": "https://hilait.org" },
   "homepage": "https://hilait.org",

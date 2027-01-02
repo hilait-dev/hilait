@@ -57,7 +57,7 @@ a { color: var(--accent); }
 .brand strong { font-size: 21px; font-weight: 700; letter-spacing: -.03em; }
 .brand .brand-action { margin-left: auto; }
 .icon-row { display: flex; gap: 7px; }
-.icon-row .icon { flex: 1; }
+.icon-row .icon { flex: 1; min-width: 0; }
 .search-label { margin-top: 18px; }
 .search-label input { width: 100%; }
 .eyebrow, .sessions-pane h2 { margin: 18px 8px 8px; color: var(--subtle); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
@@ -165,8 +165,6 @@ body.modal-open { overflow: hidden; }
 .settings-nav button.active { color: var(--accent); background: var(--accent-soft); font-weight: 650; }
 #settings-content { min-width: 0; }
 #settings-content > p:first-child { margin-top: 0; }
-.authorization-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-top: 18px; }
-.authorization-filter-count { margin: 12px 0 8px; font-size: 12px; }
 .settings-heading { margin: 1px 0 13px !important; font-size: var(--text-md) !important; }
 #settings-content > * + .settings-heading { margin-top: 28px !important; padding-top: 18px; border-top: 1px solid var(--line); }
 .theme-options { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -196,12 +194,6 @@ body.modal-open { overflow: hidden; }
 .setting-row p { margin: 7px 0 0; }
 .setting-row .actions { margin-top: 12px; justify-content: flex-start; }
 .setting-row code { display: inline-block; margin-top: 9px; padding: 7px 9px; border: 1px solid var(--line); border-radius: var(--radius-sm); color: var(--text); overflow-wrap: anywhere; }
-.token-request { border-left: 3px solid var(--accent); }
-.token-request .caution { padding: 12px; color: var(--warning); background: var(--warning-soft); border-radius: 8px; font-size: 13px; }
-.token-code { margin-top: 14px; }
-.token-code input { max-width: 180px; font-family: var(--font-mono); font-size: 18px; letter-spacing: 0.15em; }
-.token-machine-choices { margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); max-height: 220px; overflow: auto; }
-.token-machine-choices .setting-row { margin: 6px 0 0; padding: 8px 10px; }
 .setting-row.check { display: flex; }
 .log-row { cursor: pointer; }
 .log-row:hover { background: var(--surface-soft); }
@@ -375,7 +367,6 @@ body.modal-open { overflow: hidden; }
   .settings-nav button { flex: none; width: auto; min-height: var(--control-sm); padding: 6px 12px; white-space: nowrap; border: 1px solid var(--line); border-radius: 999px; }
   .settings-nav button.active { border-color: var(--accent); }
   .form-grid { grid-template-columns: 1fr; }
-  .authorization-filters { grid-template-columns: 1fr; }
   .form-grid .full { grid-column: 1; }
   .theme-options { grid-template-columns: 1fr; }
   .theme-options button { min-height: 62px; }
@@ -678,8 +669,7 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 }
 
 .config-alternative li code { overflow-wrap: anywhere; color: var(--text); }
-#agent-message-text { max-height: 340px; word-break: normal; overflow-wrap: anywhere; }
-.connect-agent label { margin-top: 12px; }
+#agent-message { height: 220px; margin: 6px 0 12px; word-break: normal; overflow-wrap: anywhere; }
 
 /* Secrets */
 .masked { -webkit-text-security: disc; font-family: var(--font-mono); resize: vertical; }
@@ -690,12 +680,12 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 #secret-use-form { display: grid; gap: 14px; margin-top: 14px; }
 #modal > .eyebrow { padding: 0; }
 
-#modal-title,.authorization-row,.request-row,.log-row {overflow-wrap:anywhere;}
+#modal-title,.request-row,.log-row {overflow-wrap:anywhere;}
 
 /* A page in the main pane: one machine, and the forms. */
 .page { height: 100%; overflow: auto; padding: 14px 22px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overflow-wrap: anywhere; }
 .page > * { max-width: 560px; margin: 0 auto; }
-.page > #machine-page { max-width: 760px; }
+.page > :is(#machine-page, #agents-page, .wide) { max-width: 760px; }
 .page h1 { margin: 0; font-size: var(--text-2xl); font-weight: 650; line-height: 1.25; letter-spacing: -.025em; outline: none; }
 .page h2 { margin: 28px 0 8px; font-size: 15px; font-weight: 650; }
 .page-form > h1 { margin-bottom: 20px; }
@@ -704,6 +694,15 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .page-top h1, .page-field { min-width: 0; }
 .page-note { margin: 12px 0 0; padding: 12px; color: var(--accent); background: var(--accent-soft); border-radius: var(--radius); font-size: 14px; }
 .page .card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.page button.card { width: 100%; height: auto; text-align: left; white-space: normal; font-weight: 400; }
+button.card::after { content: "›"; color: var(--muted); font-size: 18px; }
+#agents-page .page-top { margin-bottom: 20px; }
+#agents-page > p { margin: 8px 0 16px; font-size: 14px; }
+.page .reason { margin: 0; font-size: 14px; }
+.page .hint { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.code-field input { display: block; max-width: 220px; font-family: var(--font-mono); font-size: 22px; font-weight: 650; letter-spacing: .2em; }
+.page .config-alternative { margin-top: 12px; }
+.asked-before .waiting-request { margin-top: 8px; }
 .card > div { flex: 1 1 200px; min-width: 0; }
 .card.long > div { flex-basis: 100%; }
 .card strong { display: block; font-size: 15px; font-weight: 650; }

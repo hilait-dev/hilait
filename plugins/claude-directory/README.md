@@ -37,4 +37,4 @@ The address and the token are in Claude Code's settings file on your computer (`
 
 `claude mcp list` shows whether Claude Code reaches your server. More help is in the [documentation](https://hilait.org/docs/), and you can [report a problem](https://github.com/hilait-dev/hilait/issues).
 
-Uninstalling the plugin does not remove the server entry. To remove it, run `claude mcp remove --scope user hilait`, and delete the agent in Hilait under **Settings → Agent Access**.
+Uninstalling the plugin does not remove the server entry. To remove it, run `claude mcp remove --scope user hilait`, and remove the agent in Hilait under **Agents**.

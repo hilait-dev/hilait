@@ -1,7 +1,7 @@
 {
   "name": "hilait",
   "displayName": "Hilait",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Work on your machines over SSH through your own Hilait server, with your approval for every session",
   "author": { "name": "Hilait", "url": "https://hilait.org" },
   "homepage": "https://hilait.org",

@@ -22,7 +22,7 @@ from .storage import atomic_json
 
 CODE_INSTRUCTION = (
     "Tell your user this six-digit code now, in your reply, before calling anything else: they must type it in "
-    "Hilait under Settings → Agent Access to approve you. Give it only to your user. Then call agent_token_status; "
+    "Hilait under Agents to approve you. Give it only to your user. Then call agent_token_status; "
     "if it is still Pending, let your user know you are waiting. The request expires after 10 minutes.")
 
 

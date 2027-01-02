@@ -18,7 +18,7 @@ Then start Claude Code and type:
 /hilait:connect
 ```
 
-Claude gives you a six-digit code. In Hilait, open **Settings → Agent Access**, choose the machines, type the code and approve it with your passkey. Tell Claude that you approved it, and type `/reload-plugins` when it asks you to.
+Claude gives you a six-digit code. In Hilait, open the request under **Waiting for you**, type the code, choose the machines and approve it with your passkey. Tell Claude that you approved it, and type `/reload-plugins` when it asks you to.
 
 If you connected Claude Code to Hilait before, remove that entry: `claude mcp remove --scope user hilait`.
 
@@ -48,4 +48,4 @@ The address is in Claude Code's settings. The token is in Claude Code's credenti
 claude plugin uninstall hilait@hilait
 ```
 
-Then delete the agent in Hilait under **Settings → Agent Access**.
+Then remove the agent in Hilait under **Agents**.

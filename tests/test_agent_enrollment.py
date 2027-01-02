@@ -37,7 +37,7 @@ async def test_agent_enrollment_requires_unlocked_hilait_and_private_claim(tmp_p
         assert (await client.post(status_url, json={"claim": item["claim"]})).json()["state"] == "Pending"
         assert (await client.post(f"/api/agent-enrollment/{item['id']}/approve",
                                   headers={"Authorization": "Bearer not-a-session"},
-                                  json={"connection_ids": ["one"]})).status_code == 401
+                                  json={"accounts": {"one": ["legacy"]}})).status_code == 401
         # The six-digit code goes only to the agent; the owner never sees it in Hilait.
         assert len(item["code"]) == 6 and item["code"].isdigit()
         state = (await client.get("/api/state", headers=admin)).json()
@@ -46,12 +46,17 @@ async def test_agent_enrollment_requires_unlocked_hilait_and_private_claim(tmp_p
         other = (await client.post("/api/agent-enrollment", json=request)).json()
         assert other["code"] != item["code"]
         for code in (None, "", "12345", other["code"]):  # another request's code does not approve this one
-            assert (await client.post(approve, headers=admin, json={"connection_ids": ["one"], "code": code})).status_code == 400
+            assert (await client.post(approve, headers=admin, json={"accounts": {"one": ["legacy"]}, "code": code})).status_code == 400
             challenge = await client.post("/api/passkeys/challenge", headers={**admin, "Origin": ORIGIN},
                                           json={"action": "agent_token_approve", "target": item["id"], "code": code})
             assert challenge.status_code == 400
+            assert challenge.json()["field"] == "code"
+            assert challenge.json()["error"] == ("This is not the code of this agent. Check it and type it again." if code == other["code"] else
+                                                 "Enter the code with six digits that the agent gave you.")
+        for accounts in ({"three": ["legacy"]}, {"one": ["another"]}, {"one": "legacy"}, ["one"], {"one": [None]}):
+            assert (await client.post(approve, headers=admin, json={"accounts": accounts, "code": item["code"]})).status_code == 400
         # The right code still needs the passkey, although approvals are set to never ask.
-        body = {"connection_ids": ["one"], "code": f"{item['code'][:3]} {item['code'][3:]}"}
+        body = {"accounts": {"one": ["legacy"]}, "code": f"{item['code'][:3]} {item['code'][3:]}"}
         assert (await client.post(approve, headers=admin, json=body)).status_code == 403
         assert len(runtime.store.agents()) == 0
         body |= await confirmed(client, admin, runtime.authenticator, "agent_token_approve", item["id"], code=item["code"])
@@ -70,7 +75,7 @@ async def test_agent_enrollment_requires_unlocked_hilait_and_private_claim(tmp_p
         assert [entry["id"] for entry in visible] == ["one"]
         assert "host" not in visible[0] and "username" not in visible[0]
         assert (await client.post(f"/api/agent-enrollment/{item['id']}/approve", headers=admin,
-                                  json={"connection_ids": []})).status_code == 400
+                                  json={"accounts": {}})).status_code == 400
 
 
 @pytest.mark.asyncio
@@ -91,7 +96,7 @@ async def test_agent_enrollment_denial_and_expiry(tmp_path, unlock, monkeypatch)
         assert (await client.post(f"/api/agent-enrollment/{second['id']}/status",
                                   json={"claim": second["claim"]})).json()["state"] == "Expired"
         assert (await client.post(f"/api/agent-enrollment/{second['id']}/approve", headers=admin,
-                                  json={"connection_ids": []})).status_code == 400
+                                  json={"accounts": {}})).status_code == 400
 
 
 async def test_approved_token_is_erased_after_an_hour(tmp_path, unlock, monkeypatch):
@@ -150,7 +155,7 @@ def test_mcp_bootstrap_stores_token_without_exposing_it_to_agent(tmp_path, unloc
             "action": "agent_token_approve", "target": requested["id"], "code": requested["code"]}).json()
         approved = client.post(f"/api/agent-enrollment/{requested['id']}/approve",
                                headers=headers,
-                               json={"connection_ids": ["machine"], "code": requested["code"],
+                               json={"accounts": {"machine": ["legacy"]}, "code": requested["code"],
                                      "passkey": app.state.runtime.authenticator.get(challenge["options"])})
         assert approved.status_code == 200
         claimed = call("agent_token_status")

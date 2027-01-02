@@ -149,21 +149,6 @@ def test_the_activity_log_shows_a_refused_command():
     assert label == "Refused by Hilait · id ; : [U+FF03] <b>note"
 
 
-def test_a_token_request_explains_the_codes_directly_below_the_reason():
-    app = (STATIC / "app.js").read_text(encoding="utf-8")
-    row = re.search(r"requests\.map\((request=>`<div class=\"setting-row token-request\".*?)\)\.join\(''\)\}`:''\}\n", app)[1]
-    helpers = "".join(re.search(rf"^  const {name} = .*\n", app, re.M)[0] for name in ("escaped", "agentText", "cautionBelow"))
-    both = {"id": "r", "created_utc": "2027-01-01T00:00:00Z"}
-    plain, *marked = run_page_code(
-        helpers + "const state = {profiles: []}; const row = " + row + "; console.log(JSON.stringify(given.map(row)));",
-        [{**both, "name": "Nice agent", "reason": "Reads the logs."}, {**both, "name": "Nice[U+202E] agent", "reason": "Reads the logs."},
-         {**both, "name": "Nice agent", "reason": "Reads [U+2066]the logs."}])
-    assert "Hidden characters" not in plain
-    for text in marked:
-        assert f'logs.</p><p class="caution">{CAUTION.format("Reject")}</p><div class="token-machine-choices">' in text
-        assert text.count("Hidden characters") == 1
-
-
 def test_the_font_does_not_join_the_signs_of_a_command():
     """JetBrains Mono draws != and -> as one sign. `font` resets this, so it is set on the text itself."""
     alone = "font-variant-ligatures: none;"

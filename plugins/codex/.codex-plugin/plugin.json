@@ -1,6 +1,6 @@
 {
   "name": "hilait",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Connect Codex to your own Hilait server, and approve every SSH session before it starts",
   "author": {
     "name": "Hilait",
