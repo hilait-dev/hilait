@@ -28,9 +28,6 @@ async def shell(process):
             process.stdout.write('harbor-fixture\n' if args == ['hostname'] else '')
             process.exit(0 if args == ['hostname'] else 1)
             return
-        if args == ['/usr/bin/sudo', '-k', '-S', '-p', '', '-v']:
-            process.exit(0 if await process.stdin.readline() == 'fixture-sudo-secret\n' else 1)
-            return
         if args[:5] == ['/usr/bin/sudo', '-k', '-n', '/bin/sh', '-lc'] and len(args) == 6:
             mark, _, command = args[5].partition('\n')
             if 'passwordless' not in command:

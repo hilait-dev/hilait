@@ -7,7 +7,7 @@ until someone signs in. Ordinary settings (folders, retention, review thresholds
 
 from __future__ import annotations
 
-from .accounts import accounts, mark_unchecked, modern, sudo_line
+from .accounts import accounts, mark_unchecked, modern, sudo_line, sudo_uses_login
 
 import base64
 import hashlib
@@ -215,7 +215,7 @@ class Store:
         return {**profile, "accounts": [{
             **{k: v for k, v in row.items() if k not in SECRET_FIELDS and k != "old_name"},
             "has_saved_secret": bool(row.get("secret")), "has_key": bool(row.get("private_key_data")),
-            "has_saved_sudo_secret": bool(row.get("sudo_secret")), "sudo_line": sudo_line(profile, row)} for row in accounts(profile)]}
+            "has_saved_sudo_secret": bool(row.get("sudo_secret")), "sudo_uses_login": sudo_uses_login(row), "sudo_line": sudo_line(profile, row)} for row in accounts(profile)]}
 
     def profile(self, profile_id: str) -> dict:
         return next((p for p in self.profiles() if p["id"] == profile_id), None) or _missing("Connection")

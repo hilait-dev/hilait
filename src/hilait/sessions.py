@@ -300,12 +300,12 @@ class SessionManager:
             raise
         return client, channel, expected
 
-    async def examine(self, profile: dict, fingerprint: str | None = None, sudo_passwords: list[str] = (), name: bool = False) -> dict:
+    async def examine(self, profile: dict, fingerprint: str | None = None, name: bool = False) -> dict:
         """Sign in and find out what Hilait has to know (see `remote_exec.examine`). Nothing is saved or changed."""
         client, _, shown = await self._connect(profile, shell=False, fingerprint=fingerprint)
         try:
             return {"fingerprint": shown, **await asyncio.to_thread(
-                remote_exec.examine, client.get_transport(), profile["username"], sudo_passwords, name)}
+                remote_exec.examine, client.get_transport(), profile["username"], name)}
         finally:
             await asyncio.to_thread(client.close)
 

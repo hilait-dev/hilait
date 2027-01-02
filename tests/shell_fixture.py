@@ -1,6 +1,6 @@
 """Loopback SSH server that runs commands in a real shell, with a stand-in for sudo. For tests on Unix only.
 
-/usr/bin/sudo in a command is replaced by a script that behaves like sudo for -k -n, -k -n -l, -k -S and -k -S -v.
+/usr/bin/sudo in a command is replaced by a script that behaves like sudo for -k -n, -k -n -l and -k -S.
 """
 import asyncio
 import os
@@ -22,7 +22,7 @@ if [ "$2" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
 shift 4
 while IFS= read -r typed; do
   echo "$typed" >> "$(dirname "$0")/sudo-typed"
-  if [ "$typed" = right-password ]; then [ "$1" = -v ] && exit 0; AS_ROOT=yes exec "$@"; fi
+  if [ "$typed" = right-password ]; then AS_ROOT=yes exec "$@"; fi
   echo "Sorry, try again." >&2
 done
 echo "sudo: no password was provided" >&2

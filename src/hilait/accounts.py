@@ -66,6 +66,11 @@ def sudo_line(profile, row):
     return {"free": "free", "no": "asks" if row.get("sudo_secret") else "no"}.get(row.get("sudo"), "unknown")
 
 
+def sudo_uses_login(row):
+    """Whether the login password is also the one for sudo: then it is saved as the very same encrypted text."""
+    return row["auth_method"] == "password" and bool(row.get("sudo_secret")) and row["sudo_secret"] == row.get("secret")
+
+
 def allowed(item, agent_id):
     return agent_id in item["allowed_agent_ids"]
 

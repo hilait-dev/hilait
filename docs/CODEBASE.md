@@ -266,7 +266,7 @@ On the agent side, `hilait mcp` keeps its token/pending claim in
 A machine (in `connections.json`) is `{id, name, host, port, platform (unix|windows), credential_revisions
 {account id: number}, default_account?, accounts}`. An account is `{id, username, auth_method (password|key), secret (password, or
 passphrase of the key), private_key_data, private_key_info {type, fingerprint, encrypted}, sudo_secret,
-allowed_agent_ids (always a list), old_name?, unchecked?, checked_utc?, sudo? (free|no)}`. `secret`, `sudo_secret` and
+allowed_agent_ids (always a list), old_name?, unchecked?, checked_utc?, sudo? (free|no)}`. If `sudo_secret` is the very same text as `secret`, sudo uses the password of the login and follows it (`sudo_uses_login`). `secret`, `sudo_secret` and
 `private_key_data` are `Store.encrypt`ed on their own. Accounts are called by their username everywhere, also for agents.
 The `id` never changes, and is the `privilege` of grants, revisions and standing approvals. New ones are UUIDs.
 
@@ -277,20 +277,22 @@ The `id` never changes, and is the `privilege` of grants, revisions and standing
   both if they are two accounts; `AgentRuntime.named_account` then refuses and says how to ask for each. `default_account` is
   only on converted machines, and only answers requests without an account. Backups have format 4 now, which older versions refuse.
 * **Saving** (`check_and_save` in server.py) is one way for a new machine, a new or changed account, another address and **Check now**.
-  The order matters: the fingerprint, the passkey for another address or username (`guard_login`), the login, sudo and the system
+  The order matters: the fingerprint, the passkey for another address or username (`guard_login`), the login, what sudo allows and the system
   (`SessionManager.examine`, `remote_exec.examine`), and only then everything is written. A fingerprint that the owner confirmed comes
   back as `fingerprint` in the same request, and is the only one that counts for the login that follows. With
   `unchecked: true` nothing is tried, and the account gets `unchecked`. After a change, `end_access` ends sessions, requests and
   approvals of every account whose login changed, and of agents that may no longer ask.
+* **Two windows:** `check_and_save` refuses when the machines changed since it began, also while a key was read. The page sends `agents_before`, the
+  agents that it showed as saved, and only the difference to `agents` counts. So a permission that was taken away meanwhile does not come back.
 * `FieldError` is what the owner can correct in one box: 400 `{error, field}`. `read_address` reads what people paste, and never runs it.
 * `guard_login`: another address needs the step `connection_address`, also without a saved password, because agents and secrets would
   go to the other machine. Another username for an account, and an account whose address and username are saved already, need
   `account_change`. Up to 1.3.5 that was so only for accounts with "Require confirmation". The target names the new login. A 403 with `detail.step` gives the browser the action and target for one
   retry. A new login, another password or key, and removing do not ask.
-* **Sudo** is looked at after each login and at the start of each session: `sudo -k -n -l` lists what it allows, and `sudo -k -S -v`
-  checks a password. Both run nothing. `accounts.sudo_line` is what the owner reads on the page of the machine and in a request.
+* **Sudo** is looked at after each login and at the start of each session: `sudo -k -n -l` lists what it allows, and runs
+  nothing. No password goes to sudo there, not even to check it: an agent may have replaced `sudo`. So nothing says that a saved one is right. `accounts.sudo_line` is what the owner reads on the page of the machine and in a request.
 * `Store.public_profile` leaves out secrets, keys and `old_name` (adds `has_saved_secret`, `has_key`,
-  `has_saved_sudo_secret` and `sudo_line`);
+  `has_saved_sudo_secret`, `sudo_uses_login` and `sudo_line`);
   `public_profile(agent=True)` exposes only id, name, platform,
   capabilities.
 * `agents.login_profile` is the login of one account, as `SessionManager` takes it.
@@ -839,7 +841,8 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
     allowlist in `push.endpoint_allowed` (HTTPS, port 443, known hosts), so the
     subscription API cannot turn Hilait into a request proxy; payloads are always
     encrypted per device and carry no secrets. The restart notice names nothing.
-16. The saved sudo password goes only to `sudo` on the channel of a command that the owner approved (`remote_exec`), never into a terminal,
+16. A password, also the one of the login, goes to `sudo` only on the channel of a command that the owner approved (`remote_exec`), never while an
+    account is saved or checked, and never into a terminal,
     to the browser, to an agent or to the audit log.
 17. No page, API answer, agent tool, log record or exception contains the value of a saved secret. A value is used only for a command
     that the owner approved with a passkey, exactly as shown, by an allowed agent on an allowed machine.

@@ -91,30 +91,24 @@ def sudo_state(transport) -> str:
     return "free" if code == 0 and (b"NOPASSWD" in output or b"!authenticate" in output) else "no"
 
 
-def examine(transport, username: str, passwords: list[str], name: bool) -> dict:
+def examine(transport, username: str, name: bool) -> dict:
     """After a login that worked: the system, its own name if `name`, and what sudo does here.
 
-    `sudo_password` is the first of `passwords` that sudo accepts. `sudo -v` checks it and runs nothing.
+    No password is sent: `sudo` gets one only with a command that the owner approved.
     """
-    found = {"platform": "windows" if "windows" in transport.remote_version.lower() else "unix", "name": "", "sudo": None,
-             "sudo_password": None}
-
-    def ask(command: str, stdin: bytes | None = None) -> tuple[int, bytes]:
-        try:
-            return run(transport, command, stdin, EXAMINE_WAIT)[:2]
-        except (OSError, EOFError, paramiko.SSHException):  # some machines only allow a terminal
-            return -1, b""
+    found = {"platform": "windows" if "windows" in transport.remote_version.lower() else "unix", "name": "", "sudo": None}
     if name:
-        code, output = ask("hostname")
-        found["name"] = output.decode("utf-8", "replace").strip().partition("\n")[0] if code == 0 else ""
+        try:
+            code, output, _ = run(transport, "hostname", None, EXAMINE_WAIT)
+            found["name"] = output.decode("utf-8", "replace").strip().partition("\n")[0] if code == 0 else ""
+        except (OSError, EOFError, paramiko.SSHException):  # some machines only allow a terminal
+            pass
     if found["platform"] == "windows" or username == "root":
         return found
     try:
         found["sudo"] = sudo_state(transport)
     except (OSError, EOFError, paramiko.SSHException):
         pass
-    found["sudo_password"] = next((password for password in passwords if password and ask(
-        "/usr/bin/sudo -k -S -p '' -v", (password + "\n").encode())[0] == 0), None)
     return found
 
 

@@ -400,7 +400,6 @@
       await refresh().catch(() => {});
       const now = state.profiles.find(p => p.id === profile.id), account = now?.accounts.find(a => a.unchecked) || now?.accounts[0];
       if (!now) return;
-      if (error.details?.field === 'sudo_secret') { const form = accountForm(now, now.accounts.find(a => a.id === error.details.account)); form.sudoBox = true; form.refresh(); fail(form, 'sudo_secret', error.message); return; }
       show({problem: loginProblem(error, {host: now.host, name: now.name, username: account.username, key: account.auth_method === 'key'})[1].replace(' Or save it now, and check it later.', '')});
     }
   }
@@ -467,7 +466,6 @@
       return;
     }
     if (problem.offline) { fail(form, '', `Hilait did not answer, so this may not have happened. Press ${submit.textContent} again.`); return; }
-    if (details.field === 'sudo_secret') { form.sudoBox = true; form.refresh(); }
     if (details.field === 'passphrase') { form.locked = true; form.refresh(); }
     const [field, text] = loginProblem(problem, {...about, username: body.username, key: body.auth_method === 'key'});
     offerUnchecked(form, ['no_answer', 'refused', 'unknown_name'].includes(details.reason));
@@ -488,6 +486,11 @@
       if (box.dataset.drawn !== key) {
         box.dataset.drawn = key; box.classList.toggle('hidden', !items.length);
         box.replaceChildren(...items.map(item => toggleRow(visibleText(item.name), item.id, old.get(item.id) ?? form.chosen[of].includes(item.id))));
+      }
+      const now = of === 'agents' && form.allowed?.();
+      if (now) {  // what another window changed shows here too, unless it was pressed here
+        for (const item of box.querySelectorAll('input')) if (item.checked === form.chosen.agents.includes(item.value)) item.checked = now.includes(item.value);
+        form.chosen.agents = now;
       }
       const note = box.nextElementSibling;
       note.classList.toggle('hidden', Boolean(box.querySelector('input:checked'))); note.classList.toggle('caution', items.length > 0);
@@ -515,6 +518,7 @@
   function prepareLogin(form, profile, account) {
     const box = form.elements, el = selector => form.querySelector(selector); let method = account?.auth_method || 'password', known = null;
     form.chosen = {agents: account?.allowed_agent_ids || []};
+    if (account) form.allowed = () => state.profiles.find(p => p.id === profile.id)?.accounts.find(a => a.id === account.id)?.allowed_agent_ids;
     box.username.value = account?.username || ''; box.sudo.checked = Boolean(account?.has_saved_sudo_secret);
     form.refresh = () => {
       const same = account?.auth_method === method, root = box.username.value.trim() === 'root' || profile?.platform === 'windows';
@@ -524,8 +528,8 @@
       if (!box.private_key.value.trim()) form.locked = false;
       el('.key-passphrase').classList.toggle('hidden', !(form.locked || keyIsLocked(box.private_key.value)));
       el('.sudo').classList.toggle('hidden', root);
-      el('.sudo-secret').classList.toggle('hidden', !box.sudo.checked || method !== 'key' && !form.sudoBox);
-      box.sudo_secret.placeholder = account?.has_saved_sudo_secret ? KEEP : '';
+      el('.sudo-secret').classList.toggle('hidden', !box.sudo.checked);
+      box.sudo_secret.placeholder = account?.has_saved_sudo_secret && !(method === 'password' && account.sudo_uses_login) ? KEEP : method === 'password' ? 'Leave empty if it is the same password' : '';
       el('.stops-agents').classList.toggle('hidden', !account || !(box.username.value.trim() !== account.username || !same || box.secret.value || box.private_key.value || box.sudo_secret.value || box.sudo.checked !== account.has_saved_sudo_secret));
       if (account) el('.stops-agents').textContent = `This stops agents that use ${account.username} now, and they have to ask again.`;
       const here = known && state.profiles.find(p => p.host.toLowerCase() === known.host.toLowerCase() && p.port === known.port), user = box.username.value.trim(), line = el('.known-machine');
@@ -544,7 +548,7 @@
       form.about = () => ({host: known?.host || box.address.value.trim(), name: (known?.host || box.address.value.trim()).replace(/^([^.:]*[a-z][^.:]*)\..*$/i, '$1')});
     }
     form.values = () => ({address: box.address?.value, account: account?.id, username: box.username.value, auth_method: method, secret: method === 'password' ? box.secret.value : '', private_key: method === 'key' ? box.private_key.value : '', passphrase: box.passphrase.value,
-      agents: [...form.querySelectorAll('.agents input:checked')].map(item => item.value), sudo: box.sudo.checked, sudo_secret: el('.sudo-secret').classList.contains('hidden') ? '' : box.sudo_secret.value});
+      agents: [...form.querySelectorAll('.agents input:checked')].map(item => item.value), agents_before: account && form.chosen.agents, sudo: box.sudo.checked, sudo_secret: el('.sudo-secret').classList.contains('hidden') ? '' : box.sudo_secret.value});
   }
   function savedText({profile, account}) {
     const row = profile.accounts.find(a => a.id === account), names = agentNames(row.allowed_agent_ids), what = profile.accounts.length > 1 ? `The account ${row.username} on ${profile.name}` : profile.name;

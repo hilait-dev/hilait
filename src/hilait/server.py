@@ -634,8 +634,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.agents._notify({"type": "agent_token_denied"})
         return result
 
-    async def read_login(payload: dict, before: dict | None, windows: bool = False) -> tuple[dict, list[str] | None]:
-        """One account as the owner typed it, and the passwords to try for sudo (None: nothing about sudo has to be tried)."""
+    async def read_login(payload: dict, before: dict | None, windows: bool = False) -> dict:
+        """One account as the owner typed it."""
         field, store = logins.FieldError, runtime.store
         row = dict(before) if before else {"id": str(uuid.uuid4())}
         row["username"] = str(payload.get("username") or "").strip()
@@ -644,6 +644,9 @@ def create_app(root: Path | None = None) -> FastAPI:
         agents = payload.get("agents", [])
         if not isinstance(agents, list) or not set(agents) <= {a["id"] for a in store.agents() if a["active"]}:
             raise ValueError("One of these agents is no longer connected. Choose again.")
+        if before:  # only what the owner changed counts: an agent that lost its permission meanwhile does not get it back
+            shown, saved, chosen = set(map(str, payload.get("agents_before", before["allowed_agent_ids"]))), set(before["allowed_agent_ids"]), set(agents)
+            agents = saved - (shown - chosen) | (chosen - shown)
         row["allowed_agent_ids"] = sorted(agents)
         method, typed = payload.get("auth_method", "password"), {k: str(payload.get(k) or "") for k in ("secret", "private_key", "passphrase", "sudo_secret")}
         same = before and before["auth_method"] == method
@@ -672,16 +675,16 @@ def create_app(root: Path | None = None) -> FastAPI:
         row["auth_method"] = method
         if payload.get("sudo") is not True or row["username"] == "root" or windows:
             row["sudo_secret"] = None
-            return row, None
+            return row
+        # Nobody tries this password: sudo gets it only with a command that the owner approved.
         saved = before and before.get("sudo_secret")
         if typed["sudo_secret"]:
-            return row, [typed["sudo_secret"]]
-        if saved and all(row.get(k) == before.get(k) for k in ("username", "auth_method", "secret")) and not before.get("unchecked"):
-            return row, None
-        tries = [store.decrypt(row["secret"])] if method == "password" else []
-        if not (saved or tries):
+            row["sudo_secret"] = store.encrypt(typed["sudo_secret"])
+        elif method == "password" and (not saved or logins.sudo_uses_login(before)):
+            row["sudo_secret"] = row["secret"]  # the same password for both, until the owner enters another one
+        elif not saved:
             raise field("sudo_secret", "Enter the sudo password.")
-        return row, tries + ([store.decrypt(saved)] if saved else [])
+        return row
 
     def guard_login(session: str, payload: dict, profiles: list[dict], old: dict, new: dict) -> None:
         """What leads agents to another login needs the passkey: another address, another username, or a login that is saved already."""
@@ -701,8 +704,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                                              "step": {"action": action, "target": target}})
         require_passkey(session, action, target, payload)
 
-    async def check_and_save(request: Request, session: str, payload: dict, old: dict, new: dict, keys: list[str],
-                             sudo: list[str] | None, event: dict, *, check: bool = True) -> dict:
+    async def check_and_save(request: Request, session: str, payload: dict, old: dict, new: dict, keys: list[str], event: dict, *, check: bool = True) -> dict:
         """Compare the fingerprint, try the login of `keys` (one that works is enough), and save everything in one step.
 
         Nothing is saved before that. A login, also a saved one, is sent only to a machine that showed the fingerprint
@@ -710,6 +712,8 @@ def create_app(root: Path | None = None) -> FastAPI:
         """
         store, sessions, place = runtime.store, runtime.sessions, logins.endpoint(new)
         profiles, hosts = store.profiles(), store.read("known-hosts.json", {})
+        if old and old != next((p for p in profiles if p["id"] == old["id"]), None):  # `new` was made from `old`
+            raise ValueError("Something else was changed in Hilait at the same time. Try again.")
         shown, about = None, {"profile": new["id"], "connection": new["name"]}
         fingerprint = payload.get("fingerprint") or None
         if fingerprint is not None and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", str(fingerprint)):
@@ -723,9 +727,8 @@ def create_app(root: Path | None = None) -> FastAPI:
                 guard_login(session, payload, profiles, old, new)
                 for key in keys:
                     row = logins.account(new, key)
-                    tries = sudo if sudo is not None else [store.decrypt(row["sudo_secret"])] if row.get("unchecked") and row.get("sudo_secret") else []
                     try:
-                        found = await sessions.examine(login_profile(new, key), fingerprint, tries, name=by_itself)
+                        found = await sessions.examine(login_profile(new, key), fingerprint, name=by_itself)
                     except (SavedLoginUnusable, SSHConnectionError) as exc:
                         if getattr(exc, "code", "") != "login":
                             raise
@@ -738,10 +741,6 @@ def create_app(root: Path | None = None) -> FastAPI:
                     row.update(checked_utc=utc_now(), sudo=found["sudo"])
                     if found["platform"] == "windows":
                         row["sudo_secret"] = None
-                    elif tries and found["sudo_password"] is None:
-                        raise logins.FieldError("sudo_secret", f"sudo needs another password on {new['name']}. Enter it here.", account=key)
-                    elif sudo is not None:
-                        row["sudo_secret"] = store.encrypt(found["sudo_password"])
                 if shown is None:
                     raise first
             except Exception as exc:
@@ -806,20 +805,18 @@ def create_app(root: Path | None = None) -> FastAPI:
         machine = next((p for p in known if any(a["username"] == username for a in logins.accounts(p))), known[0] if known else None)
         if machine:
             return await save_account(machine["id"], {**payload, "username": username, "account": None}, request, session)
-        row, sudo = await read_login({**payload, "username": username}, None)
+        row = await read_login({**payload, "username": username}, None)
         name = logins.free_name("" if logins.is_ip(host) else host.split(".")[0], profiles)  # agents see it, so never the address
         new = {"id": str(uuid.uuid4()), "name": name, "host": host, "port": port, "platform": "unix", "credential_revisions": {}, "accounts": [row]}
-        return await save_row(request, session, payload, {}, new, row, sudo, {"host": host, "port": port})
+        return await save_row(request, session, payload, {}, new, row, {"host": host, "port": port})
 
-    async def save_row(request, session, payload, old, new, row, sudo, event, needed=True):
+    async def save_row(request, session, payload, old, new, row, event, needed=True):
         check = needed and payload.get("unchecked") is not True
         if needed and not check:
             row["unchecked"] = True
             row.pop("checked_utc", None)
             row["sudo"] = None
-            if sudo:
-                row["sudo_secret"] = runtime.store.encrypt(sudo[0])
-        saved = await check_and_save(request, session, payload, old, new, [row["id"]], sudo, event, check=check)
+        saved = await check_and_save(request, session, payload, old, new, [row["id"]], event, check=check)
         return {"profile": saved, "account": row["id"]}
 
     @app.post("/api/profiles/{profile_id}/accounts")
@@ -831,12 +828,12 @@ def create_app(root: Path | None = None) -> FastAPI:
         username = str(payload.get("username") or "").strip()
         if twin := next((a for a in logins.accounts(old) if a["username"] == username and a is not before), None):
             raise logins.FieldError("username", f"{username} on {old['name']} is already in Hilait.", machine=old["id"], account=twin["id"])
-        row, sudo = await read_login(payload, before, old.get("platform") == "windows")
+        row = await read_login(payload, before, old.get("platform") == "windows")
         new["accounts"] = [row if a["id"] == row["id"] else a for a in logins.accounts(new)] + ([] if before else [row])
         logins.validate(new["accounts"])
-        needed = (not before or sudo is not None or bool(before.get("unchecked"))
+        needed = (not before or bool(before.get("unchecked"))
                   or any(row.get(k) != before.get(k) for k in logins.CREDENTIALS - {"sudo_secret"}))
-        return await save_row(request, session, payload, old, new, row, sudo,
+        return await save_row(request, session, payload, old, new, row,
                               {"account": row["username"], "id": row["id"], "action": "edited" if before else "added"}, needed)
 
     @app.post("/api/profiles/{profile_id}/accounts/{account_id}/remove")
@@ -848,7 +845,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise ValueError("This is the last account. Remove the machine instead.")
         if old.get("default_account") == account_id:
             del new["default_account"]
-        return await check_and_save(request, session, payload, old, new, [], None,
+        return await check_and_save(request, session, payload, old, new, [],
                                     {"account": row["username"], "id": account_id, "action": "deleted"}, check=False)
 
     @app.post("/api/profiles/{profile_id}/address")
@@ -863,7 +860,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         if not check:
             for row in new["accounts"]:
                 row["unchecked"] = True
-        return {"profile": await check_and_save(request, session, payload, old, new, [a["id"] for a in new["accounts"]], None,
+        return {"profile": await check_and_save(request, session, payload, old, new, [a["id"] for a in new["accounts"]],
                                                 {"fields": ["address"], "host": host, "port": port}, check=check)}
 
     @app.post("/api/profiles/{profile_id}/name", dependencies=[Depends(admin)])
@@ -889,7 +886,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         new = json.loads(json.dumps(old))
         rows = logins.accounts(new)
         keys = [row["id"] for row in rows if row.get("unchecked")] or [old.get("default_account") or rows[0]["id"]]
-        return await check_and_save(request, session, payload, old, new, keys, None, {"kind": "connection_checked"})
+        return await check_and_save(request, session, payload, old, new, keys, {"kind": "connection_checked"})
 
     @app.delete("/api/profiles/{profile_id}", dependencies=[Depends(admin)])
     async def delete_profile(profile_id: str):

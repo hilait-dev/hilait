@@ -66,9 +66,9 @@ async def test_a_saved_password_goes_to_a_new_address_only_after_the_passkey(pag
     runtime, client, headers = page
     sent = []
 
-    async def examine(profile, fingerprint=None, sudo_passwords=(), name=False):
+    async def examine(profile, fingerprint=None, name=False):
         sent.append(profile["host"])
-        return {"fingerprint": "SHA256:" + "A" * 43, "platform": "unix", "name": "", "sudo": "no", "sudo_password": None}
+        return {"fingerprint": "SHA256:" + "A" * 43, "platform": "unix", "name": "", "sudo": "no"}
     monkeypatch.setattr(runtime.sessions, "examine", examine)
     runtime.store.write("known-hosts.json", {"[studio.example.com]:22": "SHA256:" + "A" * 43})
     move = {"address": "studio.example.com"}
@@ -88,9 +88,9 @@ async def test_another_login_for_an_account_asks_for_the_passkey(page, monkeypat
     runtime, client, headers = page
     sent = []
 
-    async def examine(profile, fingerprint=None, sudo_passwords=(), name=False):
+    async def examine(profile, fingerprint=None, name=False):
         sent.append(profile["username"])
-        return {"fingerprint": "SHA256:" + "A" * 43, "platform": "unix", "name": "", "sudo": "no", "sudo_password": None}
+        return {"fingerprint": "SHA256:" + "A" * 43, "platform": "unix", "name": "", "sudo": "no"}
     monkeypatch.setattr(runtime.sessions, "examine", examine)
     runtime.store.write("known-hosts.json", {f"[{name}]:22": "SHA256:" + "A" * 43 for name in ("localhost", "localhost.")})
     path, before = "/api/profiles" + ("/web/accounts" if by == "renamed" else ""), runtime.store.profiles()
@@ -114,3 +114,40 @@ async def test_a_new_login_and_another_password_go_without_the_passkey(page):
     for body in ({"username": "admin"}, {"account": "first", "username": "viewer", "secret": "other-password"}):
         answer = await client.post("/api/profiles/web/accounts", json={**LOGIN, **body})
         assert answer.status_code == 200, answer.text
+
+
+async def test_a_login_that_is_saved_never_gives_an_agent_its_permission_back(page, monkeypatch):
+    """The owner takes the permission away in one window while another one still shows it, or is just saving."""
+    import asyncio
+    import threading
+
+    import hilait.server as server_module
+    runtime, client, _ = page
+    codex, claude = (runtime.store.create_agent(name)[0]["id"] for name in ("Codex", "Claude Code"))
+    allowed = lambda: runtime.store.profile("web")["accounts"][0]["allowed_agent_ids"]
+    login = {"account": "first", "username": "viewer", "secret": "other-password", "unchecked": True}
+
+    async def let(agent, yes):
+        assert (await client.post(f"/api/agents/{agent}/permissions", json={"accounts": {"web": ["first"]} if yes else {}})).status_code == 200
+    await let(codex, True)
+    await let(codex, False)
+    saved = await client.post("/api/profiles/web/accounts", json={**login, "agents_before": [codex], "agents": [codex, claude]})
+    assert saved.status_code == 200 and allowed() == [claude], "only what was changed in this window counts"
+    saved = await client.post("/api/profiles/web/accounts", json={**login, "agents_before": [claude, codex], "agents": [codex]})
+    assert saved.status_code == 200 and allowed() == []
+
+    await let(codex, True)
+    began, goes_on = threading.Event(), threading.Event()
+
+    def slow(*_):
+        began.set()
+        goes_on.wait(10)
+        return {"type": "ssh-ed25519", "fingerprint": "SHA256:x", "encrypted": False}
+    monkeypatch.setattr(server_module, "describe_private_key", slow)
+    saving = asyncio.create_task(client.post("/api/profiles/web/accounts", json={
+        "account": "first", "username": "viewer", "auth_method": "key", "private_key": "sample key", "agents": [codex], "agents_before": [codex], "unchecked": True}))
+    await asyncio.to_thread(began.wait, 10)
+    await let(codex, False)
+    goes_on.set()
+    refused = await saving
+    assert refused.status_code == 400 and "Try again" in refused.text and allowed() == []

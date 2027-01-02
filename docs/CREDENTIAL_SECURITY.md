@@ -94,8 +94,9 @@ The log is not in a backup, and there is no way to export it. Exports of version
 
 Hilait refuses agent sudo requests and administrator commands with secrets unless the account has a saved sudo password. An agent can still use root or passwordless sudo directly in the terminal if the machine allows it.
 
-Hilait sends a saved sudo password only when `sudo` is certain to read it; with a passwordless rule nothing is sent. It
-is never sent to an agent, the browser or the activity log.
+The password for sudo is the one of the login, unless the owner enters another one. Hilait sends it only with a command that the
+owner approved, and only when `sudo` is certain to read it; with a passwordless rule nothing is sent. Saving or checking an account
+sends no password to `sudo`, so Hilait cannot say whether it is the right one. It is never sent to an agent, the browser or the activity log.
 
 **An agent can still steal it if it sets out to.** Managed sudo runs in the account the agent controls, where the agent
 can replace `sudo`. Give agents you do

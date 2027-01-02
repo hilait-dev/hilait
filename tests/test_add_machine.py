@@ -78,7 +78,10 @@ async def test_from_nothing_to_an_agent_that_works(owner):
     for name in ("Codex", "Claude Code"):
         await page.click(name, "#page")
     await page.click("Claude Code", "#page")  # not this one after all
+    assert "Sudo password" not in await page.text()
     await page.click("Agents may ask to use sudo")
+    await page.sees("Sudo password")
+    assert await page.js("document.querySelector('#page [name=sudo_secret]').placeholder") == "Leave empty if it is the same password"
 
     await page.click("Check and save")
     await page.sees("Is this your machine?", "web-01.example.com answered with this fingerprint.", "Your password has not been sent yet.",
@@ -90,10 +93,8 @@ async def test_from_nothing_to_an_agent_that_works(owner):
     await problem(page, "secret", "web-01 refused this username and password. Check both, then try again.")
     assert machine(hilait) is None, "nothing is saved before the login works"
     await write(page, "secret", PASSWORD)
-    await page.click("Check and save")  # the fingerprint was confirmed a moment ago
-    await problem(page, "sudo_secret", "sudo needs another password on web-01. Enter it here.")
     await write(page, "sudo_secret", SUDO)
-    await page.click("Check and save")
+    await page.click("Check and save")  # the fingerprint was confirmed a moment ago
     await page.sees("web-01 is saved. Codex can ask to use it now.", "Sudo: only after you approve each command", "Checked today at")
     assert await page.js("document.documentElement.scrollWidth <= innerWidth")
 
@@ -336,6 +337,23 @@ async def test_a_new_address_and_a_new_name(owner):
     await page.click("Save", "#modal")
     await page.until("document.querySelector('#machine-page h1').innerText === 'db-01'")
     assert store.profiles()[0]["name"] == "db-01"
+
+
+async def test_a_permission_that_another_window_takes_away_stays_away(owner):
+    hilait, page = owner
+    runtime = hilait.app.state.runtime
+    await save_first(hilait, page)
+    await page.click("Change", "#machine-page .card")
+    await page.click("Claude Code", "#page")
+    await write(page, "secret", PASSWORD)
+    chosen = "[...document.querySelectorAll('#page .agents input:checked')].map(box => box.parentElement.innerText)"
+    assert sorted(await page.js(chosen)) == ["Claude Code", "Codex"]
+    change_account(runtime.store, allowed_agent_ids=[])
+    runtime.agents._notify({"type": "profiles"})
+    await page.until(f"{chosen}.join() === 'Claude Code'")
+    assert await value(page, "secret") == PASSWORD, "and nothing that was typed is lost"
+    await page.click("Check and save")
+    await page.sees("web-01 is saved. Claude Code can ask to use it now.")
 
 
 async def test_what_sudo_can_do_is_said_where_it_counts(owner):

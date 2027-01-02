@@ -72,7 +72,28 @@ def test_warns_when_the_value_becomes_an_argument():
 def only_looked_at_sudo(world):
     """Hilait lists what sudo allows at the start of each session. That runs nothing."""
     lines = world.folder / "sudo-arguments"
-    return not lines.exists() or set(lines.read_text().splitlines()) <= {"-k -n -l", "-k -S -p  -v"}
+    return not lines.exists() or set(lines.read_text().splitlines()) <= {"-k -n -l"}
+
+
+@unix
+async def test_no_password_goes_to_sudo_without_an_approved_command(world):
+    """An agent that used the account before can have put a program of its own in the place of sudo."""
+    store, path = world.runtime.store, f"/api/profiles/{world.profile}"
+    account = lambda: store.profile(world.profile)["accounts"][0]
+
+    async def save(**fields):
+        saved = await world.call("POST", f"{path}/accounts", {"account": account()["id"], "username": "me", "secret": "", "agents": [world.agent["id"]], "sudo": True, **fields})
+        assert saved.status_code == 200, saved.text
+        row = saved.json()["profile"]["accounts"][0]
+        return store.decrypt(account()["sudo_secret"]), row["sudo_uses_login"], row["sudo_line"]
+    assert await save() == ("loopback", True, "asks"), "the password of the login, until the owner enters another one"
+    assert (await save(secret="loopback-2", unchecked=True))[:2] == ("loopback-2", True), "it follows the login"
+    assert await save(secret="loopback") == ("loopback", True, "asks")
+    assert await save(sudo_secret="only-for-sudo") == ("only-for-sudo", False, "asks")
+    assert await save(secret="loopback") == ("only-for-sudo", False, "asks"), "and this one does not"
+    change_account(store, unchecked=True)
+    assert (await world.call("POST", f"{path}/check", {})).status_code == 200
+    assert not (world.folder / "sudo-typed").exists() and only_looked_at_sudo(world)
 
 
 # ---- the whole way ------------------------------------------------------------------------------------------------
