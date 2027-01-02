@@ -52,12 +52,21 @@ class SavedLoginUnusable(ValueError):
 BANNER_TIMEOUT = 20
 
 
-def _reason(exc: BaseException, seconds: float) -> str:
+def _can_be_a_name(host: str) -> bool:
+    """False for an address such as "web..example.com", which is not even looked up."""
+    try:
+        host.encode("idna")
+    except UnicodeError:
+        return False
+    return True
+
+
+def _reason(exc: BaseException, host: str, seconds: float) -> str:
     """Why there is no SSH session. `seconds`: how long it took to find out."""
     if isinstance(exc, paramiko.AuthenticationException) or "No authentication methods" in str(exc):
         return "login"
-    # An address that cannot be a name, such as "web..example.com", is not even looked up.
-    if isinstance(exc, socket.gaierror) or isinstance(exc, UnicodeError) and "idna" in str(exc):
+    # The words of a UnicodeError differ between versions of Python, so the address itself is tried.
+    if isinstance(exc, socket.gaierror) or isinstance(exc, UnicodeError) and not _can_be_a_name(host):
         return "unknown_name"
     if isinstance(exc, OSError) and exc.filename:  # a file on this server, not the network
         return "key_file"
@@ -71,9 +80,9 @@ def _reason(exc: BaseException, seconds: float) -> str:
     return "no_answer" if isinstance(exc, (OSError, EOFError)) or "protocol banner" in str(exc) else ""
 
 
-def _connection_problem(name: str, exc: BaseException, seconds: float) -> SSHConnectionError:
+def _connection_problem(name: str, host: str, exc: BaseException, seconds: float) -> SSHConnectionError:
     # Names only: hostnames and usernames never appear in messages agents might relay.
-    reason = _reason(exc, seconds)
+    reason = _reason(exc, host, seconds)
     if isinstance(exc, paramiko.AuthenticationException):
         return SSHConnectionError(f"{name} rejected the SSH login. Check the saved credentials.", "login", reason)
     if isinstance(exc, (TimeoutError, socket.timeout)):
@@ -270,7 +279,7 @@ class SessionManager:
                 raise
             except (paramiko.SSHException, OSError, EOFError, UnicodeError) as exc:
                 client.close()
-                raise _connection_problem(profile.get("name") or "The machine", exc, time.monotonic() - started) from exc
+                raise _connection_problem(profile.get("name") or "The machine", profile["host"], exc, time.monotonic() - started) from exc
             except Exception:
                 client.close()
                 raise

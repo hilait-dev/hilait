@@ -131,6 +131,7 @@
         sent = null;
         const code = error.details?.code;
         if (error.cancelled) problem = {text: 'Not approved. Your passkey was not confirmed.'};
+        else if (error.details?.reason === 'key_file') problem = {stops: true, text: `You cannot approve this now. Hilait cannot read the private key file of ${item?.connection} on its own server. Open ${item?.connection} to correct it, then come back and approve. A request waits 10 minutes at most.`};
         else if (code === 'login') problem = {stops: true, text: `You cannot approve this now. ${item?.connection} refused the saved login of ${item?.multipleAccounts ? item.account : item?.login}. Open ${item?.connection} to correct the login, then come back and approve. A request waits 10 minutes at most.`};
         else if (code === 'unreachable') problem = {text: `${item?.connection} did not answer. Try again, or deny.`};
         else if (!error.details?.fingerprint) problem = {text: error.message};

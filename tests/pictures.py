@@ -142,6 +142,11 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.until("document.querySelector('#sheet-error,.toast')?.innerText || document.querySelector('.toast,#toast')?.innerText")
             await asyncio.sleep(1)
             await take("check-refused")
+            no_key_file = {"auth_method": "key", "secret": None, "private_key": "/nonexistent/example.key"}
+            store.save_profiles([{**p, **no_key_file} if p["id"] == "build-01" else p for p in good])
+            await page.click("Check now")
+            await page.sees("cannot read the private key file of build-01")
+            await take("check-key-file")
             store.save_profiles(good)
             try:  # Hilait notices the other identity at the next sign-in
                 await runtime.sessions.check(next(p for p in good if p["id"] == "db-01"))
@@ -217,7 +222,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.click("Secrets", "#modal")
             await page.sees("Read each command before you approve it.")
             await take("settings-secrets")
-            if not only or only & {"notifications-no-answer", "passkey-no-answer"}:
+            if not only or only & {"notifications-no-answer", "turn-off-no-answer", "passkey-no-answer"}:
                 key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
                 for name in ("iPhone · Hilait app", "Windows · Edge"):
                     runtime.push.subscribe({"endpoint": f"https://fcm.googleapis.com/fcm/send/{len(name)}", "name": name,
@@ -231,6 +236,18 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
                 await page.click("Remove", ".push-device")
                 await page.sees("Press Remove again.")
                 await take("notifications-no-answer")
+                await page.js("window.back()")
+                await page.js("""(() => { const here = {endpoint: 'https://fcm.googleapis.com/fcm/send/14', unsubscribe: async () => {}};
+                  Object.defineProperty(Notification, 'permission', {configurable: true, get: () => 'granted'});
+                  window.subscribed = PushManager.prototype.getSubscription; PushManager.prototype.getSubscription = async () => here; })()""")
+                await page.until("navigator.serviceWorker.getRegistration('/').then(Boolean)")
+                await page.click("Notifications", "#modal")
+                await page.sees("Notifications are on.")
+                await page.js(approve.FOREIGN % ("false", approve.PAGE))
+                await page.click("Turn off", "#push-area")
+                await page.sees("Press Turn off again.")
+                await take("turn-off-no-answer")
+                await page.js("PushManager.prototype.getSubscription = window.subscribed; delete Notification.permission")
                 for device in runtime.push.public_settings()["devices"]:
                     runtime.push.remove(device["id"])  # later requests must not be sent to the addresses of invented devices
                 await page.js("window.back()")
@@ -325,6 +342,12 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.click("Approve")
             await page.sees("refused the saved login")
             await take("approve-login-refused")
+            store.save_profiles([{**p, **no_key_file} if p["id"] == "files-01" else p for p in good])
+            await show(access)
+            await read(page)
+            await page.click("Approve")
+            await page.sees("cannot read the private key file of files-01")
+            await take("approve-key-file")
             store.save_profiles(good)
             await hilait.machine.stop()
             await show(access)

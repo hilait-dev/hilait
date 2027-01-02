@@ -286,6 +286,7 @@
       refused: `${host} is on, but does not accept SSH here. Check that SSH is running. If it uses another port, add it, such as ${host.includes(':') ? `[${host}]` : host}:2222.`,
       not_ssh: `Something else than SSH answered at ${host}. Check the port.`,
       unknown_name: 'There is no machine with this address. Check the spelling.',
+      key_file: `Hilait cannot read the private key file of ${profile.name} on its own server. Press Edit connection and enter the key again.`,
     })[error.details?.reason] || error.message;
   }
   /** Compare the fingerprint and try the saved login. Only then can agents ask for this machine. */
@@ -1146,12 +1147,12 @@
     const rerender = () => pushSection(box);
     $('#push-on')?.addEventListener('click', async () => { try { await enablePush(); toast('Notifications are on for this device'); } catch (error) { toast(error.message, true); } rerender(); });
     const list = listFrom('/api/push', 'devices', settings.devices);
-    const removes = (button, body, isIt, finish) => stopButton(button, {path: '/api/push/devices/remove', body, look: list.look, gone: () => !list.has(isIt),
-      above: button.closest('li, .setting-row').querySelector('small'), finish: async () => { await finish(); rerender(); }});
+    const removes = (button, body, isIt, finish, above) => stopButton(button, {path: '/api/push/devices/remove', body, look: list.look, gone: () => !list.has(isIt),
+      above, finish: async () => { await finish(); rerender(); }});
     if (here) removes($('#push-off'), {endpoint: here}, device => device.endpoint_sha256 === hash,
-      async () => { await subscription.unsubscribe().catch(() => {}); toast('Notifications are off for this device'); });
+      async () => { await subscription.unsubscribe().catch(() => {}); toast('Notifications are off for this device'); }, $('#push-off'));
     area.querySelectorAll('[data-push-test]').forEach(button => button.onclick = async () => { try { await api(`/api/push/devices/${encodeURIComponent(button.dataset.pushTest)}/test`, 'POST', {}); toast('Test notification sent'); } catch (error) { toast(error.message, true); } rerender(); });
-    area.querySelectorAll('[data-push-remove]').forEach(button => removes(button, {id: button.dataset.pushRemove}, device => device.id === button.dataset.pushRemove, () => toast('Device removed')));
+    area.querySelectorAll('[data-push-remove]').forEach(button => removes(button, {id: button.dataset.pushRemove}, device => device.id === button.dataset.pushRemove, () => toast('Device removed'), button.closest('li').querySelector('small')));
   }
   async function notificationSettings() {
     const box=$('#settings-content');box.innerHTML='<p>Loading notification settings…</p>';

@@ -505,7 +505,7 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   `check(profile)` compares the fingerprint and tries the saved login, without a terminal.
 * `SSHConnectionError.reason` (`login`, `no_answer`, `refused`, `not_ssh`, `unknown_name`, `key_file`) lets the page of the
   machine say exactly what went wrong (`checkProblem()` in app.js), with address and username. The message itself
-  has neither, because agents get it.
+  has neither, because agents get it. The approval page tells `key_file` apart from a refused login too.
 * PTY: `xterm-256color`, 100×30 initial, using the account's own login
   shell (`invoke_shell`). There is no shell selection: profiles saved before
   0.1.56 may still carry an ignored `shell` key.

@@ -177,6 +177,17 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         await page.click("Open web-01")
         await page.sees("Edit account · web-01")
 
+        runtime.store.save_profiles([{**p, "auth_method": "key", "secret": None, "private_key": "/nonexistent/web-01.key"} for p in saved])
+        await hilait.notification(page, access)
+        await page.click("Approve")
+        await page.sees("You cannot approve this now. Hilait cannot read the private key file of web-01 on its own server. Open web-01 to correct it, "
+                        "then come back and approve. A request waits 10 minutes at most.", "Deny", "Open web-01")
+        assert "refused" not in await page.text() and "/nonexistent" not in await page.text()
+        assert await page.js("![...document.querySelectorAll('button')].some(b => b.innerText === 'Approve' && b.getClientRects().length)")
+        assert hilait.grant(access).state == "Pending"
+        await page.click("Open web-01")
+        await page.sees("Edit account · web-01")
+
         runtime.store.save_profiles(saved)
         known = runtime.store.read("known-hosts.json", {})
         runtime.store.write("known-hosts.json", {key: "SHA256:Ex4mpleEx4mpleEx4mpleEx4mpleEx4mpleEx4mple0" for key in known})
@@ -352,6 +363,12 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
             async def check(profile):
                 raise SSHConnectionError("A text for agents.", "unreachable", reason)
             return check
+        login(auth_method="key", secret=None, private_key="/nonexistent/web-01.key")
+        await page.click("Check now")
+        await page.sees("Hilait cannot read the private key file of web-01 on its own server. Press Edit connection and enter the key again.", failed)
+        assert "/nonexistent" not in await page.text() and await page.js(
+            "[...document.querySelectorAll('#modal button')].some(b => b.innerText === 'Edit connection')")
+
         login(host="web-01.example.com")
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
@@ -992,6 +1009,10 @@ async def test_a_passkey_and_the_notifications_of_a_device_can_be_removed_withou
             await page.click(label, selector)
             await page.sees(silent.format(label))
             assert await page.js("document.documentElement.scrollWidth <= innerWidth")
+            if label == "Turn off":
+                assert await page.js("""(() => { const button = document.querySelector('#push-off').getBoundingClientRect();
+                  const text = document.querySelector('#push-area .setting-row .form-error').getBoundingClientRect();
+                  return Math.round(text.top - button.bottom); })()""") == 8, "below the button, free of its frame"
             await page.js("window.back()")
             await page.click(label, selector)
             await page.until(f"!document.body.innerText.includes({json.dumps(silent.format(label))})")

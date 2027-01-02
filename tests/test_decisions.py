@@ -239,6 +239,12 @@ async def test_the_owner_learns_exactly_why_the_check_failed(setup, monkeypatch)
                             (socket.gaierror(-2, "Name or service not known"), "unknown_name")):
         monkeypatch.setattr("paramiko.SSHClient.connect", fails(problem))
         assert await why() == reason
+    # Each version of Python says it in other words, so only the address counts.
+    for words in ("label empty or too long", "encoding with 'idna' codec failed (UnicodeError: label empty or too long)", ""):
+        monkeypatch.setattr("paramiko.SSHClient.connect", fails(UnicodeError(words)))
+        for host in ("web..example.com", "a" * 64 + ".example.com"):
+            assert await why(host=host) == "unknown_name", (words, host)
+        assert await why(host="web-01.example.com") == "", "another text that cannot be written is not the address"
 
 
 async def test_a_machine_with_another_identity_cannot_be_approved_until_it_is_checked(setup):
