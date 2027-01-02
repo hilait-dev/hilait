@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 from machines import change_account
 from hilait.server import create_app, run_agent_tool
+from soft_authenticator import approve
 
 pytestmark = pytest.mark.real_identity
 PURPOSE = "Read the web server logs, find the line that causes the error page, and report it without changing anything."
@@ -94,7 +95,7 @@ async def test_a_machine_that_was_never_checked_is_refused_before_the_owner_is_a
     assert not runtime.sessions.sessions, "the check leaves no session open"
     assert await machine_state(client) == "ready"
     grant = await ask(runtime, agent)
-    approved = await client.post(f"/api/grants/{grant}/approve", json={})
+    approved = await approve(client, {}, runtime.authenticator, grant)
     assert approved.status_code == 200 and approved.json()["session"]
 
 
@@ -242,7 +243,7 @@ async def test_a_machine_with_another_identity_cannot_be_approved_until_it_is_ch
     runtime.store.write("known-hosts.json", {f"[127.0.0.1]:{port}": next(iter(known.values()))})
     runtime.store.save_profiles([{**runtime.store.profiles()[0], "port": port}])
 
-    refused = await client.post(f"/api/grants/{grant}/approve", json={})
+    refused = await approve(client, {}, runtime.authenticator, grant)
     assert refused.status_code == 409
     waiting = (await client.get(f"/api/grants/{grant}")).json()
     assert waiting["state"] == "Pending" and waiting["check"] == "changed"
@@ -260,7 +261,7 @@ async def test_a_machine_with_another_identity_cannot_be_approved_until_it_is_ch
     await change_login(runtime, "loopback-fixture-only")
     assert (await check(client)).status_code == 200
     assert (await client.get(f"/api/grants/{grant}")).json()["check"] == "ready"
-    assert (await client.post(f"/api/grants/{grant}/approve", json={})).json()["state"] == "Approved"
+    assert (await approve(client, {}, runtime.authenticator, grant)).json()["state"] == "Approved"
 
 
 async def test_the_page_learns_why_an_approval_failed(setup):
@@ -270,12 +271,12 @@ async def test_the_page_learns_why_an_approval_failed(setup):
     saved = runtime.store.profiles()[0]
     for secret in (runtime.store.encrypt("wrong"), None):
         change_account(runtime.store, secret=secret)
-        refused = await client.post(f"/api/grants/{grant}/approve", json={})
+        refused = await approve(client, {}, runtime.authenticator, grant)
         assert refused.status_code == 502 and refused.json()["code"] == "login", refused.text
         assert (await client.get(f"/api/grants/{grant}")).json()["login"] == "harbor-test"
     runtime.store.save_profiles([saved])
     await machine.stop()
-    off = await client.post(f"/api/grants/{grant}/approve", json={})
+    off = await approve(client, {}, runtime.authenticator, grant)
     assert off.status_code == 502 and off.json()["code"] == "unreachable"
     assert runtime.agents.grants[grant].state == "Pending", "the request stays, and can be approved later"
 
@@ -289,7 +290,7 @@ async def test_an_encrypted_key_without_its_passphrase_is_a_login_that_does_not_
     key = Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
                                                      serialization.BestAvailableEncryption(b"example")).decode()
     change_account(runtime.store, auth_method="key", secret=None, private_key_data=runtime.store.encrypt(key))
-    refused = await client.post(f"/api/grants/{grant}/approve", json={})
+    refused = await approve(client, {}, runtime.authenticator, grant)
     assert refused.json()["code"] == "login"
 
 
@@ -310,7 +311,7 @@ async def test_an_access_request_that_is_over_says_how(setup):
         answers[name] = (await client.get(f"/api/grants/{grant}")).json()["answer"]
     assert answers == {name: name for name in answers}
     grant = await ask(runtime, agent)
-    await client.post(f"/api/grants/{grant}/approve", json={})
+    await approve(client, {}, runtime.authenticator, grant)
     await run_agent_tool(runtime, agent, "release_access", {"access": grant})
     over = (await client.get(f"/api/grants/{grant}")).json()
     assert over["answer"] == "Approved" and over["state"] == "Revoked", "the decision stays known after the work ended"
@@ -324,7 +325,7 @@ async def test_a_sudo_request_that_is_over_says_how(setup, monkeypatch):
 
     async def sudo():
         access = (await ask(runtime, agent))
-        await client.post(f"/api/grants/{access}/approve", json={})
+        await approve(client, {}, runtime.authenticator, access)
         call = asyncio.create_task(run_agent_tool(runtime, agent, "request_sudo", {
             "access": access, "command": "systemctl reload nginx", "reason": "Use the corrected configuration"}))
         item = await waiting(client, "sudoRequests")
@@ -333,7 +334,10 @@ async def test_a_sudo_request_that_is_over_says_how(setup, monkeypatch):
 
     for approved, answer in ((True, "Approved"), (False, "Denied")):
         access, request, call = await sudo()
-        await client.post(f"/api/sudo/{request}/decide", json={"approved": approved})
+        if approved:
+            await approve(client, {}, runtime.authenticator, request, "sudo")
+        else:
+            await client.post(f"/api/sudo/{request}/decide", json={"approved": False})
         over = (await client.get(f"/api/requests/sudo/{request}")).json()
         assert over["answer"] == answer and over["agent"] == "Claude Code" and over["session"]
         assert "command" not in over, "only what the page needs is kept"
@@ -357,7 +361,7 @@ async def test_a_secret_request_that_is_over_says_how(setup):
     runtime.secrets.save({"name": "DEPLOY_TOKEN", "service": "git.example.com", "value": "invented-value-1234",
                           "agent_ids": [agent["id"]], "profile_ids": ["web"]})
     access = await ask(runtime, agent)
-    await client.post(f"/api/grants/{access}/approve", json={})
+    await approve(client, {}, runtime.authenticator, access)
     for answer in ("Denied", "Expired", "Withdrawn"):
         call = asyncio.create_task(run_agent_tool(runtime, agent, "use_secret", {
             "access": access, "command": "git pull", "secrets": ["DEPLOY_TOKEN"],

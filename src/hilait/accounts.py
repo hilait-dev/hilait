@@ -9,8 +9,7 @@ import shlex
 
 from .keys import KeyPassphraseNeeded, describe_private_key
 
-LOGIN = ("username", "auth_method", "private_key_data", "private_key_info", "secret", "sudo_secret", "sudo_policy",
-         "allowed_agent_ids")
+LOGIN = ("username", "auth_method", "private_key_data", "private_key_info", "secret", "sudo_secret", "allowed_agent_ids")
 CREDENTIALS = set(LOGIN) - {"allowed_agent_ids", "private_key_info"}
 
 
@@ -155,10 +154,10 @@ def _old_rows(profile):
         return profile["accounts"]
     first = "normal" if profile.get("access_mode") == "tiered" else "legacy"
     rows = [{**{k: profile[k] for k in (*LOGIN, "private_key") if k in profile}, "id": first,
-             "name": "main" if first == "legacy" else first, "extra_checks": profile.get("extra_checks", False)}]
+             "name": "main" if first == "legacy" else first}]
     if first == "normal" and profile.get("elevated_username") and profile.get("platform") != "windows":
         rows.append({**{k: profile["elevated_" + k] for k in (*LOGIN, "private_key") if "elevated_" + k in profile},
-                     "id": "elevated", "name": "elevated", "extra_checks": True})
+                     "id": "elevated", "name": "elevated"})
         rows[-1].setdefault("allowed_agent_ids", [])
     return rows
 
@@ -184,9 +183,8 @@ def modern(profile, store, agents, problems=None):
         return profile
     rows = []
     for old in _old_rows(profile):
-        row = {"id": old["id"], **{k: old.get(k) for k in LOGIN}, "extra_checks": bool(old.get("extra_checks"))}
+        row = {"id": old["id"], **{k: old.get(k) for k in LOGIN}}
         row["auth_method"] = row["auth_method"] or ("key" if old.get("private_key_data") or old.get("private_key") else "password")
-        row["sudo_policy"] = row["sudo_policy"] or "per_request"
         row["username"] = row["username"] or ""
         if row["allowed_agent_ids"] is None:  # every agent, also future ones: those of today
             row["allowed_agent_ids"] = sorted(agent["id"] for agent in agents if agent["active"])

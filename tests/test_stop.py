@@ -17,7 +17,7 @@ async def world(tmp_path, monkeypatch, unlock):
     """One machine with two accounts, two agents, and SSH sessions that exist only here."""
     runtime = (app := create_app(tmp_path)).state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
-    account = {"description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": False, "sudo_policy": "per_request"}
+    account = {"description": "", "auth_method": "password", "allowed_agent_ids": None}
     runtime.store.save_profiles([{
         "id": "web", "name": "web-01", "host": "localhost", "port": 22, "platform": "unix", "default_account": "deploy",
         "accounts": [{**account, "id": name, "name": name, "username": name} for name in ("deploy", "admin")]}])

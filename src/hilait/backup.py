@@ -34,7 +34,7 @@ MAGIC = b"HILAIT-BACKUP-1\n"
 MIN_PASSPHRASE = 20
 MAX_FILE = 256 * 1024 * 1024
 MAX_CONTENT = 2 * 1024 * 1024 * 1024
-BACKED_UP = ("connection-groups.json", "known-hosts.json", "authorizations.json", "ntfy.enc", "passkey-settings.enc")
+BACKED_UP = ("connection-groups.json", "known-hosts.json", "authorizations.json", "ntfy.enc")
 # Restored when an older backup has them.
 PLAIN_FILES = ("review-revocations.json",)
 SECURE_FILES = BACKED_UP + ("reviews.enc", "review-alerts.enc", "push-review-alerts.enc")

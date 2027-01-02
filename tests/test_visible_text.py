@@ -204,11 +204,9 @@ async def test_a_secret_command_that_reads_differently_never_reaches_the_owner(w
 
 
 @unix
-@pytest.mark.parametrize("policy", ["per_request", "per_connection", "never"])
-async def test_a_sudo_command_that_reads_differently_never_reaches_the_owner(world, monkeypatch, policy):  # noqa: F811
+async def test_a_sudo_command_that_reads_differently_never_reaches_the_owner(world, monkeypatch):  # noqa: F811
     access, runtime = await world.connect(), world.runtime
-    profile = {**runtime.store.profile(world.profile), "sudo_policy": policy}
-    monkeypatch.setattr(runtime.agents, "sudo_login", lambda grant: profile)
+    monkeypatch.setattr(runtime.agents, "sudo_login", lambda grant: runtime.store.profile(world.profile))
     monkeypatch.setattr("hilait.remote_exec.sudo", lambda *_: pytest.fail("the command ran"))
     with pytest.raises(ValueError, match=r"U\+00A0"):
         await run_agent_tool(runtime, world.agent, "request_sudo",

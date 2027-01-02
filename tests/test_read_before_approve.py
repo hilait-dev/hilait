@@ -35,7 +35,7 @@ class Owner:
 
     def sudo(self, command: str, reason: str = "Shows the account that is used.") -> str:
         item = {"id": str(uuid.uuid4()), "grant": "g", "session": "s", "agent": "Claude Code", "connection": "web-01", "account": "main",
-                "command": command, "reason": reason, "multipleAccounts": False, "scope": "once"}
+                "command": command, "reason": reason, "multipleAccounts": False}
         self.decided = asyncio.get_running_loop().create_future()
         self.runtime.sudo_requests = {item["id"]: (item, self.decided)}
         return "sudo/" + item["id"]
@@ -46,8 +46,8 @@ class Owner:
 
     async def settled(self) -> dict:
         """The state, once it is known whether everything fits."""
-        await self.page.until("(el => el && (!el.disabled || !document.querySelector('.decision-more').hidden || "
-                              "document.querySelector('input[type=checkbox]')))(document.querySelector('.decision-actions .primary'))")
+        await self.page.until("(el => el && (!el.disabled || !document.querySelector('.decision-more').hidden))"
+                              "(document.querySelector('.decision-actions .primary'))")
         return await self.rest()
 
     async def rest(self) -> dict:
@@ -64,18 +64,19 @@ class Owner:
 
 
 @asynccontextmanager
-async def owner(tmp_path, unlock, screen: str):
+async def owner(tmp_path, screen: str):
     app = create_app(tmp_path / "data")
     runtime = app.state.runtime
-    token = unlock(runtime)
     server = chrome.Server(app)
     await server.start()
     try:
         async with chrome.open_browser() as browser:
             page = await browser.page(screen)
             url = f"http://localhost:{server.port}"
-            await page.open(url)
-            await page.js(f"sessionStorage.setItem('hilait-token', '{token}')")
+            await page.open(f"{url}/#setup={runtime.passkeys.invite()['token']}")
+            await page.until("document.querySelector('#setup-name')?.value")
+            await page.click("Create passkey")
+            await page.sees("Passkey added")
             yield Owner(runtime, page, url)
             assert not page.errors, page.errors
     finally:
@@ -83,8 +84,8 @@ async def owner(tmp_path, unlock, screen: str):
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
-async def test_an_ordinary_request_can_be_approved_at_once(tmp_path, unlock, screen):
-    async with owner(tmp_path, unlock, screen) as app:
+async def test_an_ordinary_request_can_be_approved_at_once(tmp_path, screen):
+    async with owner(tmp_path, screen) as app:
         state = await app.open(app.sudo("systemctl reload nginx"))
         assert state["approve"] and not state["strip"] and state["status"] == "" and state["described"] is None
         await app.page.click("Approve")
@@ -92,8 +93,8 @@ async def test_an_ordinary_request_can_be_approved_at_once(tmp_path, unlock, scr
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
-async def test_a_long_request_has_to_be_read_to_the_end(tmp_path, unlock, screen):
-    async with owner(tmp_path, unlock, screen) as app:
+async def test_a_long_request_has_to_be_read_to_the_end(tmp_path, screen):
+    async with owner(tmp_path, screen) as app:
         first = state = await app.open(app.sudo(LONG))
         assert state["strip"] and not state["approve"] and state["deny"] and state["top"] == 0
         assert MORE in state["text"].replace("\n", " ") and state["described"] == MORE
@@ -119,8 +120,8 @@ async def test_a_long_request_has_to_be_read_to_the_end(tmp_path, unlock, screen
 
 @pytest.mark.parametrize("how", ["End key", "scroll bar"])
 @pytest.mark.parametrize("screens", [2.3, 6])
-async def test_a_part_that_was_jumped_over_was_not_read(tmp_path, unlock, how, screens):
-    async with owner(tmp_path, unlock, "computer") as app:
+async def test_a_part_that_was_jumped_over_was_not_read(tmp_path, how, screens):
+    async with owner(tmp_path, "computer") as app:
         first = await app.open(app.sudo("id" + "\n" * int(first_lines(screens)) + "touch /srv/app/off"))
         if how == "End key":
             await app.page.js("document.querySelector('.decision-body').focus()")
@@ -144,8 +145,8 @@ def first_lines(screens: float) -> float:
     return screens * 720 / 20.8
 
 
-async def test_scrolling_by_hand_counts_the_same(tmp_path, unlock):
-    async with owner(tmp_path, unlock, "computer") as app:
+async def test_scrolling_by_hand_counts_the_same(tmp_path):
+    async with owner(tmp_path, "computer") as app:
         state = await app.open(app.sudo(LONG))
         while state["strip"]:
             await app.page.send("Input.dispatchMouseEvent", type="mouseWheel", x=720, y=400, deltaX=0, deltaY=240)
@@ -154,8 +155,8 @@ async def test_scrolling_by_hand_counts_the_same(tmp_path, unlock):
         assert state["approve"] and not state["strip"]
 
 
-async def test_a_turned_phone_begins_again_from_the_top(tmp_path, unlock):
-    async with owner(tmp_path, unlock, "phone") as app:
+async def test_a_turned_phone_begins_again_from_the_top(tmp_path):
+    async with owner(tmp_path, "phone") as app:
         await app.open(app.sudo(LONG))
         await app.page.click("Show more")
         assert (await app.rest())["top"] > 0
@@ -174,8 +175,8 @@ async def test_a_turned_phone_begins_again_from_the_top(tmp_path, unlock):
         assert state["approve"] and not state["strip"]
 
 
-async def test_an_error_leaves_the_decision_as_it_was(tmp_path, unlock):
-    async with owner(tmp_path, unlock, "phone") as app:
+async def test_an_error_leaves_the_decision_as_it_was(tmp_path):
+    async with owner(tmp_path, "phone") as app:
         state = await app.open(app.sudo(LONG))
         cut = "window.real = window.fetch; window.fetch = () => Promise.reject(new Error('No connection'))"
         back = "window.fetch = window.real; window.dispatchEvent(new Event('online'))"
@@ -202,28 +203,8 @@ async def test_an_error_leaves_the_decision_as_it_was(tmp_path, unlock):
         assert state["approve"] and state["deny"] and not state["strip"] and not app.decided.done()
 
 
-async def test_the_confirmation_is_still_needed_after_reading(tmp_path, unlock):
-    async with owner(tmp_path, unlock, "phone") as app:
-        purpose = "Read the web server logs and find the line that causes the error. " * 40
-        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", purpose, "legacy", account="main", extra_checks=True)
-        app.runtime.agents.grants[grant.id] = grant
-        app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])
-        state = await app.open(grant.id)
-        tick = "(box => { box.click(); return box.checked; })(document.querySelector('.decision input[type=checkbox]'))"
-        assert state["strip"] and await app.page.js(tick)
-        assert not (await app.rest())["approve"], "ticked, but not read"
-        await app.page.js(tick)
-        for _ in range(12):
-            if not (await app.rest())["strip"]:
-                break
-            await app.page.click("Show more")
-        assert not (await app.rest())["approve"], "read, but not ticked"
-        await app.page.js(tick)
-        assert (await app.rest())["approve"]
-
-
-async def test_a_request_from_the_list_has_the_same_rule(tmp_path, unlock):
-    async with owner(tmp_path, unlock, "computer") as app:
+async def test_a_request_from_the_list_has_the_same_rule(tmp_path):
+    async with owner(tmp_path, "computer") as app:
         app.sudo(LONG)
         await app.page.open(app.url)
         await app.page.click("Claude Code wants to run a sudo command on web-01", "#waiting")
@@ -238,8 +219,8 @@ async def test_a_request_from_the_list_has_the_same_rule(tmp_path, unlock):
         assert order == ["Close", "Show more", "Deny"]
 
 
-async def test_nothing_is_judged_before_the_fonts_are_there(tmp_path, unlock):
-    async with owner(tmp_path, unlock, "phone") as app:
+async def test_nothing_is_judged_before_the_fonts_are_there(tmp_path):
+    async with owner(tmp_path, "phone") as app:
         await app.page.send("Page.addScriptToEvaluateOnNewDocument", source=(
             "Object.defineProperty(document.fonts, 'ready', {value: new Promise(done => { window.fontsAreThere = done; })});"))
         await app.page.open(f"{app.url}/approve/{app.sudo('id')}")
@@ -259,17 +240,17 @@ async def test_nothing_is_judged_before_the_fonts_are_there(tmp_path, unlock):
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
-async def test_marks_on_a_letter_do_not_widen_the_decision(tmp_path, unlock, screen):
-    async with owner(tmp_path, unlock, screen) as app:
+async def test_marks_on_a_letter_do_not_widen_the_decision(tmp_path, screen):
+    async with owner(tmp_path, screen) as app:
         state = await app.open(app.sudo("id", "Shows the account a" + "\u0336" * 900 + " that is used."))
         assert state["wide"] <= 0 and state["inside"] <= 0 and state["approve"]
         left, top, right, bottom = state["places"][1]
         assert right <= state["screen"][0] and bottom <= state["screen"][1]
 
 
-async def test_what_was_hidden_while_it_could_not_be_approved_has_to_be_read(tmp_path, unlock):
+async def test_what_was_hidden_while_it_could_not_be_approved_has_to_be_read(tmp_path):
     """While the machine is not ready, the choices are not shown. That does not count as read."""
-    async with owner(tmp_path, unlock, "phone") as app:
+    async with owner(tmp_path, "phone") as app:
         grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", "Read the web server logs. " * 16, "legacy", account="main")
         app.runtime.agents.grants[grant.id] = grant
         app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])

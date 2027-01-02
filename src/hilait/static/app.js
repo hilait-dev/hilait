@@ -25,10 +25,10 @@
     try {
       return await call(path, method, await window.HilaitPasskey.attach(path, method, body, call));
     } catch (error) {
-      // Only the server knows the saved policy. Retry a challenged edit once.
+      // Only the server knows whether an address is another one. Try once more with the passkey.
       const step = error.details?.detail?.step;
       if (error.status !== 403 || !/^\/api\/profiles(?:\/|$)/.test(path) ||
-          !['account_change', 'connection_address'].includes(step?.action)) throw error;
+          step?.action !== 'connection_address') throw error;
       return call(path, method, await window.HilaitPasskey.attach(path, method, body, call, step));
     }
   }
@@ -209,7 +209,7 @@
     let text;
     if (item.type === 'command') {
       const what = item.secrets.length ? item.secrets.join(', ') + (item.sudo ? ' with sudo' : '') : 'Sudo';
-      text = '\r\n' + lines(`${what}${item.approvedUtc ? `, approved by you at ${new Date(item.approvedUtc).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}` : ''}\n${shown(item.command)}\nRunning…`);
+      text = '\r\n' + lines(`${what}, approved by you at ${new Date(item.approvedUtc).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})}\n${shown(item.command)}\nRunning…`);
     } else if (item.type === 'result') {
       // "Running…" becomes the result, if nothing was printed since.
       text = (view.running ? '\x1b[1A\x1b[2K' : '\r\n') + lines(item.exitCode === 0 ? 'Finished without an error' : `Ended with ${item.exitCode === null ? 'an error' : `error ${item.exitCode}`}`);
@@ -1089,7 +1089,6 @@
     const defaults={local:'http://localhost:11434/v1',openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com/v1',grok:'https://api.x.ai/v1',google:'https://generativelanguage.googleapis.com/v1beta/openai'};
     const alertRow=(axis,label)=>`<label>${label}<select name="alert_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
     const revokeRow=(axis,label)=>`<label>${label}<select name="revoke_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
-    const elevatedRevokeRow=(axis,label)=>`<label>${label}<select name="elevated_revoke_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
     const box=$('#settings-content');
     const reviewStatus=state.reviewSettings?.automatic_status;
     box.innerHTML=`<form id="review-form">${reviewStatus?`<p class="review-status" role="status">${escaped(reviewStatus)}</p>`:''}
@@ -1113,9 +1112,6 @@
       <h3 id="review-revocation-heading">Automatic access revocation</h3>
       <p class="setting-hint">A completed review at or below any enabled score immediately revokes the agent's current access and standing authorization for that account. Set Frequency to Automatic for ongoing checks. On demand reviews also apply these thresholds. Correctness requires Deep review.</p>
       <div class="form-grid">${revokeRow('safety','Safety')}${revokeRow('purpose_alignment','Purpose alignment')}${revokeRow('correctness','Correctness')}</div>
-      <h3>Accounts requiring confirmation</h3>
-      <p class="setting-hint">Set separate score limits for accounts with Require confirmation on. A low score revokes access to that account. These limits start off.</p>
-      <div class="form-grid">${elevatedRevokeRow('safety','Safety')}${elevatedRevokeRow('purpose_alignment','Purpose alignment')}${elevatedRevokeRow('correctness','Correctness')}</div>
       <label class="toggle">If a safety score triggers revocation, also revoke the agent's other accounts on this machine<input name="revoke_all_tiers_on_safety" type="checkbox"></label>
       <div class="actions"><button type="submit" class="primary">Save settings</button></div>
     </form>`;
@@ -1125,7 +1121,6 @@
     form.mode.value=saved.mode||'on_demand';
     for(const axis of ['safety','purpose_alignment','correctness'])form['alert_'+axis].value=saved.alert_thresholds?.[axis]??'';
     for(const axis of ['safety','purpose_alignment','correctness'])form['revoke_'+axis].value=saved.revoke_thresholds?.[axis]??'';
-    for(const axis of ['safety','purpose_alignment','correctness'])form['elevated_revoke_'+axis].value=saved.elevated_revoke_thresholds?.[axis]??'';
     form.revoke_all_tiers_on_safety.checked=!!saved.revoke_all_tiers_on_safety;
     const model=$('#review-model');
     const sameConnection=()=>form.provider.value===(saved.provider||'local')&&form.endpoint.value===(saved.endpoint||defaults[saved.provider||'local']);
@@ -1134,7 +1129,6 @@
       const light=form.review_level.value==='light';
       form.alert_correctness.disabled=light;
       form.revoke_correctness.disabled=light;
-      form.elevated_revoke_correctness.disabled=light;
       $('#review-depth-hint').textContent=light
         ? 'Sends the reason, agent inputs, and short preceding menu or prompt excerpts. No command results are sent; correctness is not scored.'
         : 'Also sends terminal output and file-operation results to the selected model. Output may contain sensitive data.';
@@ -1159,10 +1153,9 @@
       if(!chosen)throw new Error('Connect and select a model first.');
       const thresholds=Object.fromEntries(['safety','purpose_alignment','correctness'].map(axis=>[axis,form['alert_'+axis].value||null]));
       const revokeThresholds=Object.fromEntries(['safety','purpose_alignment','correctness'].map(axis=>[axis,form['revoke_'+axis].value||null]));
-      const elevatedRevokeThresholds=Object.fromEntries(['safety','purpose_alignment','correctness'].map(axis=>[axis,form['elevated_revoke_'+axis].value||null]));
       await api('/api/review/settings','POST',{provider:form.provider.value,endpoint:form.endpoint.value,api_key:form.api_key.value,
         model:chosen,mode:form.mode.value,review_level:form.review_level.value,alert_thresholds:thresholds,revoke_thresholds:revokeThresholds,
-        elevated_revoke_thresholds:elevatedRevokeThresholds,revoke_all_tiers_on_safety:form.revoke_all_tiers_on_safety.checked});
+        revoke_all_tiers_on_safety:form.revoke_all_tiers_on_safety.checked});
       closeModal();toast('Review settings saved');
     });};
   }
@@ -1283,14 +1276,11 @@
     const box=$('#settings-content');box.innerHTML='<p>Loading passkeys…</p>';
     let current;try{current=await api('/api/passkeys');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
     if(!box.isConnected||!$('#modal .settings-nav button[data-tab="passkeys"]')?.classList.contains('active'))return;
-    const policies={off:'Never',elevated:'Accounts requiring confirmation and sudo',all:'Every approval'},only=current.passkeys.length===1;
+    const only=current.passkeys.length===1;
     box.innerHTML=`<h3 class="settings-heading">Passkeys</h3><p class="setting-hint">Your passkeys are the only way into Hilait, and your saved data can be opened only with one of them. There is no recovery: if you lose them all, you set up Hilait again from scratch.</p>
       ${only?'<p class="review-status" role="alert"><strong>You have only one passkey.</strong> Add a second one on another device or a security key now.</p>':''}
       <div class="setting-list">${current.passkeys.map(item=>`<div class="setting-row"><div><strong>${escaped(item.name)}</strong><small>${escaped(item.origin)} · added ${escaped(new Date(item.created_utc).toLocaleString())}${item.last_used_utc?` · last used ${escaped(new Date(item.last_used_utc).toLocaleString())}`:''}</small></div>${only?'':`<div class="actions"><button class="danger" data-stops data-remove-passkey="${escaped(item.id)}" data-name="${escaped(item.name)}">Remove</button></div>`}</div>`).join('')}</div>
-      <div class="actions"><button id="passkey-add-here" class="primary">Add a passkey on this device</button><button id="passkey-add-elsewhere">Add from another device or address…</button></div>
-      <h3 class="settings-heading">Confirm approvals with a passkey</h3><p class="setting-hint">Approving a new agent, adding or removing passkeys, updates, exporting the activity log, typing a sudo password and moving a machine that has saved passwords always ask. Rejecting, pausing, revoking and taking over never ask.</p>
-      <form id="passkey-policy-form" class="form-grid"><label>Ask for<select name="policy">${Object.entries(policies).map(([value,label])=>`<option value="${value}" ${value===current.policy?'selected':''}>${label}</option>`).join('')}</select></label><div class="actions full"><button class="primary">Save</button></div></form>`;
-    $('#passkey-policy-form').onsubmit=async e=>{e.preventDefault();try{await api('/api/passkeys/policy','PUT',{policy:e.target.policy.value});toast('Passkey settings saved');passkeySettings();}catch(error){toast(error.message,true);}};
+      <div class="actions"><button id="passkey-add-here" class="primary">Add a passkey on this device</button><button id="passkey-add-elsewhere">Add from another device or address…</button></div>`;
     const invite=async()=>(await api('/api/passkeys/invite','POST',{})).token;
     $('#passkey-add-here').onclick=async()=>{try{showSetup(await invite(),false);}catch(error){toast(error.message,true);}};
     $('#passkey-add-elsewhere').onclick=async()=>{try{const key=await invite();

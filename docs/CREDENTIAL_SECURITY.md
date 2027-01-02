@@ -13,7 +13,7 @@ This describes Hilait 1.0 with the service configuration in [`deploy/hilait.serv
 | --- | --- |
 | The disk, a snapshot or a copy of the data folder | Nothing private. They see ordinary settings, agent names, passkey names and addresses, and notification addresses. |
 | The web address | The sign-in page. A passkey signature cannot be guessed, and nothing else signs in. |
-| A stolen browser session | Up to 12 hours of access as you, but no saved password: moving a machine to another address, backups, activity log exports, new passkeys, updates and sudo passwords ask for the passkey again. They can use your saved machines. |
+| A stolen browser session | Up to 12 hours of access as you, but no saved password: every approval, moving a machine to another address, backups, activity log exports, new passkeys, updates and sudo passwords ask for the passkey again. They can use your saved machines. |
 | A backup file or an encrypted activity log export | As many offline guesses at the passphrase as they can afford. |
 | Root, or the `hilait` account, on a running unlocked server | Everything. |
 | Root while it is locked | Nothing at first, but root can change the program and wait for you to unlock it. |
@@ -46,7 +46,7 @@ Files are in `<data folder>/data`. "Encrypted" means Fernet (AES-128-CBC with HM
 | SSH and sudo passwords, passphrases and private keys | Encrypted on their own, inside the encrypted connections file. Never returned to the browser |
 | Agents (`agents.json`) | Names and token hashes in clear, so a request can be told that Hilait is locked. The token copy used to show the setup command is encrypted |
 | Secrets for agents (`secrets.enc`) | Encrypted as a whole file, and each value once more inside it. No page, address or agent tool returns a value |
-| Activity log, reviews, ntfy settings, token requests, approval policy | Encrypted |
+| Activity log, reviews, ntfy settings, token requests | Encrypted |
 | Review settings | In clear, except the API key, which is encrypted |
 | `vault.json` | In clear: passkey names, addresses and public keys, the PRF salt, sealed data keys |
 | `push.json` | In clear: push addresses and the notification signing key. Hilait needs them to say that it restarted |
@@ -110,7 +110,7 @@ not fully trust a separate account without sudo.
 ## Secrets for agents
 
 A secret's value goes in and does not come out: it is decrypted only to run an approved command, to hide it, and to make a
-backup. Adding or changing a secret and approving its use always need a passkey check, whatever the approval policy says. An
+backup. Adding or changing a secret and approving its use always need a passkey check. An
 approval covers one agent, session, set of secrets and exact command, either once or until the session closes. It is kept in memory.
 
 * **On the way.** The value goes over SSH to the input of a small script, after the script has printed a random mark. It is never in

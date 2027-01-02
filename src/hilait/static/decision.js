@@ -69,21 +69,13 @@
     const [sudo, caution] = sudoLine(item.sudo, item.connection);
     add(body, caution ? 'p' : 'small', sudo, caution && 'caution');
     choices(body, [['once',['This once']],['hour',['One hour']],['permanent',['Until I revoke it']]]);
-    if (!item.extra_checks) return null;
-    const label = add(body, 'label', '', 'caution confirm');
-    const confirm = add(label, 'input');
-    confirm.type = 'checkbox';
-    label.append('I confirm ' + (item.multipleAccounts ? 'the ' + item.account + ' account' : 'this account') + ' for this purpose.');
-    return confirm;
   }
   function commandDetails(body, kind, item) {
     const block = add(body, 'div');
     add(block, 'strong', 'Command');
     add(block, 'code', visibleText(item.command, true));
     if (kind === 'sudo') {
-      if (item.scope === 'once') add(body, 'small', 'Approve runs this command once.');
-      else add(body, 'p', 'Approving also allows later sudo commands ' +
-        (item.scope === 'approval' ? 'under this access approval' : 'in this connection') + ' without another request.', 'caution');
+      add(body, 'small', 'Approve runs this command once.');
       return;
     }
     for (const secret of item.secrets) {
@@ -179,7 +171,7 @@
     document.fonts.ready.then(() => sized.observe(body));
     return {done: () => read, restart};
   }
-  /** Draw one request. decide(approved, scope, confirmed) is called for a press of a button.
+  /** Draw one request. decide(approved, scope) is called for a press of a button.
    *  Returns update({off, text, open}): both buttons off, a text above them, and a button instead of Approve. */
   function show(container, kind, item, decide, close) {
     container.replaceChildren();
@@ -194,7 +186,7 @@
     if (purpose) add(body, 'p', purpose, 'reason');
     const hidden = hiddenCaution(item.agent + '\n' + purpose, 'Deny');
     if (hidden) add(body, 'p', hidden, 'caution');
-    const confirm = kind === 'access' ? accessDetails(body, item) : (commandDetails(body, kind, item), null);
+    if (kind === 'access') accessDetails(body, item); else commandDetails(body, kind, item);
     const alert = add(body, 'p', '', 'decision-error');
     alert.setAttribute('role', 'alert');
     const status = add(panel, 'span', '', 'decision-status');
@@ -209,15 +201,14 @@
     const approve = add(actions, 'button', 'Approve', 'primary');
     const instead = add(actions, 'button');
     let waits = false, everything = null;
-    const ready = () => Boolean(everything?.done()) && (!confirm || confirm.checked);
+    const ready = () => Boolean(everything?.done());
     function paintApprove() {
       approve.disabled = waits || !ready();
       if (strip.hidden) approve.removeAttribute('aria-describedby');
       else approve.setAttribute('aria-describedby', 'decision-more');
     }
-    if (confirm) confirm.onchange = paintApprove;
     deny.onclick = () => decide(false);
-    approve.onclick = () => { if (ready()) decide(true, panel.querySelector('input[type=radio]:checked')?.value || 'once', confirm?.checked); };
+    approve.onclick = () => { if (ready()) decide(true, panel.querySelector('input[type=radio]:checked')?.value || 'once'); };
     function update({off = false, text = '', open = null} = {}) {
       if (alert.textContent !== text) {
         alert.textContent = text;

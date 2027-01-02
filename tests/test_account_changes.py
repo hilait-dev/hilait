@@ -1,4 +1,4 @@
-"""Changing a login that asks for a confirmation needs the passkey, and nothing is saved or sent before it."""
+"""What gives more access asks for the passkey, and nothing is saved or sent before it. What takes access away never asks."""
 import httpx
 import pytest
 
@@ -10,74 +10,56 @@ LOGIN = {"auth_method": "password", "secret": "sample-password", "unchecked": Tr
 
 @pytest.fixture
 async def page(tmp_path, unlock):
-    """A signed-in page, and web-01 with the protected account viewer and the ordinary account reader."""
+    """A signed-in page, and web-01 with the accounts viewer and reader."""
     app = create_app(tmp_path)
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
-    runtime.passkeys.set_policy("elevated")
-    account = {"auth_method": "password", "secret": runtime.store.encrypt("sample-password"), "allowed_agent_ids": [], "sudo_policy": "per_request"}
+    account = {"auth_method": "password", "secret": runtime.store.encrypt("sample-password"), "allowed_agent_ids": []}
     runtime.store.save_profiles([{"id": "web", "name": "web-01", "host": "localhost", "port": 22, "platform": "unix", "accounts": [
-        {**account, "id": "first", "username": "viewer", "extra_checks": True}, {**account, "id": "second", "username": "reader", "extra_checks": False}]}])
+        {**account, "id": "first", "username": "viewer"}, {**account, "id": "second", "username": "reader"}]}])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers) as client:
         yield runtime, client, headers
 
 
-CHANGES = {
-    "username": ("POST", "/api/profiles/web/accounts", {**LOGIN, "account": "first", "username": "editor"}),
-    "remove": ("POST", "/api/profiles/web/accounts/first/remove", {}),
-    "machine": ("DELETE", "/api/profiles/web", {}),
-    "address": ("POST", "/api/profiles/web/address", {"address": "studio.example.com", "unchecked": True}),
-    "twin": ("POST", "/api/profiles", {**LOGIN, "address": "LOCALHOST.", "username": "viewer"}),
-    "twin account": ("POST", "/api/profiles/copy/accounts", {**LOGIN, "username": "viewer"}),
-}
+async def test_an_account_and_a_machine_go_without_the_passkey(page):
+    runtime, client, _ = page
+    assert (await client.post("/api/profiles/web/accounts/first/remove", json={})).status_code == 200
+    assert [row["id"] for row in runtime.store.profile("web")["accounts"]] == ["second"]
+    assert (await client.delete("/api/profiles/web")).status_code == 200
+    assert runtime.store.profiles() == []
 
 
-@pytest.mark.parametrize("case", CHANGES)
-async def test_protected_change(page, case):
-    runtime, client, headers = page
-    method, path, data = CHANGES[case]
-    store = runtime.store
-    if case == "twin account":
-        store.save_profiles([*store.profiles(), {**store.profile("web"), "id": "copy", "name": "db-01", "host": "localhost.",
-                                                 "accounts": [store.profile("web")["accounts"][1]]}])
-    before = store.profiles()
-    denied = await client.request(method, path, json=data)
-    assert denied.status_code == 403, denied.text
-    assert store.profiles() == before
-    proof = await confirmed(client, headers, runtime.authenticator, **denied.json()["detail"]["step"])
-    result = await client.request(method, path, json={**data, **proof})
-    assert result.status_code == 200, result.text
-    assert store.profiles() != before
-
-
-@pytest.mark.parametrize("policy", ["off", "all", "elevated"])
-async def test_a_confirmation_counts_for_one_change(page, policy):
-    runtime, client, headers = page
-    runtime.passkeys.set_policy(policy)
-    path = "/api/profiles/web/accounts"
-
-    async def rename(name, **proof):
-        return await client.post(path, json={**LOGIN, "account": "first", "username": name, **proof})
-    response = await rename("editor")
-    if policy == "off":
-        assert response.status_code == 200
-        return
-    step = response.json()["detail"]["step"]
-    proof = await confirmed(client, headers, runtime.authenticator, **step)
-    assert (await rename("somebody", **proof)).status_code == 403
-    proof = await confirmed(client, headers, runtime.authenticator, **step)
-    assert (await rename("editor", **proof)).status_code == 200
-    assert (await rename("viewer")).status_code == 403
-    assert (await rename("viewer", **proof)).status_code == 403
-
-
-async def test_what_does_not_change_the_login_needs_no_confirmation(page):
+async def test_what_does_not_change_the_login_keeps_it(page):
     runtime, client, _ = page
     agent = runtime.store.create_agent("Codex")[0]["id"]
     answer = await client.post("/api/profiles/web/accounts", json={"account": "first", "username": "viewer", "auth_method": "password", "agents": [agent]})
     assert answer.status_code == 200, answer.text
     assert runtime.store.profile("web")["accounts"][0]["allowed_agent_ids"] == [agent]
     assert (await client.post("/api/profiles/web/name", json={"name": "db-01"})).status_code == 200
+
+
+@pytest.mark.parametrize("login", ["password", "key"])
+async def test_a_machine_gets_a_new_address_only_after_the_passkey(page, login):
+    """Also without a saved password: agents and secrets would go to the other machine."""
+    runtime, client, headers = page
+    if login == "key":
+        change = {"auth_method": "key", "secret": None, "private_key_data": runtime.store.encrypt("sample key")}
+        profile = runtime.store.profile("web")
+        runtime.store.save_profiles([{**profile, "accounts": [{**row, **change} for row in profile["accounts"]]}])
+    before = runtime.store.profiles()
+
+    async def move(to, **proof):
+        return await client.post("/api/profiles/web/address", json={"address": to, "unchecked": True, **proof})
+    denied = await move("studio.example.com")
+    assert denied.status_code == 403 and denied.json()["detail"]["step"]["action"] == "connection_address"
+    step = denied.json()["detail"]["step"]
+    assert (await move("other.example.com", **await confirmed(client, headers, runtime.authenticator, **step))).status_code == 403, \
+        "it counts for the address that was confirmed"
+    assert runtime.store.profiles() == before
+    proof = await confirmed(client, headers, runtime.authenticator, **step)
+    assert (await move("studio.example.com", **proof)).status_code == 200
+    assert runtime.store.profile("web")["host"] == "studio.example.com"
+    assert (await move("localhost", **proof)).status_code == 403, "it counts once"
 
 
 async def test_a_saved_password_goes_to_a_new_address_only_after_the_passkey(page, monkeypatch):

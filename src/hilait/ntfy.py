@@ -87,7 +87,7 @@ class NtfyNotifier:
         preview = grant.purpose[:180].strip() + ("…" if len(grant.purpose) > 180 else "")
         payload = {"topic": config["topic"], "title": grant.notification_title(),
                    "message": preview,
-                   "priority": 5 if grant.extra_checks else 4,
+                   "priority": 4,
                    "actions": [{"action": "view", "label": "Review and approve",
                                 "url": address + "?choice=approve"},
                                {"action": "view", "label": "Review and deny",

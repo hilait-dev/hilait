@@ -103,7 +103,8 @@ class World:
 
     async def connect(self):
         access = await self.tool("request_access", connection=self.profile, purpose="Test secrets on this machine. " * 4, fileAccess="Remote")
-        assert (await self.call("POST", f"/api/grants/{access['access']}/approve", {})).status_code == 200
+        proof = await confirmed(self.client, self.admin, self.runtime.authenticator, "grant_approve", access["access"])
+        assert (await self.call("POST", f"/api/grants/{access['access']}/approve", proof)).status_code == 200
         return access["access"]
 
     async def use(self, access, command, *, scope="once", approve=True, password="", **more):

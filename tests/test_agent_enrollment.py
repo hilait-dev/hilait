@@ -156,7 +156,7 @@ def test_mcp_bootstrap_stores_token_without_exposing_it_to_agent(tmp_path, unloc
         approved = client.post(f"/api/agent-enrollment/{requested['id']}/approve",
                                headers=headers,
                                json={"accounts": {"machine": ["legacy"]}, "code": requested["code"],
-                                     "passkey": app.state.runtime.authenticator.get(challenge["options"])})
+                                     "passkey": app.state.runtime.authenticator.get(challenge)})
         assert approved.status_code == 200
         claimed = call("agent_token_status")
         assert claimed["ready"] is True and "token" not in claimed

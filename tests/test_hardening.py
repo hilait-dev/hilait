@@ -18,6 +18,7 @@ from hilait.push import WebPush
 from hilait.server import create_app, run_agent_tool
 from hilait.sessions import Session
 from hilait.storage import Audit, Store
+from soft_authenticator import approve
 
 PURPOSE = "Check the loopback fixture for this automated test and report what it prints, nothing else. "
 
@@ -59,7 +60,9 @@ async def pending_sudo(m):
 
 
 async def decide(m, request, approved):
-    return await m.client.post(f"/api/sudo/{request}/decide", headers=m.headers, json={"approved": approved})
+    if approved:
+        return await approve(m.client, m.headers, m.runtime.authenticator, request, "sudo")
+    return await m.client.post(f"/api/sudo/{request}/decide", headers=m.headers, json={"approved": False})
 
 
 async def test_passwordless_sudo_never_sends_the_saved_password(machine):
@@ -257,8 +260,7 @@ async def test_sudo_rechecks_saved_login_after_wait(machine):
     job = sudo(m)
     request = await pending_sudo(m)
     change_account(m.runtime.store, sudo_secret=None)
-    await m.client.post(f"/api/sudo/{request}/decide", headers=m.headers,
-                        json={"approved": True, "password": "sample"})
+    assert (await approve(m.client, m.headers, m.runtime.authenticator, request, "sudo", password="sample")).status_code == 200
     with pytest.raises(PermissionError, match="No sudo password"):
         await asyncio.wait_for(job, 2)
 

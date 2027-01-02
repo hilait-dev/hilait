@@ -120,11 +120,18 @@ async def confirmed(client, headers: dict, authenticator: SoftAuthenticator, act
     """The `passkey` field for a request that needs a step-up check."""
     challenge = await client.post("/api/passkeys/challenge", json={"action": action, "target": target, **extra},
                                   headers={**headers, "Origin": authenticator.origin})
-    assert challenge.status_code == 200 and challenge.json()["required"], challenge.text
-    return {"passkey": authenticator.get(challenge.json()["options"])}
+    assert challenge.status_code == 200, challenge.text
+    return {"passkey": authenticator.get(challenge.json())}
 
 
-__all__ = ["ORIGIN", "RP_ID", "SoftAuthenticator", "cbor", "confirmed", "set_up", "sign_in", "unb64url"]
+async def approve(client, headers: dict, authenticator: SoftAuthenticator, request: str, kind: str = "grant", **body):
+    """Press Approve on a request for access or for sudo, and confirm it with the passkey."""
+    path = f"/api/grants/{request}/approve" if kind == "grant" else f"/api/sudo/{request}/decide"
+    proof = await confirmed(client, headers, authenticator, kind + "_approve", request)
+    return await client.post(path, headers=headers, json={"approved": True, **body, **proof})
+
+
+__all__ = ["ORIGIN", "RP_ID", "SoftAuthenticator", "approve", "cbor", "confirmed", "set_up", "sign_in", "unb64url"]
 
 
 TEST_KEY = "dGVzdC1vbmx5LWtleS10ZXN0LW9ubHkta2V5LXRlc3Q="

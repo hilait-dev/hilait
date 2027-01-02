@@ -1,7 +1,7 @@
 // Passkeys, shared by the workspace and the phone approval page.
 // signIn() and add() also ask the passkey for its PRF value, which the server uses to unlock Hilait's data.
-// Each page routes its API calls through attach(), which asks the server whether the action needs a passkey
-// and, if so, adds a WebAuthn assertion bound to that exact action and target.
+// Each page routes its API calls through attach(), which adds a WebAuthn assertion bound to the exact action and target
+// if the action needs one.
 (() => {
   const encode = buffer => btoa(String.fromCharCode(...new Uint8Array(buffer))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
   const decode = value => Uint8Array.from(atob(value.replace(/-/g, '+').replace(/_/g, '/') + '='.repeat((4 - value.length % 4) % 4)), c => c.charCodeAt(0));
@@ -9,7 +9,6 @@
 
   function stepFor(path, method, body) {
     let match;
-    if (path === '/api/passkeys/policy') return {action: 'passkey_policy', target: String(body?.policy || '')};
     if (method !== 'POST') return null;
     if (path === '/api/backup') return {action: 'backup_create', target: ''};
     if (path === '/api/activity/export') return {action: 'activity_export', target: ''};
@@ -68,9 +67,10 @@
   // call(path, method, body) must send a request without passing back through attach().
   async function attach(path, method, body, call, step = stepFor(path, method, body)) {
     if (!step) return body;
-    const challenge = await call('/api/passkeys/challenge', 'POST', step);
-    if (!challenge.required) return body;
-    return {...(body || {}), passkey: await assert(challenge.options)};
+    const options = await call('/api/passkeys/challenge', 'POST', step);
+    // Not from Hilait: a proxy answered, for example.
+    if (!options?.challenge) throw Object.assign(new Error('No connection to Hilait. Trying again…'), {offline: true});
+    return {...(body || {}), passkey: await assert(options)};
   }
 
   // Sign in, and unlock Hilait if it restarted. Returns {session, unlocked}.

@@ -83,7 +83,6 @@ async def world(tmp_path, screen: str, check: bool = True):
             for name in ("Claude Code", "Codex"):
                 runtime.store.create_agent(name)
             runtime.store.save_profiles([{**login, "id": "web", "name": "web-01"}, {**login, "id": "backup", "name": "backup-01"}])
-            runtime.passkeys.set_policy("all")
             if check:
                 await page.open(self.url)
                 await self.check("web-01")
@@ -163,13 +162,6 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         access = await hilait.ask()
         await hilait.notification(page, access)
         await page.sees("Claude Code wants to use web-01")
-        await page.send("WebAuthn.setUserVerified", authenticatorId=page.passkey, isUserVerified=False)
-        await page.click("Approve")
-        await page.sees("Not approved. Your passkey was not confirmed.")
-        assert hilait.grant(access).state == "Pending"
-        # Chrome's passkey refuses everything after a failure; the rest is about the machine.
-        runtime.passkeys.set_policy("off")
-
         saved = runtime.store.profiles()
         change_account(runtime.store, secret=runtime.store.encrypt("wrong"))
         await page.click("Approve")
@@ -214,6 +206,30 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         await page.sees("web-01 did not answer. Try again, or deny.")
         await page.click("Deny")
         await page.sees("Claude Code cannot use web-01.")
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_without_the_passkey_nothing_is_approved_but_deny_works(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        access = await hilait.ask()
+        await hilait.app.state.runtime.agents.approve(access)
+        command = asyncio.create_task(hilait.agent("Claude Code", "request_sudo", access=access, command="systemctl reload nginx",
+                                                   reason="The corrected configuration is only used after a reload."))
+        waiting = await hilait.ask("Codex", "backup")
+        # Chrome's passkey refuses everything after its first failure.
+        await page.send("WebAuthn.setUserVerified", authenticatorId=page.passkey, isUserVerified=False)
+        await page.open(hilait.url)
+        await page.click("Claude Code wants to run a sudo command on web-01", "#waiting")
+        for wants in ("Claude Code wants to run a sudo command on web-01", "Codex wants to use backup-01"):
+            await page.sees(wants)
+            await page.click("Approve")
+            await page.sees("Not approved. Your passkey was not confirmed.", wants)
+            assert hilait.grant(waiting).state == "Pending" and command.done() == ("sudo" not in wants)
+            await page.click("Deny")
+            await page.sees("Denied")
+            if "sudo" in wants:
+                await page.click("Next request: Codex on backup-01")
+        assert (await command)["cancelled"] and hilait.grant(waiting).state == "Denied"
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
@@ -428,7 +444,7 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
 
         async def drawn(kind, **item) -> str:
             item = {"agent": "Codex", "account": "deploy", "connection": "web-01", "multipleAccounts": True, "command": "uptime",
-                    "secrets": [{"name": "DEPLOY_TOKEN"}], "exposed": [], "scope": "once", **item}
+                    "secrets": [{"name": "DEPLOY_TOKEN"}], "exposed": [], **item}
             return await page.js(f"""(() => {{ const box = document.createElement('div');
               HilaitRequests.show(box, {json.dumps(kind)}, {json.dumps(item)}, () => {{}}, () => {{}}); return box.textContent; }})()""")
         MORE = "There is more to read before you can approve.Show moreDenyApprove"  # hidden, as long as it is not so
@@ -448,12 +464,9 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
                               "This command can give DEPLOY_TOKEN and TAILSCALE_KEY to Codex or to others. Hilait hides them in the output, "
                               "but not if the command changes them first. " + last +
                               "Other users of web-01 may see DEPLOY_TOKEN while the command runs." + MORE)
-        once = "Approve runs this command once."
         assert (await drawn("sudo")).startswith("Codex wants to run a sudo command with the account deploy on web-01")
         assert (await drawn("sudo", multipleAccounts=False)).startswith("Codex wants to run a sudo command on web-01")
-        assert once in await drawn("sudo") and "without another request" not in await drawn("sudo")
-        for scope in ("approval", "connection"):
-            assert once not in await drawn("sudo", scope=scope) and "without another request" in await drawn("sudo", scope=scope)
+        assert "Approve runs this command once." in await drawn("sudo")
         assert (await drawn("secret")).startswith("Codex wants to use DEPLOY_TOKEN with the account deploy on web-01")
         assert (await drawn("secret", sudo=True)).startswith("Codex wants to use DEPLOY_TOKEN with sudo and the account deploy on web-01")
         assert (await drawn("secret", sudo=True, multipleAccounts=False)).startswith("Codex wants to use DEPLOY_TOKEN with sudo on web-01")
@@ -1075,7 +1088,6 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
         runtime = hilait.app.state.runtime
         login, other = runtime.store.profiles()
         machine = with_accounts(login, "deploy", "admin")
-        machine["accounts"][1]["extra_checks"] = True
         runtime.store.save_profiles([machine, other])
         runtime.secrets.save({"name": "DEPLOY_TOKEN", "value": "invented-value-123", "service": "example.com",
                               "agent_ids": [runtime.store.agents()[0]["id"]], "profile_ids": ["web"]})
@@ -1106,7 +1118,7 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
         assert not await enabled(page, "Check and save"), "what can give access waits for the connection"
         await page.click("Remove admin", "#page")
         await page.sees("Remove admin from web-01?", "Its password is deleted from Hilait, and agents that use it are stopped. Nothing changes on web-01.")
-        await press("Remove admin")  # it requires confirmation, so the passkey is asked as before
+        await press("Remove admin")
         await page.until("!document.querySelector('#machine-page').innerText.includes('admin')")
         assert [row["id"] for row in runtime.store.profile("web")["accounts"]] == ["deploy"]
 
@@ -1210,7 +1222,7 @@ async def test_what_can_also_give_access_waits_for_the_connection(tmp_path):
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=14)
         await page.click("Settings")
-        for tab, form in (("Passkeys", "#passkey-policy-form"), ("Notifications", "#ntfy-form"), ("Activity review", "#review-form")):
+        for tab, form in (("Passkeys", "#settings-content"), ("Notifications", "#ntfy-form"), ("Activity review", "#review-form")):
             await page.click(tab, "#modal")
             await page.until(f"[...document.querySelectorAll('{form} .primary')].length && [...document.querySelectorAll('{form} .primary')].every(b => b.disabled)")
 

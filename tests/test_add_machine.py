@@ -42,7 +42,6 @@ async def owner(tmp_path, request):
     async with world(tmp_path, getattr(request, "param", "computer"), check=False) as (hilait, page), example_names(hilait.machine):
         runtime = hilait.app.state.runtime
         runtime.store.save_profiles([])
-        runtime.passkeys.set_policy("elevated")
         await page.open(hilait.url)
         yield hilait, page
 

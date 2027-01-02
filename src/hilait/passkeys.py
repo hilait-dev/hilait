@@ -32,17 +32,14 @@ from .encoding import b64url, unb64url
 from .storage import Audit, Store, utc_now
 from .vault import Vault, prf_value
 
-SETTINGS_FILE = "passkey-settings.enc"
 CHALLENGE_SECONDS = 120
 INVITE_SECONDS = 15 * 60
 MAX_PASSKEYS = 10
 FAILURES_RECORDED = 20  # failed sign-ins written to the activity log per hour; the rest are counted
-POLICIES = ("off", "elevated", "all")
-# Approvals ask for a passkey according to the policy. Rejecting, pausing, and revoking never ask.
-APPROVALS = {"grant_approve", "sudo_approve", "account_change"}
-# These always ask: they expose credentials, change who can sign in, let in a new agent, or replace the running code.
-ALWAYS = {"hilait_update", "sudo_password", "passkey_add", "passkey_delete", "passkey_policy", "connection_address",
-          "backup_create", "agent_token_approve", "activity_export", "secret_save", "secret_use"}
+# These always ask: they approve something, expose credentials, change who can sign in, or replace the running code.
+# Denying, pausing, stopping and removing never ask.
+ACTIONS = {"grant_approve", "sudo_approve", "secret_use", "agent_token_approve", "secret_save", "connection_address", "sudo_password",
+           "passkey_add", "passkey_delete", "backup_create", "activity_export", "hilait_update"}
 ALG_ES256, ALG_EDDSA, ALG_RS256 = -7, -8, -257
 FLAG_UP, FLAG_UV, FLAG_AT = 0x01, 0x04, 0x40
 
@@ -205,24 +202,12 @@ class Passkeys:
         return self.vault.configured
 
     def status(self) -> dict:
-        return {"policy": self.policy(),
-                "passkeys": [{"id": item["id"], "name": item["name"], "origin": item["origin"],
+        return {"passkeys": [{"id": item["id"], "name": item["name"], "origin": item["origin"],
                               "created_utc": item["created_utc"], "last_used_utc": item.get("last_used_utc")}
                              for item in self.vault.passkeys()]}
 
     def origins(self) -> list[str]:
         return sorted({item["origin"] for item in self.vault.passkeys()})
-
-    def policy(self) -> str:
-        policy = self.store.read_secure(SETTINGS_FILE, {}).get("policy", "elevated")
-        return policy if policy in POLICIES else "elevated"
-
-    def set_policy(self, policy: str) -> dict:
-        if policy not in POLICIES:
-            raise ValueError("Choose when to require a passkey.")
-        self.store.write_secure(SETTINGS_FILE, {"policy": policy})
-        self.audit.write("passkey_policy_changed", {}, {"policy": policy})
-        return self.status()
 
     def delete(self, credential_id: str) -> dict:
         removed = self.vault.remove(credential_id)
@@ -400,25 +385,14 @@ class Passkeys:
         return stored
 
     # -- step-up verification ---------------------------------------------------------------
-    def required(self, action: str, *, elevated: bool) -> bool:
-        if action in ALWAYS:
-            return True
-        if action not in APPROVALS:
+    def assertion_options(self, session: str, action: str, target: str, origin: str) -> dict:
+        if action not in ACTIONS:
             raise ValueError("Unknown passkey action.")
-        policy = self.policy()
-        return policy == "all" or (policy == "elevated" and elevated)
-
-    def assertion_options(self, session: str, action: str, target: str, origin: str, *, elevated: bool) -> dict:
-        if not self.required(action, elevated=elevated):
-            return {"required": False}
         rp_id, ids = self._here(origin)
-        return {"required": True, "options": self._request_options(
-            self._challenge(session, "assert", action, target or ""), rp_id, ids, prf=False)}
+        return self._request_options(self._challenge(session, "assert", action, target or ""), rp_id, ids, prf=False)
 
-    def verify(self, session: str, action: str, target: str, assertion: dict | None, *, elevated: bool) -> None:
-        """Raise unless the policy is satisfied for this action and target."""
-        if not self.required(action, elevated=elevated):
-            return
+    def verify(self, session: str, action: str, target: str, assertion: dict | None) -> None:
+        """Raise unless the owner confirmed exactly this action and target with a passkey."""
         if not isinstance(assertion, dict) or not isinstance(assertion.get("response"), dict):
             raise PermissionError("Verify with your passkey (fingerprint) to confirm this.")
         with self.lock:

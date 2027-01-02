@@ -419,7 +419,6 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             # ---- Why it cannot be approved ----
             access = await ask("Claude Code", "files-01")
             good = store.profiles()
-            runtime.passkeys.set_policy("off")
             change_account(store, "files-01", secret=store.encrypt("wrong"))
             await show(access)
             await read(page)

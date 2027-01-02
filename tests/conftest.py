@@ -39,14 +39,10 @@ def reviews_run_here(request, monkeypatch):
 
 @pytest.fixture
 def unlock():
-    """Set up a runtime with a first passkey and return a signed-in session token.
-
-    Approvals do not ask for a passkey unless a test turns that on; `runtime.authenticator` is the passkey.
-    """
+    """Set up a runtime with a first passkey, `runtime.authenticator`, and return a signed-in session token."""
     def activate(runtime):
         runtime.authenticator = SoftAuthenticator()
         set_up(runtime.passkeys, runtime.authenticator)
         runtime.load_unlocked()
-        runtime.passkeys.set_policy("off")
         return runtime.auth.create()
     return activate

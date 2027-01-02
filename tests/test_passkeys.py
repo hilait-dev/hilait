@@ -202,30 +202,24 @@ def test_flooding_sign_in_cannot_block_the_owner_or_fill_the_log(passkeys):
 def test_step_up_checks_are_bound_and_single_use(passkeys):
     phone = SoftAuthenticator()
     set_up(passkeys, phone)
-    assert passkeys.policy() == "elevated"
-    assert passkeys.assertion_options("s1", "grant_approve", "g1", ORIGIN, elevated=False) == {"required": False}
-    passkeys.verify("s1", "grant_approve", "g1", None, elevated=False)
-    with pytest.raises(PermissionError, match="Verify with your passkey"):
-        passkeys.verify("s1", "grant_approve", "g1", None, elevated=True)
-    passkeys.set_policy("off")
-    for action in ("hilait_update", "sudo_password", "passkey_add", "passkey_delete", "passkey_policy", "connection_address"):
-        assert passkeys.required(action, elevated=False)
+    for action in ("grant_approve", "sudo_approve", "secret_use", "agent_token_approve", "connection_address", "hilait_update", "sudo_password"):
+        with pytest.raises(PermissionError, match="Verify with your passkey"):
+            passkeys.verify("s1", action, "g1", None)
     with pytest.raises(ValueError, match="Unknown"):
-        passkeys.required("grant_reject", elevated=True)
-    passkeys.set_policy("all")
+        passkeys.assertion_options("s1", "grant_reject", "g1", ORIGIN)
 
     def ask(**kw):
-        return phone.get(passkeys.assertion_options("s1", "grant_approve", "g1", ORIGIN, elevated=False)["options"], **kw)
+        return phone.get(passkeys.assertion_options("s1", "grant_approve", "g1", ORIGIN), **kw)
     for session, action, target in (("s1", "grant_approve", "g2"), ("s1", "sudo_approve", "g1"), ("other", "grant_approve", "g1")):
         with pytest.raises(PermissionError, match="does not match"):
-            passkeys.verify(session, action, target, ask(), elevated=False)
+            passkeys.verify(session, action, target, ask())
     answer = ask()
-    passkeys.verify("s1", "grant_approve", "g1", answer, elevated=False)
+    passkeys.verify("s1", "grant_approve", "g1", answer)
     with pytest.raises(PermissionError, match="does not match"):
-        passkeys.verify("s1", "grant_approve", "g1", answer, elevated=False)
+        passkeys.verify("s1", "grant_approve", "g1", answer)
     login = passkeys.login_options(ORIGIN)
     with pytest.raises(PermissionError, match="does not match"):
-        passkeys.verify("s1", "grant_approve", "g1", phone.get(login), elevated=False)
+        passkeys.verify("s1", "grant_approve", "g1", phone.get(login))
 
 
 def test_cbor_decoder_limits():

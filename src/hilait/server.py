@@ -29,7 +29,7 @@ from . import __version__, backup, log_export
 from . import remote_exec
 from .clients import setup_messages
 from . import accounts as logins
-from .agents import AGENT_WARNING, ELEVATED_WARNING, ENDED, IDLE_MINUTES, AgentRuntime, login_profile
+from .agents import AGENT_WARNING, ENDED, IDLE_MINUTES, AgentRuntime, login_profile
 from .admin_auth import AdminAuth
 from .enrollment import AgentEnrollment
 from .files import FileService
@@ -96,7 +96,6 @@ class Runtime:
         self.agents_seen: dict[str, str] = {}  # agent id -> last contact, since this start
         self._agent_noticed: dict[str, float] = {}
         self.sudo_requests: dict[str, tuple[dict, asyncio.Future]] = {}
-        self.sudo_consents: set[str] = set()
         self.answers: dict[tuple[str, str], dict] = {}  # how the newest sudo and secret requests ended
         self.updates = UpdateManager(self.store, self.audit)
         self.old_files: str | None = None
@@ -135,7 +134,6 @@ class Runtime:
     def access_ended(self, grant) -> None:
         """Access ended while a sudo or secret request was waiting: nobody can approve it any more."""
         self.secret_use.end(grant)
-        self.sudo_consents.discard(grant.id)
         for item, future in list(self.sudo_requests.values()):
             if item["grant"] == grant.id and not future.done():
                 future.set_result({"approved": False})
@@ -380,10 +378,8 @@ def create_app(root: Path | None = None) -> FastAPI:
                             if record.get("context", {}).get("agentId") and record.get("context", {}).get("profile")), {})
             tier = grant.privilege if grant else context.get("privilege", "legacy")
             settings = runtime.reviewer.settings()
-            thresholds = (settings["elevated_revoke_thresholds"] if (grant.extra_checks if grant else context.get("extra_checks", tier == "elevated"))
-                          else settings["revoke_thresholds"])
             triggered = {axis: {"score": result.get(axis), "threshold": limit}
-                         for axis, limit in thresholds.items()
+                         for axis, limit in settings["revoke_thresholds"].items()
                          if limit is not None and type(result.get(axis)) is int and result[axis] <= limit}
             handled = runtime.store.read("review-revocations.json", {})
             if triggered and handled.get(grant_id) != result["reviewed_utc"]:
@@ -438,42 +434,28 @@ def create_app(root: Path | None = None) -> FastAPI:
         """The address the browser shows; passkeys are tied to it and check it again in the signed response."""
         return request.headers.get("origin", "")
 
-    def step_up_target(action: str, target: str) -> tuple[str, bool]:
-        """Return the canonical target and whether the action is elevated."""
-        if action == "account_change":
-            return target, True
+    def step_up_target(action: str, target: str) -> str:
+        """The target of an action that needs a passkey, if it can be confirmed now."""
         if action == "grant_approve":
-            return target, runtime.agents.pending(target).extra_checks
-        if action == "sudo_approve":
-            if target not in runtime.sudo_requests:
-                raise KeyError("Sudo request not found.")
-            return target, True
-        if action == "sudo_password":
+            runtime.agents.pending(target)
+        elif action == "sudo_approve" and target not in runtime.sudo_requests:
+            raise KeyError("Sudo request not found.")
+        elif action == "sudo_password":
             runtime.sessions.get(target)
-            return target, True  # types a root-capable password
-        if action == "hilait_update":
-            if not VERSION_PATTERN.fullmatch(target):
-                raise ValueError("Choose a version from the list.")
-            return target, True  # changes the code that holds every credential
-        if action in {"passkey_add", "passkey_delete", "passkey_policy", "connection_address", "backup_create",
-                      "agent_token_approve", "activity_export"}:
-            return target, True
-        if action == "secret_save":
-            if target != "new":
-                runtime.secrets.get(target)
-            return target, True
-        if action == "secret_use":
+        elif action == "hilait_update" and not VERSION_PATTERN.fullmatch(target):
+            raise ValueError("Choose a version from the list.")
+        elif action == "secret_save" and target != "new":
+            runtime.secrets.get(target)
+        elif action == "secret_use":
             request_id, _, scope = target.partition("/")
             if request_id not in runtime.secret_use.requests:
                 raise KeyError("That request was already answered or has expired.")
             if scope not in SECRET_SCOPES:
                 raise ValueError("Choose one time, or this connection only.")
-            return target, True
-        raise ValueError("Unknown passkey action.")
+        return target
 
     def require_passkey(session: str, action: str, target: str, payload: dict) -> None:
-        target, elevated = step_up_target(action, target)
-        runtime.passkeys.verify(session, action, target, payload.get("passkey"), elevated=elevated)
+        runtime.passkeys.verify(session, action, step_up_target(action, target), payload.get("passkey"))
 
     def agent(authorization: str | None = Header(default=None)) -> dict:
         if not authorization or not authorization.startswith("Bearer "):
@@ -782,7 +764,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def read_login(payload: dict, before: dict | None, windows: bool = False) -> tuple[dict, list[str] | None]:
         """One account as the owner typed it, and the passwords to try for sudo (None: nothing about sudo has to be tried)."""
         field, store = logins.FieldError, runtime.store
-        row = dict(before) if before else {"id": str(uuid.uuid4()), "sudo_policy": "per_request", "extra_checks": False}
+        row = dict(before) if before else {"id": str(uuid.uuid4())}
         row["username"] = str(payload.get("username") or "").strip()
         if not logins.valid_username(row["username"]):
             raise field("username", "Enter the username.")
@@ -828,35 +810,11 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise field("sudo_secret", "Enter the sudo password.")
         return row, tries + ([store.decrypt(saved)] if saved else [])
 
-    def guard_accounts(session, payload, profiles, old, new):
-        """Compare saved identities immediately before writing, after any asynchronous key work."""
-        def identities(profile):
-            if not profile:
-                return {}
-            host = profile["host"].strip().lower().rstrip(".")
-            return {a["id"]: (host, int(profile.get("port", 22)), a["username"], bool(a["extra_checks"]))
-                    for a in logins.accounts(profile)}
-
-        before, after = identities(old), identities(new)
-        removed = any(login[-1] and after.get(key) != login for key, login in before.items())
-        # A second connection can point at a login already protected elsewhere.
-        added = {login[:3] for key, login in after.items() if not login[-1] and before.get(key) != login}
-        duplicate = added and any(login[-1] and login[:3] in added
-                                  for p in profiles for login in identities(p).values())
-        moved = old and new and (old["host"], old.get("port", 22)) != (new["host"], new.get("port", 22))
-        address = moved and any(a.get("secret") or a.get("sudo_secret") for a in logins.accounts(old))
-        if not (removed or duplicate or address):
+    def guard_address(session: str, payload: dict, old: dict, new: dict) -> None:
+        """Another address needs the passkey: the login, and whatever agents do, would go to another machine."""
+        if not old or logins.endpoint(old) == logins.endpoint(new):
             return
-        action = "connection_address" if address else "account_change"
-        if not runtime.passkeys.required(action, elevated=True):
-            return
-        target = old.get("id", "new")
-        if removed or duplicate:
-            # Bind the assertion to this transition without logging usernames or login material.
-            # A newly added row gets a fresh UUID on each attempt.
-            proposed = {k if k in before else "new": v for k, v in after.items()}
-            scope = [target, old.get("credential_revisions"), before, proposed]
-            target = hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
+        action, target = "connection_address", f"{old['id']} {logins.endpoint(new)}"
         if "passkey" not in payload:
             raise HTTPException(403, detail={"message": "Verify with your passkey (fingerprint) to confirm this.",
                                              "step": {"action": action, "target": target}})
@@ -881,7 +839,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             try:
                 if not fingerprint and place not in hosts:
                     await sessions.examine(login_profile(new, keys[0]))  # only asks for the fingerprint: none can be the right one
-                guard_accounts(session, payload, profiles, old, new)
+                guard_address(session, payload, old, new)
                 for key in keys:
                     row = logins.account(new, key)
                     tries = sudo if sudo is not None else [store.decrypt(row["sudo_secret"])] if row.get("unchecked") and row.get("sudo_secret") else []
@@ -913,7 +871,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                         "reason": getattr(exc, "reason", "") or getattr(exc, "code", "") or getattr(exc, "field", "") or "other"})
                 raise
         else:
-            guard_accounts(session, payload, profiles, old, new)
+            guard_address(session, payload, old, new)
         if await request.is_disconnected():  # Cancel
             raise HTTPException(499, "Cancelled.")
         if store.profiles() != profiles:
@@ -1101,13 +1059,12 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.agents._notify({"type": "profiles"})
         return {"deleted": group_id}
 
-    @app.delete("/api/profiles/{profile_id}")
-    async def delete_profile(profile_id: str, payload: dict | None = None, session: str = Depends(admin_session)):
+    @app.delete("/api/profiles/{profile_id}", dependencies=[Depends(admin)])
+    async def delete_profile(profile_id: str):
         profiles = runtime.store.profiles()
         if not any(p["id"] == profile_id for p in profiles):
             raise KeyError("Connection not found.")
         old = next(p for p in profiles if p["id"] == profile_id)
-        guard_accounts(session, payload or {}, profiles, old, {})
         name = old["name"]
         runtime.store.save_profiles([p for p in profiles if p["id"] != profile_id])
         runtime.audit.write("connection_deleted", {"profile": profile_id, "connection": name}, {})
@@ -1252,8 +1209,6 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def grant_action(grant_id: str, action: str, payload: dict, session: str = Depends(admin_session)):
         grant = runtime.agents.pending(grant_id)
         if action == "approve":
-            if grant.extra_checks and payload.get("elevated_confirmed") is not True:
-                raise ValueError("Confirm this account before approving the connection.")
             require_passkey(session, "grant_approve", grant_id, payload)
             return (await runtime.agents.approve(grant_id, duration_hours=payload.get("duration_hours"),
                         permanent=payload.get("permanent") is True)).public()
@@ -1400,12 +1355,6 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def passkey_status():
         return runtime.passkeys.status()
 
-    @app.put("/api/passkeys/policy")
-    async def passkey_policy(payload: dict, session: str = Depends(admin_session)):
-        policy = str(payload.get("policy", ""))
-        require_passkey(session, "passkey_policy", policy, payload)
-        return runtime.passkeys.set_policy(policy)
-
     @app.post("/api/passkeys/invite")
     async def passkey_invite(payload: dict, response: Response, session: str = Depends(admin_session)):
         """A one-time link that adds one more passkey, on this device or another."""
@@ -1424,10 +1373,10 @@ def create_app(root: Path | None = None) -> FastAPI:
     @app.post("/api/passkeys/challenge")
     async def passkey_challenge(payload: dict, request: Request, session: str = Depends(admin_session)):
         action = payload.get("action", "")
-        target, elevated = step_up_target(action, str(payload.get("target", "")))
+        target = step_up_target(action, str(payload.get("target", "")))
         if action == "agent_token_approve":  # a mistyped code should not cost a passkey prompt
             runtime.enrollment.check_code(target, str(payload.get("code", "")))
-        return runtime.passkeys.assertion_options(session, action, target, page_origin(request), elevated=elevated)
+        return runtime.passkeys.assertion_options(session, action, target, page_origin(request))
 
     @app.post("/api/old-files/seen", dependencies=[Depends(admin)])
     async def old_files_seen():
@@ -1473,7 +1422,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         saved = runtime.reviewer.save_settings(payload)
         runtime.audit.write("review_settings_changed", {}, {key: saved[key] for key in (
             "provider", "endpoint", "model", "mode", "review_level", "alert_thresholds", "revoke_thresholds",
-            "elevated_revoke_thresholds", "revoke_all_tiers_on_safety")})
+            "revoke_all_tiers_on_safety")})
         return saved
 
     @app.post("/api/review/models", dependencies=[Depends(admin)])
@@ -1717,7 +1666,7 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
     def access_view(grant) -> dict:
         # Agents are told the idle timeout so a long-running command is polled rather than left unattended.
         return {**grant.public(), "idleTimeoutMinutes": IDLE_MINUTES,
-                "warning": ELEVATED_WARNING if grant.extra_checks else AGENT_WARNING}
+                "warning": AGENT_WARNING}
     if tool == "request_access":
         grant = await agents.request(identity, payload["connection"], one_line(runtime.hiding, payload["purpose"]),
                                      payload.get("privilege"), payload.get("account"))
@@ -1798,40 +1747,31 @@ async def _sudo(runtime: Runtime, grant, command: str, reason: str) -> dict:
 
 
 async def _run_sudo(runtime: Runtime, grant, profile: dict, command: str, reason: str) -> dict:
-    policy = profile.get("sudo_policy", "per_request")
-    authorization = runtime.agents.active_authorization(grant.agent_id, grant.profile_id, grant.privilege)
-    consent_key = grant.id if policy == "per_connection" else authorization["id"] if policy == "per_authorization" and authorization else grant.id
-    ask = policy == "per_request" or policy != "never" and consent_key not in runtime.sudo_consents
-    if ask:
-        request_id = str(uuid.uuid4())
-        future = asyncio.get_running_loop().create_future()
-        item = {"id": request_id, "grant": grant.id, "session": grant.session_id,
-                "agent": grant.agent, "connection": grant.connection, "account": grant.account,
-                "command": runtime.hiding.text(command), "reason": reason,
-                "multipleAccounts": grant.multiple_accounts, "requestedUtc": utc_now(),
-                "scope": ("once" if policy == "per_request" else
-                          "approval" if policy == "per_authorization" and authorization else "connection")}
-        runtime.sudo_requests[request_id] = (item, future)
-        runtime.agents._notify({"type": "sudo_request", "request": item})
-        asyncio.create_task(runtime.push.notify_sudo(item))
-        try:
-            decision = await asyncio.wait_for(future, SUDO_WAIT_SECONDS)
-        except (asyncio.TimeoutError, TimeoutError):
-            runtime.answered("sudo", item, "Expired")
-            raise TimeoutError("Nobody answered the sudo request in time. The command was not run; you can ask again.") from None
-        finally:
-            runtime.sudo_requests.pop(request_id, None)
-        if not decision["approved"]:
-            return {"cancelled": True, "exitCode": None, "output": ""}
+    request_id = str(uuid.uuid4())
+    future = asyncio.get_running_loop().create_future()
+    item = {"id": request_id, "grant": grant.id, "session": grant.session_id,
+            "agent": grant.agent, "connection": grant.connection, "account": grant.account,
+            "command": runtime.hiding.text(command), "reason": reason,
+            "multipleAccounts": grant.multiple_accounts, "requestedUtc": utc_now()}
+    runtime.sudo_requests[request_id] = (item, future)
+    runtime.agents._notify({"type": "sudo_request", "request": item})
+    asyncio.create_task(runtime.push.notify_sudo(item))
+    try:
+        decision = await asyncio.wait_for(future, SUDO_WAIT_SECONDS)
+    except (asyncio.TimeoutError, TimeoutError):
+        runtime.answered("sudo", item, "Expired")
+        raise TimeoutError("Nobody answered the sudo request in time. The command was not run; you can ask again.") from None
+    finally:
+        runtime.sudo_requests.pop(request_id, None)
+    if not decision["approved"]:
+        return {"cancelled": True, "exitCode": None, "output": ""}
     if grant.state != "Approved":
         raise PermissionError(f"Access is {grant.state}; the sudo command was not run.")
     password = runtime.agents.sudo_password(grant, profile)
-    if ask and policy != "per_request":
-        runtime.sudo_consents.add(consent_key)
     runtime.audit.write("sudo_requested", grant.context(), {"command": command, "reason": reason})
     session = runtime.sessions.get(grant.session_id)
     session.note({"type": "command", "command": runtime.hiding.text(command), "sudo": True, "secrets": [],
-                  "approvedUtc": utc_now() if ask else None})
+                  "approvedUtc": utc_now()})
     exit_code = None
     try:
         exit_code, output, truncated = await asyncio.to_thread(remote_exec.sudo, session.client.get_transport(), command, password)

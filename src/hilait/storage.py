@@ -697,7 +697,7 @@ class Audit:
         summary = summaries.setdefault(grant, {
             "grant": grant, "agent": None, "agentId": None, "connection": None, "purpose": None, "privilege": None,
             "lastUtc": None, "lastSequence": 0, "notedUtc": None})
-        for name in ("agent", "agentId", "connection", "purpose", "privilege", "account", "extra_checks"):
+        for name in ("agent", "agentId", "connection", "purpose", "privilege", "account"):
             if summary.get(name) is None:
                 summary[name] = context.get(name)
         # Reviews and notifications are recorded about a session later. They are not its activity.

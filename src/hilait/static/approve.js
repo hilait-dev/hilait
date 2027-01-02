@@ -105,21 +105,20 @@
   }
 
   // ---- Deciding ----
-  function request(approved, scope, confirmed) {
+  function request(approved, scope) {
     if (kind === 'access') {
       const body = {};
       if (approved && scope === 'hour') body.duration_hours = 1;
       if (approved && scope === 'permanent') body.permanent = true;
-      if (approved && confirmed) body.elevated_confirmed = true;
       return [`/api/grants/${id}/${approved ? 'approve' : 'reject'}`, body];
     }
     return [`/api/${kind === 'sudo' ? 'sudo' : 'secret-requests'}/${id}/decide`, {approved, ...(kind === 'secret' && approved ? {scope} : {})}];
   }
-  async function decide(approved, scope, confirmed) {
+  async function decide(approved, scope) {
     if (sending || lost) return;
     sending = true; sent = problem = null; paint();
     try {
-      const [path, body] = request(approved, scope, confirmed);
+      const [path, body] = request(approved, scope);
       const full = await window.HilaitPasskey.attach(path, 'POST', body, rawApi);
       if (over || !update) return;
       sent = {approved, scope};

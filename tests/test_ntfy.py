@@ -8,6 +8,7 @@ import pytest
 
 from machines import allow_all
 from hilait.server import create_app
+from soft_authenticator import approve
 
 
 @pytest.mark.asyncio
@@ -76,7 +77,7 @@ async def test_expired_request_cannot_be_approved_or_denied(tmp_path, unlock):
     grant.requested_utc = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         assert (await client.get(f"/api/grants/{grant.id}", headers=admin)).json()["state"] == "Expired"
-        assert (await client.post(f"/api/grants/{grant.id}/approve", headers=admin, json={})).status_code == 400
+        assert (await approve(client, admin, runtime.authenticator, grant.id)).status_code == 400
         assert (await client.post(f"/api/grants/{grant.id}/reject", headers=admin, json={})).status_code == 400
 
 

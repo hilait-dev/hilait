@@ -42,7 +42,6 @@ DECIDED = {
     "POST /api/auth/logout": (1, AWAY),
     "POST /api/passkeys/{}/delete": (1, AWAY),
     "POST /api/passkeys/invite": (1, "gives access"),
-    "PUT /api/passkeys/policy": (1, "the same button can also make it less strict"),
     "POST /api/passkeys/challenge": (1, "belongs to another request, and goes the way of that one"),
     "POST /api/auth/passkey/options": (1, "signs in"),
     "POST /api/auth/passkey/verify": (1, "signs in"),

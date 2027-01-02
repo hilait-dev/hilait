@@ -88,17 +88,3 @@ async def test_permission_changes_keep_other_pending_requests(tmp_path, unlock):
         assert response.status_code == 200
         assert ordinary.state == "Pending"
         assert other.state == "Revoked"
-
-
-async def test_an_account_that_asks_for_confirmation_does_so_without_a_name_too(page):
-    runtime, client = page
-    agent, _ = runtime.store.create_agent("Frame Finch")
-    runtime.passkeys.set_policy("elevated")
-    row = {"auth_method": "password", "allowed_agent_ids": [agent["id"]], "sudo_policy": "per_request"}
-    runtime.store.save_profiles([{"id": "studio", "name": "web-01", "host": "localhost", "port": 22, "platform": "unix", "default_account": "videos", "accounts": [
-        {**row, "id": "first", "username": "viewer", "extra_checks": False}, {**row, "id": "videos", "username": "renderer", "extra_checks": True}]}])
-    grant = await runtime.agents.request(agent, "studio", PURPOSE)
-    assert grant.extra_checks and grant.used_default and grant.account == "renderer"
-    assert (await client.post(f"/api/grants/{grant.id}/approve", json={})).status_code == 400
-    assert (await client.post(f"/api/grants/{grant.id}/approve", json={"elevated_confirmed": True, "permanent": True})).status_code == 403
-    assert grant.state == "Pending" and not runtime.agents.active_authorizations()

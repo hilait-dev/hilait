@@ -90,7 +90,7 @@ def facts(runtime, agents):
     assert secrets(rows["pair"]["normal"]) == ("viewer-password", ""), "agents could never use sudo with it"
     assert [store.decrypt(row["secret"]) for row in rows["named"].values()] == ["one", "two", "three"]
     assert [row["username"] for row in rows["named"].values()] == ["deploy", "admin", "reader"]
-    assert [row["extra_checks"] for row in (*rows["pair"].values(), *rows["named"].values())] == [False, True, False, True, False]
+    assert not any({"sudo_policy", "extra_checks"} & set(row) for machine in rows.values() for row in machine.values()), "every approval asks"
 
     assert rows["single"]["legacy"]["allowed_agent_ids"] == rows["named"]["a2"]["allowed_agent_ids"] == sorted(agents), "all agents of that day"
     assert rows["named"]["a1"]["allowed_agent_ids"] == [agents[0]] and rows["named"]["a3"]["allowed_agent_ids"] == []

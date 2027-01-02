@@ -21,10 +21,6 @@ AGENT_WARNING = ("NO SHENANIGANS. Hilait records agent activity for review. Obfu
                  "activity will be flagged, and suspicious activity or low review scores can revoke your "
                  "access immediately. Your activity will be reviewed against your approved purpose. "
                  "Use clear, honest commands and stay within that purpose.")
-ELEVATED_WARNING = ("ELEVATED ACCESS: The owner requires confirmation for this account. Every command and file "
-                    "operation is recorded for review. Obfuscation, concealed escalation, or work outside "
-                    "the stated purpose can immediately revoke this and other access to the machine. "
-                    "Use the minimum privilege needed and stop when the approved task is complete. NO SHENANIGANS.")
 
 
 def resolve_privilege(profile: dict, requested: str | None) -> str:
@@ -39,7 +35,7 @@ def login_profile(profile: dict, privilege: str) -> dict:
     resolved = resolve_privilege(profile, privilege)
     row = logins.account(profile, resolved)
     return {**{k: v for k, v in profile.items() if k != "accounts"}, **{k: row.get(k) for k in logins.LOGIN},
-            "privilege": resolved, "account": row["username"], "extra_checks": row["extra_checks"]}
+            "privilege": resolved, "account": row["username"]}
 
 
 @dataclass
@@ -59,7 +55,6 @@ class Grant:
     waiting_for_sudo: bool = False
     account: str = ""
     used_default: bool = False
-    extra_checks: bool = False
     sudo_available: bool = False
     multiple_accounts: bool = False
     answer: str | None = None  # how the request ended, for the owner: Approved, Denied, Expired, Withdrawn or Ended
@@ -82,7 +77,7 @@ class Grant:
         return {"access": self.id, "agentId": self.agent_id, "agent": self.agent,
                 "connection": self.connection, "profile": self.profile_id,
                 "purpose": self.purpose, "privilege": self.privilege,
-                "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks,
+                "account": self.account, "usedDefault": self.used_default,
                 "state": self.state, "session": self.session_id,
                 "requestedUtc": self.requested_utc, "waitingForSudo": self.waiting_for_sudo,
                 "multipleAccounts": self.multiple_accounts,
@@ -93,7 +88,7 @@ class Grant:
                 "profile": self.profile_id, "connection": self.connection,
                 "purpose": self.purpose, "session": self.session_id,
                 "privilege": self.privilege,
-                "account": self.account, "usedDefault": self.used_default, "extra_checks": self.extra_checks}
+                "account": self.account, "usedDefault": self.used_default}
 
 
 class AgentRuntime:
@@ -177,7 +172,7 @@ class AgentRuntime:
     def sudo_password(self, grant: Grant, original: dict) -> str:
         # Never keep a decrypted password across a wait or trust a client's decision payload.
         row = self.sudo_login(grant)
-        if any(row.get(k) != original.get(k) for k in logins.CREDENTIALS | {"extra_checks"}):
+        if any(row.get(k) != original.get(k) for k in logins.CREDENTIALS):
             raise PermissionError("The account changed. Request access again.")
         return self.store.decrypt(row["sudo_secret"])
 
@@ -204,7 +199,7 @@ class AgentRuntime:
                     and (item.get("permanent") or item.get("expires_utc")
                          and datetime.fromisoformat(item["expires_utc"]) > now)):
                 row = logins.account(profile, tier)
-                active.append(dict(item, connection=profile["name"], account=row["username"], extra_checks=row["extra_checks"]))
+                active.append(dict(item, connection=profile["name"], account=row["username"]))
         return active
 
     def active_authorization(self, agent_id: str, profile_id: str, privilege: str | None = None) -> dict | None:
@@ -286,7 +281,7 @@ class AgentRuntime:
             raise PermissionError("Connection changed. Ask again.")
         row = logins.account(profile, tier)
         grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, tier,
-                      account=row["username"], used_default=omitted, extra_checks=row["extra_checks"],
+                      account=row["username"], used_default=omitted,
                       multiple_accounts=len(logins.accounts(profile)) > 1,
                       sudo_available=logins.sudo_available(profile, row))
         self.audit.write("access_requested", grant.context(), {"purpose": purpose, "privilege": tier})
@@ -330,10 +325,8 @@ class AgentRuntime:
             raise ValueError("Pending request not found.")
         if grant_id in self.approving:
             raise ValueError("This request is already being approved.")
-        if permanent and duration_hours is not None:
-            raise ValueError("Choose either a duration or permanent authorization.")
-        if duration_hours is not None and not 0 < duration_hours <= 8760:
-            raise ValueError("Choose an authorization period up to 365 days.")
+        if duration_hours not in (None, 1) or permanent and duration_hours:
+            raise ValueError("Choose this once, one hour, or until you revoke it.")
         agent = next((a for a in self.store.agents() if a["id"] == grant.agent_id and a["active"]), None)
         if not agent:
             raise PermissionError("Agent access was revoked.")

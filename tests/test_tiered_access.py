@@ -91,11 +91,11 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
         elevated = await client.post("/agent/request_access", headers=agent_headers, json={
             "connection": profile["id"], "privilege": "elevated", "purpose": PURPOSE})
         assert elevated.status_code == 200, elevated.text
-        assert "ELEVATED ACCESS" in elevated.json()["warning"]
+        assert "NO SHENANIGANS" in elevated.json()["warning"]
         assert elevated.json()["privilege"] == "elevated"
         elevated_approval = await client.post(
             f"/api/grants/{elevated.json()['access']}/approve", headers=headers, json={})
-        assert elevated_approval.status_code == 400
+        assert elevated_approval.status_code == 403
         normal = await client.post("/agent/request_access", headers=agent_headers, json={
             "connection": profile["id"], "privilege": "normal", "purpose": PURPOSE})
         assert normal.status_code == 200, normal.text
@@ -156,7 +156,7 @@ async def test_elevated_review_revokes_only_its_tier_unless_safety_cross_tier_en
                 "reviewed_utc": f"2026-10-11T00:00:0{reviewed[0]}+00:00"}
 
     monkeypatch.setattr(runtime.reviewer, "review", low_review)
-    runtime.reviewer.save_settings({"elevated_revoke_thresholds": {"safety": 3}})
+    runtime.reviewer.save_settings({"revoke_thresholds": {"safety": 3}})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.post(f"/api/review/{elevated.id}", headers=headers)
         assert response.status_code == 200, response.text

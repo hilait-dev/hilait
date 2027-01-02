@@ -84,15 +84,6 @@ async def test_a_sudo_command_that_fails_on_the_way_has_an_end_too(machine, monk
     assert machine.runtime.sessions.get(machine.grant.session_id).notes[-1][1] == {"type": "result", "exitCode": None}
 
 
-async def test_sudo_that_did_not_ask_does_not_say_that_you_approved_it(machine):  # noqa: F811
-    profiles = machine.runtime.store.profiles()
-    row = profiles[0]["accounts"][0] if "accounts" in profiles[0] else profiles[0]
-    row["sudo_policy"] = "never"
-    machine.runtime.store.save_profiles(profiles)
-    await sudo(machine, "ordinary")
-    assert machine.runtime.sessions.get(machine.grant.session_id).notes[0][1]["approvedUtc"] is None
-
-
 async def test_files_that_the_agent_used(machine, tmp_path):  # noqa: F811
     runtime, grant = machine.runtime, machine.grant
     session = runtime.sessions.get(grant.session_id)

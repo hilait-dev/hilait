@@ -67,8 +67,12 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
         with pytest.raises(PermissionError):
             runtime.agents.owned(agent, pending.id, active=True)
         await runtime.agents.approve(pending.id)
-        change_account(runtime.store, sudo_secret=runtime.store.encrypt("fixture-sudo-secret"), sudo_policy="never")
-        sudo = await run_agent_tool(runtime, agent, "request_sudo", {"access": pending.id, "command": "true", "reason": "Check managed sudo without changing state."})
+        change_account(runtime.store, sudo_secret=runtime.store.encrypt("fixture-sudo-secret"))
+        job = asyncio.create_task(run_agent_tool(runtime, agent, "request_sudo", {"access": pending.id, "command": "true", "reason": "Check managed sudo without changing state."}))
+        while not runtime.sudo_requests:
+            await asyncio.sleep(0.02)
+        next(iter(runtime.sudo_requests.values()))[1].set_result({"approved": True})
+        sudo = await job
         assert sudo["exitCode"] == 0
         assert "managed sudo succeeded" in sudo["output"]
         assert pending.state == "Approved"

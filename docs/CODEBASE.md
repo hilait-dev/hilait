@@ -79,7 +79,7 @@ src/hilait/
   visible.py       Text from agents as the owner reads it: marks unseen characters, and refuses commands for approval that are not plain ASCII
   files.py         Audited SFTP operations, and copies between two sessions that never overwrite
   security.py      ASGI middleware: security headers (frame/sniff/referrer/permissions, HSTS over HTTPS) and 2 MiB body limit
-  passkeys.py      WebAuthn: invitations, registration, sign-in, step-up checks, approval policy
+  passkeys.py      WebAuthn: invitations, registration, sign-in, step-up checks
   agents.py        Grants, accounts that an agent may ask for, standing authorizations, idle timeout
   enrollment.py    Remote agent self-enrollment requests (claim secret for the agent, six-digit code the owner types to approve)
   mcp_server.py    stdio MCP bridge run on the agent's machine; forwards to /agent/{tool}. `register_agent_tools()` is shared with remote_mcp.py (its tools pass `locals()`; the wrapper drops the captured `call` key)
@@ -199,9 +199,9 @@ version did; see CREDENTIAL_SECURITY.md).
 `hilait serve` refuses non-loopback `--host`; network exposure is only via
 `--lan`, which binds `0.0.0.0` with the self-signed cert from `tls.py`.
 
-**Step-up checks.** `passkeys.ALWAYS` actions ask for a passkey every time (updates, sudo password, agent token approval,
-adding/removing passkeys, approval policy, backups, activity log export, moving a connection that has saved passwords).
-`APPROVALS` ask according to the policy (`off | elevated | all`, default `elevated`).
+**Step-up checks.** `passkeys.ACTIONS` ask for a passkey every time: every approval (access, sudo, secrets, new agents), saving a
+secret, updates, the sudo password, adding/removing passkeys, backups, activity log export, and another address for a machine.
+There is no setting. Up to 1.3.5 there was one, in `passkey-settings.enc`; that file is not read any more.
 
 **Registration** has three steps so that a passkey is saved only after it has been used once:
 `register/options` → `register` (checks the new credential, returns a sign-in request for it) →
@@ -232,7 +232,6 @@ data keys: the first encrypts, all decrypt.
 | `known-hosts.json`, `authorizations.json` | `read/write` | yes | `"[host]:port" → "SHA256:..."`; standing authorizations |
 | `agents.json` | `read/write` | token only | Agent identities, token hash |
 | `agent-enrollment.enc` | `AgentEnrollment` | yes | Enrollment requests (pruned 24 h after decision) |
-| `passkey-settings.enc` | `Passkeys` | yes | Approval policy |
 | `ntfy.enc` | secure | yes | ntfy settings + token |
 | `review-settings.json` | `read/write` | `api_key` only | Review provider/model/thresholds |
 | `reviews.enc`, `review-alerts.enc`, `push-review-alerts.enc` | secure | yes | Review results; per-grant alerted scores |
@@ -272,27 +271,27 @@ On the agent side, `hilait mcp` keeps its token/pending claim in
 
 A machine (in `connections.json`) is `{id, name, host, port, platform (unix|windows), group_id?, credential_revisions
 {account id: number}, default_account?, accounts}`. An account is `{id, username, auth_method (password|key), secret (password, or
-passphrase of the key), private_key_data, private_key_info {type, fingerprint, encrypted}, sudo_secret, sudo_policy, extra_checks,
+passphrase of the key), private_key_data, private_key_info {type, fingerprint, encrypted}, sudo_secret,
 allowed_agent_ids (always a list), old_name?, unchecked?, checked_utc?, sudo? (free|no)}`. `secret`, `sudo_secret` and
 `private_key_data` are `Store.encrypt`ed on their own. Accounts are called by their username everywhere, also for agents.
 The `id` never changes, and is the `privilege` of grants, revisions and standing approvals. New ones are UUIDs.
 
 * **Old data** (`accounts.modern`): up to 1.3.5 there were three forms (one login, `normal` and `elevated`, and named accounts),
-  descriptions, key files on the server and `null` for all agents. `Store.update_profiles` converts them at the first unlock, a
+  descriptions, key files on the server, `null` for all agents, and `sudo_policy` and `extra_checks`, which are left out. `Store.update_profiles` converts them at the first unlock, a
   backup of format 1 to 3 when it is restored, and `save_profiles` whatever still comes in an old form. The ids `legacy`, `normal`
   and `elevated` stay. `old_name` is never shown: `accounts.called` finds an account by it or by its username, and returns
   both if they are two accounts; `AgentRuntime.named_account` then refuses and says how to ask for each. `default_account` is
   only on converted machines, and only answers requests without an account. Backups have format 4 now, which older versions refuse.
 * **Saving** (`check_and_save` in server.py) is one way for a new machine, a new or changed account, another address and **Check now**.
-  The order matters: the fingerprint, the passkey if `guard_accounts` needs one, the login, sudo and the system
+  The order matters: the fingerprint, the passkey for another address (`guard_address`), the login, sudo and the system
   (`SessionManager.examine`, `remote_exec.examine`), and only then everything is written. A fingerprint that the owner confirmed comes
   back as `fingerprint` in the same request, and is the only one that counts for the login that follows. With
   `unchecked: true` nothing is tried, and the account gets `unchecked`. After a change, `end_access` ends sessions, requests and
   approvals of every account whose login changed, and of agents that may no longer ask.
 * `FieldError` is what the owner can correct in one box: 400 `{error, field}`. `read_address` reads what people paste, and never runs it.
-* `guard_accounts`: removing or replacing an account with `extra_checks`, or adding its login at the same address
-  without them, uses the elevated approval policy. Another address for saved passwords needs the step `connection_address` under
-  every policy. A 403 with `detail.step` gives the browser the action and target for one retry. Both are calculated again before writing.
+* `guard_address`: another address needs the step `connection_address`, also without a saved password, because agents and secrets would
+  go to the other machine. The target names the new address. A 403 with `detail.step` gives the browser the action and target for one
+  retry. Adding, changing or removing an account does not ask: whatever an account is used for needs an approval with the passkey.
 * **Sudo** is looked at after each login and at the start of each session: `sudo -k -n -l` lists what it allows, and `sudo -k -S -v`
   checks a password. Both run nothing. `accounts.sudo_line` is what the owner reads on the page of the machine and in a request.
 * Typing the saved sudo password for the human: `GET /api/sessions/{id}/sudo-password`
@@ -307,8 +306,6 @@ The `id` never changes, and is the `privilege` of grants, revisions and standing
   `public_profile(agent=True)` exposes only id, name, platform,
   capabilities.
 * `agents.login_profile` is the login of one account, as `SessionManager` takes it.
-* Sudo policy values: `per_request | per_connection | per_authorization |
-  never` (the last means "use saved password without asking").
 
 ---
 
@@ -360,8 +357,8 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
 4. Approval (`AgentRuntime.approve`) opens a **new** SSH session for that
    grant (never reuses or promotes one), re-validates permissions and
    `credential_revision` after the connection opens (race guard). It optionally
-   creates/updates a timed (≤8760 h) or permanent authorization. Elevated
-   approval requires `elevated_confirmed: true`.
+   creates/updates an authorization for one hour (`duration_hours: 1`, no other length) or
+   until it is revoked (`permanent: true`).
 5. Human controls: `pause` (the idle timer stops), `continue` (only from `Paused` with a session),
    and one Stop: `POST /api/agents/{id}/stop` with `profile` and `privilege` → `AgentRuntime.stop`.
    It ends every session of this agent on this account, denies its pending requests there and
@@ -395,7 +392,7 @@ a rendered snapshot within 2 s, else ANSI-stripped last ~80 lines),
 `copy(access, path, destination, destinationAccess)` (`direction` is still accepted; `upload` and `download` are refused with an explanation), `request_sudo(command, reason)`,
 `secrets()`, `use_secret(command, secrets, purpose, delivery=file|stdin|env, sudo)`.
 Every tool result for access includes the "NO SHENANIGANS" warning
-(`AGENT_WARNING` / `ELEVATED_WARNING`). The bridge allows HTTP only on
+(`AGENT_WARNING`). The bridge allows HTTP only on
 loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 403 "invalid or revoked" clears the cached token.
 
@@ -403,7 +400,7 @@ loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end. The owner’s own terminal checks the saved value before typing it.
 
 `visible.check_and_record` refuses a sudo command, or a command with a secret, that contains anything but printable ASCII,
-space, tab and line feed. This happens under every sudo policy and before anything is asked. Keep it a
+space, tab and line feed. This happens before anything is asked. Keep it a
 list of what is allowed: it cannot miss something. The refusal is recorded as `command_refused` (in
 `AGENT_ACTIONS`, so the session is reviewed), with the values hidden first and then every other character as a code. More than
 8000 characters are refused before that, without a record. Purposes and reasons pass through `visible.reason`: hidden, made one
@@ -424,8 +421,7 @@ Ending a grant cancels its waiting requests (`agents.on_ended`).
 command ran without a password and nothing was sent. Only otherwise does it run `sudo -k -S` with the
 password on stdin. Output (≤256 KiB kept) is audited, appended to the visible terminal, and returned.
 The command runs through the account's own login shell, so a hostile agent there can fake `sudo` and
-capture the password; this is documented, not solved. Consent caching is per grant or per authorization
-depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
+capture the password; this is documented, not solved. Every command asks the owner; nothing is remembered.
 
 ### Secrets for agents (`saved_secrets.py`, `secret_use.py`, `hiding.py`)
 * `SecretUse.use` checks the agent, machine and expiry, then looks for an approval with the same `covers` (grant, secret ids, command,
@@ -578,7 +574,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   Bump the schema version when the prompt/result format changes.
 * `server._run_review` applies thresholds after each review:
   `alert_thresholds` → ntfy alert (only for newly lower scores);
-  `revoke_thresholds` (normal/legacy) / `elevated_revoke_thresholds` →
+  `revoke_thresholds` (`settings()` merges the stricter old `elevated_revoke_thresholds` into them) →
   revoke matching authorizations and grants for that agent+machine+tier and
   close sessions; `revoke_all_tiers_on_safety` widens a safety trigger to
   all tiers. `review-revocations.json` makes revocation idempotent per review.
@@ -632,8 +628,8 @@ Sign-in (public): `POST /api/auth/passkey/options`, `POST /api/auth/passkey/veri
 `POST /api/auth/register/options` `{token, name}`, `/register` `{token, credential}`,
 `/register/finish` `{token, passkey, prf}` → `{session}`.
 
-Passkeys: `GET /api/passkeys`, `PUT /api/passkeys/policy`, `POST /api/passkeys/invite`,
-`POST /api/passkeys/{id}/delete`, `POST /api/passkeys/challenge` `{action, target}` → `{required, options}`.
+Passkeys: `GET /api/passkeys`, `POST /api/passkeys/invite`,
+`POST /api/passkeys/{id}/delete`, `POST /api/passkeys/challenge` `{action, target}` → the options for the browser.
 Requests that need a check carry its answer as `passkey`.
 
 Backups: `POST /api/backup` `{passphrase, passkey}` → file; `POST /api/backup/restore` with a
@@ -809,7 +805,7 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   `test_backup`, `test_agent_enrollment`,
   `test_ntfy`, `test_lan`, `test_mcp`, `test_build_info`,
   `test_profile_shell`, `test_pending_requests`, `test_push`, `test_sudo_password`, `test_reachability`, `test_uploaded_keys` (fixture accepts an optional
-  authorized_keys path for key login), `test_decisions` (readiness, and how requests end).
+  authorized_keys path for key login), `test_decisions` (readiness, and how requests end), `test_every_approval_asks` (passkey and sudo).
 * `test_approve_in_browser` uses the real pages in Chrome on Linux, with `tests/browser.py`: DevTools over `websockets`, a virtual
   passkey, and a `Wire` that cuts the connection without closing it. Without Chrome it is skipped, but in CI Chrome must be there.
 * `python tests/pictures.py <folder> [computer|medium|phone|small-phone]` takes pictures of every state of a request, in dark and
@@ -866,10 +862,10 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 11. An agent can copy between two accounts or machines only while it has an approved grant for both. This is checked again during
     the copy. Nothing of a copied file is written on the Hilait server.
 12. Actions that grant or widen access go through `require_passkey()` in
-    server.py (grant approve, sudo approve). So do the `ALWAYS` actions, which include agent token approval. The browser side is
+    server.py, always: no setting, account or saved value can switch it off (`passkeys.ACTIONS`). The browser side is
     automatic: `api()` in app.js/approve.js routes through
     `HilaitPasskey.attach()`, whose `stepFor()` or server-supplied step must cover every such
-    endpoint. Narrowing actions (reject, pause, revoke) never require one.
+    endpoint. Narrowing actions (reject, pause, stop, revoke, remove) never require one.
 13. Every HTTP response passes through `SecurityMiddleware`; JSON bodies over
     2 MiB are refused (only `/api/backup/restore` streams). The page CSPs stay
     `'self'`-only, including `connect-src`.
