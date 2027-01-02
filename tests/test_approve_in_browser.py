@@ -585,6 +585,93 @@ async def test_an_agent_can_be_stopped_without_the_live_channel(tmp_path, screen
         assert not runtime.sessions.sessions
 
 
+# Counts how often the page has read the state and had the time to draw it.
+READS = """(() => { const real = Response.prototype.json; window.reads = 0;
+  Response.prototype.json = function () { const state = this.url.endsWith('/api/state');
+    return real.call(this).then(data => { if (state) setTimeout(() => { window.reads++; }); return data; }); }; })()"""
+
+
+@pytest.mark.parametrize("label", ["Pause", "Take over", "Resume", "Revoke", "Secrets · 1"])
+@pytest.mark.parametrize("screen,change", [("phone", "moved"), ("computer", "same"), ("computer", "moved"), ("computer", "other-session")])
+async def test_a_press_in_the_strip_is_not_lost_when_it_is_drawn_again(tmp_path, screen, label, change):
+    """News arrives after the finger went down, and before it goes up: the press still does what the button said."""
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await watch(hilait, page)
+        grant = hilait.grant(access)
+        secret = {"id": "one", "grant": access, "session": grant.session_id, "command": "uptime",
+                  "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
+        if label.startswith("Secrets"):
+            runtime.secret_use.approvals["one"] = secret
+        if label == "Resume":
+            await page.click("Pause", "#agent-strip")
+            await page.sees("Codex · Paused")
+        runtime.agents._notify({"type": "secrets"})
+        await page.until("[...document.querySelectorAll('#agent-strip button')].some(b => b.innerText === " + json.dumps(label) + ")")
+        await page.js(READS)
+        let_go = await page.press(label, "#agent-strip", touch=screen == "phone")
+        if change == "moved":  # one more button in front of the others
+            runtime.secret_use.approvals["two"] = {**secret, "id": "two"}
+            if label.startswith("Secrets"):
+                runtime.agents.change(grant, "Paused", "On the computer")
+        if change == "other-session":  # a computer follows it, and the strip is then about Claude Code
+            await runtime.agents.approve(await hilait.ask("Claude Code", "backup"))
+        runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
+        runtime.agents._notify({"type": "agent_token_request"})
+        await page.until("window.reads > 0 && window.reads")
+        await asyncio.sleep(0.3)
+        await let_go()
+        if label.startswith("Secrets"):
+            await page.sees("DEPLOY_TOKEN")
+        else:
+            wanted = {"Pause": "Paused", "Take over": "Paused", "Resume": "Approved", "Revoke": "Revoked"}[label]
+            for _ in range(100):
+                if grant.state == wanted:
+                    break
+                await asyncio.sleep(0.05)
+            assert grant.state == wanted
+            assert grant.human_controlled is (label == "Take over")
+        assert all(other.state == "Approved" for other in runtime.agents.grants.values() if other is not grant), "only the agent that was named"
+        await page.until("document.querySelector('#waiting-count').textContent === '1'")  # the news is drawn now
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_a_press_that_is_given_up_does_nothing_and_keeps_no_news_back(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await watch(hilait, page)
+
+        async def news(number: int) -> None:
+            runtime.enrollment.create(f"Agent {number}", "I look after the backups of the example website.", f"192.0.2.{number}")
+            runtime.agents._notify({"type": "agent_token_request"})
+        let_go = await page.press("Revoke", "#agent-strip", touch=screen == "phone")
+        await news(1)
+        await let_go(away=200)
+        await page.until("document.querySelector('#waiting-count').textContent === '1'", 5)
+        let_go = await page.press("Revoke", "#agent-strip", touch=screen == "phone")
+        await news(2)  # the end of the press never comes: the page is old for 10 seconds at most
+        await page.until("document.querySelector('#waiting-count').textContent === '2'", 14)
+        await let_go(away=200)
+        assert hilait.grant(access).state == "Approved"
+
+
+async def test_the_space_bar_is_a_press_too(tmp_path):
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await watch(hilait, page)
+        await page.js(READS)
+        await page.js("[...document.querySelectorAll('#agent-strip button')].find(b => b.innerText === 'Revoke').focus()")
+        key = {"key": " ", "code": "Space", "windowsVirtualKeyCode": 32}
+        await page.send("Input.dispatchKeyEvent", type="keyDown", text=" ", **key)
+        runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
+        runtime.agents._notify({"type": "agent_token_request"})
+        await page.until("window.reads")
+        await page.send("Input.dispatchKeyEvent", type="keyUp", **key)
+        await page.sees("A new agent named Gemini CLI wants to connect")
+        await page.until("!document.querySelector('.agent-strip')?.getClientRects().length")
+        assert hilait.grant(access).state == "Revoked"
+
+
 async def test_everything_that_takes_access_away_works_without_the_live_channel(tmp_path):
     async with world(tmp_path, "computer") as (hilait, page):
         runtime = hilait.app.state.runtime

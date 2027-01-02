@@ -152,8 +152,19 @@
   function menu(items, x, y) { contextMenu?.remove(); contextMenu = document.createElement('div'); contextMenu.className = 'context-menu'; contextMenu.style.left = Math.min(x, innerWidth - 220) + 'px'; contextMenu.style.top = Math.min(y, innerHeight - 230) + 'px'; for (const [label, callback] of items) { const button = document.createElement('button'); button.textContent = label; button.onclick = () => { contextMenu.remove(); contextMenu = null; callback(); }; contextMenu.appendChild(button); } document.body.appendChild(contextMenu); }
   document.addEventListener('click', event => { if (contextMenu && !contextMenu.contains(event.target)) { contextMenu.remove(); contextMenu = null; } });
 
+  // While a button in the strip of an agent is pressed, nothing is drawn: a new button, or one that moved, would not get the press.
+  // The click ends it. Some presses never get one, and some never get an end: then it is drawn a little later.
+  let pressed = null;
+  function pressBegins(event) { clearTimeout(pressed?.timer); pressed = {pointer: event.pointerId, waiting: pressed?.waiting, timer: setTimeout(pressEnds, 10000)}; }
+  function pressReleased(event) { if (pressed && pressed.pointer === event.pointerId) { clearTimeout(pressed.timer); pressed.timer = setTimeout(pressEnds, 500); } }
+  function pressEnds() { if (!pressed) return; const {timer, waiting} = pressed; clearTimeout(timer); pressed = null; if (waiting) render(); }
+  $('#agent-strip').addEventListener('pointerdown', event => { if (event.target.closest('button')) pressBegins(event); });
+  $('#agent-strip').addEventListener('keydown', event => { if (event.key === ' ' && !event.repeat && event.target.closest('button')) pressBegins(event); });
+  for (const end of ['pointerup', 'pointercancel', 'keyup']) document.addEventListener(end, pressReleased);
+  document.addEventListener('click', pressEnds);  // after the button itself has got it
   function render() {
     if (logsPage) return;
+    if (pressed) { pressed.waiting = true; return; }
     drawn = JSON.stringify(state);
     for (const [access, {kind}] of unanswered) { const grant = state.grants.find(item => item.access === access); if (!grant || stopHappened(kind, grant)) unanswered.delete(access); }
     seeUnseen();

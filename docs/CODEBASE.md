@@ -790,6 +790,10 @@ model.
   answer (also a 502 to 504 from a proxy) a red text with `role="alert"` stays until a press is answered or the state shows that it
   happened. While the connection is lost, the strip also names the buttons that can still be pressed (`paintStillPossible`): a new
   button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.
+* **Drawing again does not lose a press in the strip.** From the moment a button in `#agent-strip` is pressed until its click, `render()` only remembers that
+  there is something to draw (`pressBegins`, `pressEnds`). Otherwise the button would be replaced or move under the finger, and the press would
+  do nothing, or something else. Without a click it is drawn 0.5 s after the release, and 10 s after the press at the latest. So do not
+  rely on `render()` having drawn when it returns, and never change the buttons of the strip in another way.
 * **Sign-in hides an open form** (`.signed-out`) and brings it back afterwards, without what is secret in it: `HilaitReveal.empty()` empties
   passwords, passphrases, keys, secrets, API keys and chosen files before the sign-in page appears, also when signing out. A new box for
   something secret must be found by its selector. Nothing may cover the sign-in page.
