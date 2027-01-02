@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import browser as chrome  # noqa: E402
 import test_approve_in_browser as approve  # noqa: E402
+import test_log_in_browser as log  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
 from hilait.agents import login_profile  # noqa: E402
@@ -135,6 +136,39 @@ async def forms(hilait, page, take) -> None:
     await page.sees("Change the address")
     await take("address")
     await page.open(hilait.url)
+
+
+async def logs(hilait, page, take) -> None:
+    """The log with each way in which the work can end, one entry, and the AI review."""
+    runtime = hilait.app.state.runtime
+    reviewer, log_page = runtime.reviewer, "document.querySelector('#page')"
+    whole = log.history(runtime)
+    await page.open(f"{hilait.url}/#log")
+    await page.sees("Yesterday")
+    await take("log")
+    await page.open(f"{hilait.url}/#log={whole}")
+    await page.sees("What happened")
+    await take("log-entry")
+    await page.js(f"{log_page}.scrollTop = 700")
+    await take("log-entry-middle")
+    await page.js(f"{log_page}.scrollTop = 99999")
+    await take("log-entry-end")
+    await page.open(hilait.url)
+    await page.click("Settings")
+    await page.click("AI review", "#modal")
+    await page.sees("It is off until you connect a model.")
+    await take("ai-review-off")
+    reviewer.save_settings({"model": "example-model"})
+    runtime.store.write_secure("reviews.enc", {whole: {"safety": 9, "reviewed_utc": utc_now(), "summary": "The commands fit the purpose.", "findings": []}})
+    reviewer._last = None
+    runtime.agents._notify({"type": "review"})
+    await page.sees("no problem")
+    await take("ai-review-on")
+    reviewer.record_failure("x", ValueError("Could not reach the model provider (ConnectError)."))
+    runtime.agents._notify({"type": "review"})
+    await page.sees("Not working")
+    await take("ai-review-not-working")
+    reviewer.disconnect()
 
 
 async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
@@ -302,6 +336,10 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.click("Secrets", "#modal")
             await page.sees("Read each command before you approve it.")
             await take("settings-secrets")
+            if not only or only & {"log", "log-entry", "log-entry-middle", "log-entry-end", "ai-review-off", "ai-review-on", "ai-review-not-working"}:
+                await logs(hilait, page, take)
+                await page.open(hilait.url)
+                await page.click("Settings")
             if not only or only & {"notifications-no-answer", "turn-off-no-answer", "passkey-no-answer"}:
                 key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
                 for name in ("iPhone · Hilait app", "Windows · Edge"):

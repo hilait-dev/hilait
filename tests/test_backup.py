@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 from hilait import backup, cli, log_export
 from hilait.server import create_app
 from soft_authenticator import confirmed, sign_in
+from test_storage import forget
 
 WORDS = "copper lantern river ostrich velvet map"
 
@@ -44,7 +45,7 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
         old.save_activity_settings(str(old.audit.path), 90)
         old.audit.write("access_requested", {"grant": "g1", "agent": "Claude"}, {"purpose": "one"})
         old.audit.write("access_requested", {"grant": "g2", "agent": "Claude"}, {"purpose": "two"})
-        old.audit.delete_session("g1")
+        forget(old.audit, "g1")
 
         for weak in ("", "short", "a" * 40):
             assert (await client.post("/api/backup", headers=headers, json={"passphrase": weak})).status_code == 400
@@ -102,7 +103,7 @@ def test_older_backups_with_an_activity_log_still_restore(tmp_path, unlock):
     old.audit.write("access_requested", {"grant": "g1"}, {"purpose": "one"})
     old.audit.write("access_requested", {"grant": "g2"}, {"purpose": "two"})
     old.audit.write("terminal_input_sent", {"grant": "g2"}, {"base64": "bHM="})
-    old.audit.delete_session("g1")
+    forget(old.audit, "g1")
     content = backup.unseal(backup.create(old.store, old.audit, WORDS, old.secrets), "  " + WORDS + " ")
     assert content["activity"] is None and "passkeys" not in json.dumps(content)
     content["activity"], content["secure"]["reviews.enc"] = old.audit.export(), {"g2": {"safety": 9}}  # as 1.0.0 wrote it
@@ -118,7 +119,7 @@ async def test_activity_log_export(tmp_path, unlock, monkeypatch):
     headers = {"Authorization": "Bearer " + unlock(runtime)}
     audit = runtime.audit
     audit.write("terminal_output", {"grant": "gone"}, {"base64": base64.b64encode(b"deleted").decode()})
-    audit.delete_session("gone")
+    forget(audit, "gone")
     audit._append("2020-01-01T00:00:00+00:00", "terminal_output", {"grant": "old"}, {"base64": "b2xk"})
     audit.write("terminal_output", {"grant": "g1"}, {"base64": base64.b64encode("héllo\r\n".encode()).decode()})
     audit.write("file_request", {"grant": "g1"}, {"action": "read", "path": "/a"})

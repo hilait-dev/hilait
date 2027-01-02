@@ -9,7 +9,7 @@ from hilait import storage
 from hilait.server import create_app
 from hilait.storage import ActivityLoading, Audit, Store
 from soft_authenticator import sign_in
-from test_storage import open_store
+from test_storage import forget, open_store
 
 REAL_SLEEP = time.sleep
 
@@ -74,8 +74,6 @@ def test_newest_sessions_are_there_first(tmp_path, monkeypatch):
     assert opened.session("s19") == audit.session("s19")  # complete, so it can be opened already
     with pytest.raises(ActivityLoading, match="still being read"):
         opened.session("s3")
-    with pytest.raises(ActivityLoading):
-        opened.delete_session("s19")
     assert opened.prune() == set()
     session(opened, 20)  # goes on being recorded, and can be opened, meanwhile
     assert len(opened.session("s20")) == 10
@@ -171,10 +169,10 @@ def test_deleted_sessions_stay_deleted_after_a_crash(tmp_path, monkeypatch):
     fill(audit, 80)
     audit.checkpoint()
     monkeypatch.setattr(audit, "checkpoint", lambda **k: None)  # stopped before the new index was saved
-    audit.delete_session("g1")
+    forget(audit, "g1")
     again = indexed(Audit(open_store(tmp_path)))
     assert "g1" not in again.grant_ids() and "g2" in again.grant_ids() and again.problems == []
-    again.delete_session("g2")
+    forget(again, "g2")
     assert "g2" not in Audit(open_store(tmp_path)).grant_ids()
 
 
@@ -194,15 +192,15 @@ async def test_signing_in_does_not_wait_for_the_log(tmp_path, unlock, monkeypatc
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         assert (await client.get("/api/state", headers=headers)).status_code == 200
         page = (await client.get("/api/logs", headers=headers)).json()
-        assert page["loading"]["read"] < page["loading"]["total"] and page["pending"] is None
-        waiting = await client.post("/api/review-all", headers=headers)
+        assert page["loading"]["read"] < page["loading"]["total"]
+        waiting = await client.get("/api/logs/g1", headers=headers)
         assert waiting.status_code == 503 and "Recent sessions already work" in waiting.json()["error"]
         assert restarted.prune_activity() == {"sessions_deleted": 0}
         assert restarted.reviewer.results() == {"g1": {"safety": 9}}  # not mistaken for leftovers
         go(20)
         indexed(restarted.audit)
         page = (await client.get("/api/logs", headers=headers)).json()
-        assert page["loading"] is None and page["pending"] == 5
+        assert page["loading"] is None and len(page["sessions"]) == 5
 
 
 async def test_logs_come_in_pages(tmp_path, unlock, monkeypatch):
@@ -211,18 +209,11 @@ async def test_logs_come_in_pages(tmp_path, unlock, monkeypatch):
     headers = {"Authorization": "Bearer " + unlock(runtime)}
     for number in range(30):
         session(runtime.audit, number)
-    runtime.reviewer.save_settings({"provider": "openai", "model": "m", "api_key": "k"})
-    settings = runtime.reviewer.settings()
-    runtime.store.write_secure("reviews.enc", {"s29": {
-        "safety": 9, "level": settings["review_level"], "provider": "openai", "model": "m", "evidence_hash": "x",
-        "through": runtime.audit.last_sequence("s29")}})
-    runtime.audit.write("activity_reviewed", {"grant": "s29"}, {})
+    runtime.audit.write("activity_reviewed", {"grant": "s3"}, {})
     seen = reads(monkeypatch)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers) as client:
         first = (await client.get("/api/logs?limit=12")).json()
         assert [item["grant"] for item in first["sessions"]] == [f"s{n}" for n in range(29, 17, -1)]
-        assert first["total"] == 30 and first["pending"] == 29
-        assert first["sessions"][0]["review"]["safety"] == 9 and not first["sessions"][0]["needsReview"]
         assert seen == []  # showing the list reads no records at all
         got, cursor = [], first["next"]
         while cursor:
@@ -230,8 +221,8 @@ async def test_logs_come_in_pages(tmp_path, unlock, monkeypatch):
             got += [item["grant"] for item in page["sessions"]]
             cursor = page["next"]
         assert got == [f"s{n}" for n in range(17, -1, -1)]
-        runtime.audit.write("terminal_output", {"grant": "s29", "agent": "Ada"}, {})
-        assert (await client.get("/api/logs?limit=1")).json()["sessions"][0]["needsReview"]  # went on after its review
+        runtime.audit.write("terminal_output", {"grant": "s3", "agent": "Ada"}, {})
+        assert (await client.get("/api/logs?limit=1")).json()["sessions"][0]["grant"] == "s29", "the time at which a session began counts"
 
 
 def test_locked_store_has_no_index(tmp_path):

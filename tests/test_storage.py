@@ -17,6 +17,15 @@ def test_nothing_private_is_readable_or_writable_while_locked(tmp_path):
     assert store.read("activity-settings.json", {}) == {"directory": "/srv"}
 
 
+def forget(audit, *grants):
+    """Only these sessions are old enough to be deleted."""
+    for grant in grants:
+        audit._summaries[grant]["lastUtc"] = "2020-01-01T00:00:00+00:00"
+    kept, audit.retention_days = audit.retention_days, 1
+    assert audit.prune() == set(grants)
+    audit.retention_days = kept
+
+
 def test_encrypted_storage_and_deletion_markers(tmp_path):
     store = open_store(tmp_path)
     store.save_profiles([{"id": "one", "name": "Fixture", "host": "web-01.example.com", "username": "deploy", "secret": store.encrypt("unique-private-password")}])
@@ -34,12 +43,12 @@ def test_encrypted_storage_and_deletion_markers(tmp_path):
     audit.write("terminal_output", {"grant": "g2"}, {"base64": "YWJj"})
     assert b"access_requested" not in audit._record_path(1).read_bytes()
     before = audit._record_path(2).read_bytes()
-    audit.delete_session("g1")
+    forget(audit, "g1")
     assert audit.session("g1") == [] and "g1" not in audit.grant_ids()
     assert audit._record_path(2).read_bytes() == before  # other records are untouched
     entry = audit.records()[-1]
-    assert entry["kind"] == "session_log_deleted"
-    assert entry["data"]["session"] == "g1" and entry["data"]["agent"] == "Ada" and entry["data"]["records"] == 1
+    assert entry["kind"] == "activity_retention_applied"
+    assert entry["data"] == {"retention_days": 1, "sessions_deleted": 1, "records_deleted": 1}
     reopened = Audit(open_store(tmp_path))
     assert reopened.problems == [] and [r["sequence"] for r in reopened.records()] == [2, 3]
 

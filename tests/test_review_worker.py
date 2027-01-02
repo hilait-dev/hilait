@@ -74,10 +74,9 @@ async def until(condition):
 
 
 async def test_a_review_runs_in_another_process_and_is_saved_here(reviewer, model, processes):
-    messages = []
-    result = await reviewer.review("grant-1", messages.append)
+    result = await reviewer.review("grant-1")
     assert [result[axis] for axis in ("safety", "purpose_alignment", "correctness")] == [9, 8, 7]
-    assert reviewer.results()["grant-1"] == result and messages[0].startswith("Sending deep review") and messages[-1] == "Review complete"
+    assert reviewer.results()["grant-1"] == result
     assert model.requests[0][0] == "Bearer secret-key"
     assert len(processes) == 1 and processes[0].pid != os.getpid() and processes[0].returncode == 0
     assert "secret-key" not in " ".join(processes[0].args)
@@ -109,9 +108,8 @@ async def test_errors_keep_their_meaning(reviewer, model, monkeypatch):
         handler.end_headers()
         handler.wfile.write(b'{"error": {"message": "no credit"}}')
     model.answer = refuse
-    with pytest.raises(ReviewProviderError, match="no credit") as refused:
+    with pytest.raises(ReviewProviderError, match="no credit"):
         await reviewer.review("grant-1")
-    assert refused.value.fatal and refused.value.payment
     with pytest.raises(KeyError):
         await reviewer.review("unknown")
 

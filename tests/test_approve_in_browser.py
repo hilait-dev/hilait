@@ -600,7 +600,7 @@ async def test_watch_an_agent_and_stop_it_at_once(tmp_path, screen):
         assert "systemctl reload nginx" in await page.js(terminal), "what it did is still there to read"
         assert hilait.grant(await hilait.ask("Codex")).state == "Pending"
         await page.click("Open the log", "#watch")
-        await page.sees("systemctl reload nginx", "Agent session")
+        await page.sees("Codex on web-01", "What happened", "systemctl reload nginx", "Stopped by you at")
 
 
 @pytest.mark.parametrize("screen", ["phone", "computer"])
@@ -908,7 +908,7 @@ async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_pa
 SECRET_BOXES = {  # where to go, the boxes there, and one that is not secret
     "machine": (["Add a machine", "Key", "Agents may ask to use sudo"], ["#page [name=private_key]", "#page [name=sudo_secret]"], "#page [name=username]"),
     "secret": (["Settings", "Secrets", "Add secret"], ["#secret-form [name=value]"], "#secret-form [name=service]"),
-    "review": (["Settings", "Activity review"], ["#review-form [name=api_key]"], "#review-form [name=endpoint]"),
+    "review": (["Settings", "AI review", "(box => { box.value = 'openai'; box.dispatchEvent(new Event('change')); })(document.querySelector('#review-form [name=provider]'))"], ["#review-form [name=api_key]"], None),
     "backup": (["Settings", "Backup"], ["#backup-form [name=passphrase]", "#backup-form [name=again]"], None),
     "export": (["Settings", "Activity storage"], ["#activity-export-form [name=passphrase]"], None),
 }
@@ -919,7 +919,7 @@ async def test_signed_out_means_emptied(tmp_path, place):
     way, secret, plain = SECRET_BOXES[place]
     async with world(tmp_path, "phone") as (hilait, page):
         for step in way:
-            await page.click(step)
+            await (page.js(step) if step.startswith("(") else page.click(step))
         for box in secret:
             await page.type(box, "invented-password")
         if plain:
@@ -1222,7 +1222,7 @@ async def test_what_can_also_give_access_waits_for_the_connection(tmp_path):
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=14)
         await page.click("Settings")
-        for tab, form in (("Passkeys", "#settings-content"), ("Notifications", "#ntfy-form"), ("Activity review", "#review-form")):
+        for tab, form in (("Passkeys", "#settings-content"), ("Notifications", "#ntfy-form"), ("AI review", "#review-form")):
             await page.click(tab, "#modal")
             await page.until(f"[...document.querySelectorAll('{form} .primary')].length && [...document.querySelectorAll('{form} .primary')].every(b => b.disabled)")
 

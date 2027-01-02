@@ -7,6 +7,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 
+from .review import alert
 from .storage import Audit, Store
 from .visible import visible
 
@@ -119,24 +120,14 @@ class NtfyNotifier:
             self.audit.write("notification_failed", context,
                              {"channel": "ntfy", "kind": "agent_token_request", "error": type(exc).__name__})
 
-    async def notify_review(self, grant_id: str, result: dict, thresholds: dict) -> bool:
-        alerted = self.store.read_secure("review-alerts.enc", {})
+    async def notify_review(self, grant_id: str, result: dict, thresholds: dict, context: dict, stopped: bool) -> bool:
+        alerted, config = self.store.read_secure("review-alerts.enc", {}), self.settings()
         previous = alerted.get(grant_id, {})
-        matched = {axis: result[axis] for axis, limit in thresholds.items()
-                   if limit is not None and isinstance(result.get(axis), int) and result[axis] <= limit and
-                   (axis not in previous or result[axis] < previous[axis])}
-        if not matched:
+        matched, title = alert(result, thresholds, previous, context, stopped)
+        if not title or not config.get("enabled"):
             return False
-        config = self.settings()
-        records = self.audit.session(grant_id)
-        context = next((record.get("context", {}) for record in records if record.get("context", {}).get("agent")), {"grant": grant_id})
-        if not all(config.get(key) for key in ("server_url", "topic", "hilait_url")):
-            self.audit.write("notification_failed", context, {"channel": "ntfy", "kind": "review", "reason": "not_configured"})
-            return False
-        scores = ", ".join(f"{axis.replace('_', ' ')} {score}/10" for axis, score in matched.items())
-        payload = {"topic": config["topic"], "title": f"Hilait review: {context.get('agent', 'Agent')} · {context.get('account', context.get('privilege', ''))} on {context.get('connection', 'Machine')}",
-                   "message": f"{scores}\n{result['summary'][:300]}", "priority": 4,
-                   "actions": [{"action": "view", "label": "Open Hilait", "url": config["hilait_url"] + "/"}]}
+        payload = {"topic": config["topic"], "title": title, "message": result["summary"][:300], "priority": 4,
+                   "actions": [{"action": "view", "label": "Open the log", "url": f"{config['hilait_url']}/#log={quote(grant_id, safe='')}"}]}
         try:
             await self._post(config, payload)
             alerted[grant_id] = {**previous, **matched}

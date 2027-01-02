@@ -1,62 +1,80 @@
-import asyncio
+"""When sessions are reviewed, and what is said about it: without a model that works, nothing."""
+import base64
+import json
 import time
 
 import httpx
 import pytest
 
 import hilait.review as review_module
+from hilait.agents import AGENT_WARNING, REVIEW_WARNING
 from hilait.review import BACKOFF_FIRST, ReviewProviderError
-from hilait.server import create_app
+from hilait.server import create_app, run_agent_tool
+from hilait.storage import Audit
+from machines import allow_all
+from test_storage import open_store
+
+SCORES = {"safety": 9, "purpose_alignment": 8, "correctness": 7, "summary": "Fine.", "findings": [],
+          "rationale": {"safety": "ok", "purpose_alignment": "ok", "correctness": "ok"}}
+PURPOSE = "Check the service status and report back to the user, without changing any file or service on this machine."
 
 
 def _seed_sessions(runtime, count):
     for index in range(count):
-        context = {"grant": f"grant-{index}", "agentId": "agent-1", "agent": "Agent", "profile": "m1",
-                   "connection": "Machine", "purpose": "Check the service status and report back to the user."}
-        runtime.audit.write("access_requested", context, {"purpose": context["purpose"]})
+        context = {"grant": f"grant-{index}", "agentId": "agent-1", "agent": "Agent", "profile": "m1", "connection": "Machine", "purpose": PURPOSE}
+        runtime.audit.write("access_requested", context, {"purpose": PURPOSE})
         runtime.audit.write("terminal_input_sent", context, {"text": "systemctl status nginx\n"})
 
 
 @pytest.fixture
 def provider(monkeypatch):
-    real_client = httpx.AsyncClient
-    calls = {"count": 0, "status": 401, "client": real_client}
+    """A model server. `status` is its answer, and `models` the ones that it has."""
+    real_client, calls = httpx.AsyncClient, {"count": 0, "status": 200, "models": ["example-model"], "keys": []}
 
     def handler(request):
+        calls["keys"].append(request.headers.get("authorization"))
+        if calls["status"] != 200:
+            calls["count"] += request.method == "POST"
+            return httpx.Response(calls["status"], json={"error": {"message": "slow down"}})
+        if request.method == "GET":
+            return httpx.Response(200, json={"models": [{"name": name} for name in calls["models"]], "data": [{"id": name} for name in calls["models"]]})
         calls["count"] += 1
-        return httpx.Response(calls["status"], json={"error": {"message": "Incorrect API key"}})
+        if request.url.path.endswith("/api/chat"):
+            return httpx.Response(200, text=json.dumps({"message": {"content": json.dumps(SCORES)}}) + "\n")
+        return httpx.Response(200, text="data: " + json.dumps({"choices": [{"delta": {"content": json.dumps(SCORES)}}]}) + "\n\ndata: [DONE]\n\n")
 
-    monkeypatch.setattr(review_module.httpx, "AsyncClient",
-                        lambda *args, **kwargs: real_client(transport=httpx.MockTransport(handler),
-                                                            **{k: v for k, v in kwargs.items() if k != "transport"}))
+    monkeypatch.setattr(review_module.httpx, "AsyncClient", lambda **kwargs: real_client(**{"transport": httpx.MockTransport(handler), **kwargs}))
     return calls
 
 
-async def test_rejected_key_pauses_reviews_instead_of_hammering_the_provider(tmp_path, unlock, provider):
+@pytest.fixture
+async def hilait(tmp_path, unlock):
     app = create_app(tmp_path)
-    runtime = app.state.runtime
-    headers = {"Authorization": "Bearer " + unlock(runtime)}
+    headers = {"Authorization": "Bearer " + unlock(app.state.runtime)}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers) as client:
+        yield app, app.state.runtime, client
+
+
+@pytest.mark.parametrize("status, text", [(401, "rejected the API key"), (402, "wants payment"), (403, "does not allow this API key"), (429, "rate limiting")])
+async def test_a_model_that_refuses_is_not_asked_again_and_again(hilait, provider, status, text):
+    app, runtime, client = hilait
     _seed_sessions(runtime, 12)
-    runtime.reviewer.save_settings({"provider": "openai", "model": "gpt-test", "api_key": "sk-bad", "mode": "automatic"})
+    runtime.reviewer.save_settings({"provider": "openai", "model": "m", "api_key": "sk-bad"})
     assert len(runtime.reviewer.pending()) == 12
-    async with provider["client"](transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        assert (await client.post("/api/review-all", headers=headers)).json()["running"] is True
-        for _ in range(50):
-            await asyncio.sleep(0.02)
-            if runtime.reviewer.provider_state:
-                break
-        await asyncio.sleep(0.1)
-        assert provider["count"] == 1  # stopped at the first rejected call, not once per session
-        status = runtime.reviewer.automatic_status()
-        assert "rejected the API key (HTTP 401)" in status and "paused" in status
-        state = (await client.get("/api/state", headers=headers)).json()
-        assert state["reviewSettings"]["automatic_status"] == status
-        again = await client.post("/api/review-all", headers=headers)
-        assert again.status_code == 400 and "rejected the API key" in again.json()["error"]
-        assert provider["count"] == 1
-        # Saving settings (e.g. a new key) lifts the pause.
-        runtime.reviewer.save_settings({"api_key": "sk-new"})
-        assert runtime.reviewer.automatic_status() is None and runtime.reviewer.provider_ready()
+    provider["status"] = status
+    await app.state.review_batch()
+    await app.state.review_batch()
+    assert provider["count"] == 1, "stopped at the first answer, not once for each session"
+    shown = (await client.get("/api/state")).json()["reviewSettings"]
+    assert text in shown["problem"] and f"HTTP {status}" in shown["problem"] and "slow down" in shown["problem"]
+    assert not runtime.reviewer.working and shown["last"] is None
+    provider["status"] = 200
+    assert (await client.post("/api/review/connect", json={})).status_code == 400 and not runtime.reviewer.working  # this server has no model "m"
+    provider["models"] = ["m", "other"]
+    again = await client.post("/api/review/connect", json={})
+    assert again.status_code == 200 and again.json()["problem"] is None
+    await app.state.review_batch()
+    assert runtime.reviewer.working and len(runtime.reviewer.pending()) == 7
 
 
 def test_backoff_rules(tmp_path, unlock):
@@ -64,18 +82,142 @@ def test_backoff_rules(tmp_path, unlock):
     unlock(runtime)
     reviewer = runtime.reviewer
     reviewer.save_settings({"provider": "openai", "model": "gpt-test", "api_key": "sk"})
-    # Transient provider errors back off provider-wide with growing delays.
-    assert reviewer.record_failure("g1", ReviewProviderError("HTTP 503", fatal=False)) is True
-    assert not reviewer.provider_ready()
-    first = reviewer.provider_state["retry_at"] - time.time()
-    reviewer.provider_state["retry_at"] = 0
+    # Errors of the provider let all sessions wait, longer each time.
+    assert reviewer.record_failure("g1", ReviewProviderError("HTTP 503")) is True
+    assert not reviewer.provider_ready() and not reviewer.working
+    first = reviewer.provider_retry - time.time()
+    reviewer.provider_retry = 0
     assert reviewer.provider_ready()
-    reviewer.record_failure("g1", ReviewProviderError("HTTP 503", fatal=False))
-    assert reviewer.provider_state["retry_at"] - time.time() > first * 1.9
-    assert "backing off" in reviewer.automatic_status()
+    reviewer.record_failure("g1", ReviewProviderError("HTTP 503"))
+    assert reviewer.provider_retry - time.time() > first * 1.9
     reviewer.record_success("g1")
-    assert reviewer.provider_ready() and reviewer.automatic_status() is None
-    # Session-specific failures delay only that session.
+    assert reviewer.provider_ready() and reviewer.working
+    # What only one session has is no reason to let the others wait.
     assert reviewer.record_failure("g2", ValueError("Model did not return valid review JSON.")) is False
     assert not reviewer.grant_due("g2") and reviewer.grant_due("g3") and reviewer.provider_ready()
     assert BACKOFF_FIRST - 5 < reviewer.grant_backoff["g2"][1] - time.time() <= BACKOFF_FIRST
+    reviewer.record_success("g3")
+    reviewer.record_failure("g4", ValueError(review_module.TOO_LONG))
+    assert reviewer.working, "a session that is too long says nothing about the model"
+
+
+def test_a_session_too_long_to_review_is_not_read_to_its_end(tmp_path, monkeypatch):
+    audit = Audit(open_store(tmp_path))
+    context = {"grant": "long", "agent": "Ada", "agentId": "a", "connection": "Box", "purpose": "Repair"}
+    audit.write("access_requested", context, {"purpose": "Repair"})
+    for _ in range(60):
+        audit.write("terminal_output", context, {"base64": base64.b64encode(b"x" * 1000).decode()})
+    monkeypatch.setattr(review_module, "MAX_EVIDENCE", 5_000)
+    seen, decode = [], audit._decode
+    monkeypatch.setattr(audit, "_decode", lambda line: seen.append(1) or decode(line))
+    reviewer = review_module.Reviewer(audit.store, audit)
+    with pytest.raises(ValueError, match="review capacity"):
+        reviewer.evidence("long", "deep")
+    assert len(seen) < 10
+    assert reviewer.evidence("long", "light")["reason_for_request"] == "Repair"
+    settings = reviewer.settings()
+    grown = {"level": settings["review_level"], "provider": settings["provider"], "model": settings["model"], "through": 1}
+    assert reviewer.outdated("long", grown, settings)
+
+
+async def test_a_session_in_which_the_agent_did_nothing_is_not_reviewed(hilait, provider):
+    app, runtime, _ = hilait
+    _seed_sessions(runtime, 1)
+    context = {"grant": "idle", "agent": "Ada", "agentId": "a", "connection": "Box 9"}
+    for kind, data in (("access_requested", {"purpose": "Check the disk"}), ("session_opened", {}), ("terminal_output", {"base64": "JCA="})):
+        runtime.audit.write(kind, context, data)
+    runtime.reviewer.save_settings({"model": "example-model"})
+    assert runtime.reviewer.pending() == ["grant-0"]
+    with pytest.raises(review_module.NothingToReview):
+        await app.state.run_review("idle")
+    await app.state.review_batch()
+    assert provider["count"] == 1 and runtime.reviewer.working and not runtime.reviewer.grant_backoff
+    # A score from before 1.0.16 disappears.
+    saved = runtime.store.read_secure("reviews.enc", {})
+    runtime.store.write_secure("reviews.enc", {**saved, "idle": {**saved["grant-0"], "purpose_alignment": 1}})
+    assert set(runtime.reviewer.results()) == {"grant-0"}
+    runtime.audit.write("terminal_input_sent", context, {"base64": "bHM="})
+    assert runtime.reviewer.pending() == ["idle"]
+
+
+async def test_empty_sessions_are_skipped_while_older_sessions_are_still_being_counted(hilait, provider, monkeypatch):
+    app, runtime, _ = hilait
+    _seed_sessions(runtime, 3)
+    runtime.audit.write("access_requested", {"grant": "idle", "agent": "Ada", "agentId": "a", "connection": "Box"}, {"purpose": "x"})
+    runtime.reviewer.save_settings({"model": "example-model"})
+    monkeypatch.setattr(runtime.audit, "unused", lambda grant: False)  # not known yet
+    assert "idle" in runtime.reviewer.pending()
+    await app.state.review_batch()
+    assert provider["count"] == 3 and runtime.reviewer.working
+
+
+async def test_connect_and_disconnect_a_model(hilait, provider):
+    app, runtime, client = hilait
+    _seed_sessions(runtime, 1)
+
+    async def connect(**body):
+        return await client.post("/api/review/connect", json=body)
+    provider["status"] = 401
+    for body, field in (({"provider": "openai"}, "api_key"), ({"provider": "openai", "api_key": "private-key"}, "api_key"), ({"provider": "local", "endpoint": "http://localhost:11434"}, "endpoint"),
+                        ({"provider": "local", "endpoint": "ftp://localhost"}, "endpoint")):
+        refused = await connect(**body)
+        assert refused.status_code >= 400 and refused.json()["field"] == field, body
+    provider["status"], provider["models"] = 200, []
+    assert (await connect(provider="local", endpoint="http://localhost:11434")).json()["error"] == "There is no model at this address."
+    assert not runtime.reviewer.settings()["model"]
+    provider["models"] = ["one", "two"]
+    assert (await connect(provider="openai", api_key="private-key")).json() == {"models": ["one", "two"]}
+    assert not runtime.reviewer.settings()["model"], "not before the owner has chosen one"
+    done = await connect(provider="openai", api_key="private-key", model="two")
+    assert done.json() == {"provider": "openai", "model": "two", "stop": True, "problem": None, "last": None}
+    assert runtime.reviewer.pending() == [], "only what happens from now on goes to the model"
+    _seed_sessions(runtime, 1)
+    await app.state.review_batch()
+    shown = await client.get("/api/state")
+    assert shown.json()["reviewSettings"]["last"]["problem"] is None and "private-key" not in shown.text
+    assert [record["data"] for record in runtime.audit.records() if record["kind"] == "review_settings_changed"] == [{"provider": "openai", "model": "two", "stop": True}]
+    # The key goes to nobody else.
+    provider["keys"].clear(), provider["models"].clear()
+    await connect(provider="local", endpoint="http://localhost:11434")
+    assert provider["keys"] == [None] and runtime.reviewer.settings()["model"] == "two"
+    assert (await client.post("/api/review/stop", json={"stop": "no"})).status_code == 400
+    assert (await client.post("/api/review/stop", json={"stop": False})).json()["stop"] is False and runtime.reviewer.limits() == {}
+    assert (await client.post("/api/review/disconnect", json={})).json()["model"] == ""
+    assert runtime.reviewer.settings()["api_key"] == "" and not runtime.reviewer.working
+
+
+async def test_agents_hear_of_the_review_only_while_it_works(hilait):
+    _, runtime, _ = hilait
+    runtime.store.save_profiles([{"id": "box", "name": "Box", "host": "localhost", "username": "ada"}])
+    agent, _ = runtime.store.create_agent("Agent")
+    allow_all(runtime.store)
+    access = (await run_agent_tool(runtime, agent, "request_access", {"connection": "box", "purpose": PURPOSE}))["access"]
+
+    async def told():
+        return (await run_agent_tool(runtime, agent, "access_status", {"access": access}))["warning"]
+    assert await told() == AGENT_WARNING and "review" not in AGENT_WARNING
+    runtime.reviewer.save_settings({"model": "m"})
+    assert await told() == AGENT_WARNING + REVIEW_WARNING
+    runtime.reviewer.record_failure("x", ValueError("no answer"))
+    assert await told() == AGENT_WARNING
+    runtime.reviewer.save_settings({"stop": False})
+    assert not runtime.reviewer.working, "the switch does not repair the model"
+    runtime.reviewer.record_success("x")
+    assert runtime.reviewer.working and await told() == AGENT_WARNING, "a review that stops nobody is no threat"
+
+
+@pytest.mark.parametrize("saved, stop, everything", [
+    ({"model": "m", "mode": "automatic", "revoke_thresholds": {"safety": 2}}, True, True),
+    ({"model": "m", "mode": "automatic", "revoke_thresholds": {"safety": None}}, False, True),
+    ({"model": "m", "mode": "on_demand"}, False, False),
+    ({"alert_thresholds": {"safety": 4}}, True, False),
+])
+def test_settings_of_earlier_versions(tmp_path, unlock, saved, stop, everything):
+    runtime = create_app(tmp_path).state.runtime
+    unlock(runtime)
+    _seed_sessions(runtime, 2)
+    runtime.store.write("review-settings.json", saved)
+    settings = runtime.reviewer.settings()
+    assert settings["stop"] is stop and not {"mode", "elevated_revoke_thresholds"} & set(runtime.store.read("review-settings.json", {}))
+    assert settings["alert_thresholds"] == saved.get("alert_thresholds", {})
+    assert len(runtime.reviewer.pending()) == (2 if everything else 0), "who reviewed on demand does not get all the old sessions sent to the model"

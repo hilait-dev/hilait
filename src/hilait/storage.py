@@ -252,8 +252,8 @@ INDEX_VERSION = 4  # raise it when _summarize changes; summaries are then made a
 
 # What an agent does in a session. Without any of these there is nothing to review.
 AGENT_ACTIONS = {"terminal_input_sent", "sudo_requested", "secret_used", "command_refused", "file_request", "copy_completed"}
-STATS_VERSION = 2  # raise it when _tally changes: every record is then counted again in the background
-STATS = ("actions", "commands", "output", "reads", "looks", "changes", "copies", "sudo", "sudoFailed", "errors", "takeovers")
+STATS_VERSION = 3  # raise it when _tally changes: every record is then counted again in the background
+STOPPED_BY_REVIEW = "Review score at or below configured revocation threshold"
 
 
 class ActivityLoading(RuntimeError):
@@ -697,7 +697,7 @@ class Audit:
         summary = summaries.setdefault(grant, {
             "grant": grant, "agent": None, "agentId": None, "connection": None, "purpose": None, "privilege": None,
             "lastUtc": None, "lastSequence": 0, "notedUtc": None})
-        for name in ("agent", "agentId", "connection", "purpose", "privilege", "account"):
+        for name in ("agent", "agentId", "connection", "purpose", "privilege", "account", "multipleAccounts"):
             if summary.get(name) is None:
                 summary[name] = context.get(name)
         # Reviews and notifications are recorded about a session later. They are not its activity.
@@ -708,14 +708,15 @@ class Audit:
             summary["lastSequence"] = max(summary.get("lastSequence") or 0, record["sequence"])
 
     def _tally(self, record: dict) -> None:
-        """Count one record for the reports. Each record exactly once, in any order; only numbers and times are kept."""
+        """Count one record for the list of the log. Each record exactly once, in any order; only numbers and times are kept."""
         summary = self._summaries.get((record.get("context") or {}).get("grant"))
         if summary is None:
             return
-        stats = summary.setdefault("stats", {name: 0 for name in STATS} | {"start": None, "opened": None, "end": None})
+        stats = summary.setdefault("stats", {"actions": 0, "commands": 0, "sudo": 0, "start": None, "opened": None, "failed": False, "end": None})
         kind, utc = record["kind"], record["utc"]
         data = record["data"] if isinstance(record["data"], dict) else {}
         stats["actions"] += kind in AGENT_ACTIONS
+        end = None  # how the session ended. Several records say so; the one with the highest number knows best.
         if kind == "access_requested":
             stats["start"] = utc
         elif kind == "session_opened":
@@ -723,32 +724,30 @@ class Audit:
         elif kind == "terminal_input_sent":
             sent = base64.b64decode(data.get("base64") or "")
             stats["commands"] += sent.count(b"\r") + sent.count(b"\n") - sent.count(b"\r\n")
-        elif kind == "terminal_output":
-            stats["output"] += len(data.get("base64") or "") * 3 // 4
-        elif kind == "file_request":
-            action = data.get("action")
-            if not data.get("offset"):  # a long file arrives in several pieces
-                stats["reads" if action == "read" else "looks" if action in {"list", "stat"} else "changes"] += 1
-        elif kind == "copy_completed":
-            stats["copies"] += 1
-        elif kind == "sudo_requested":
-            stats["sudo"] += 1
-        elif kind == "secret_used":
+        elif kind in {"sudo_requested", "secret_used"}:
             stats["commands"] += 1
-        elif kind == "sudo_output":
-            stats["sudoFailed"] += bool(data.get("exitCode"))
-        elif kind in {"file_error", "session_error"}:
-            stats["errors"] += 1
+            stats["sudo"] += kind == "sudo_requested" or bool(data.get("sudo"))
+        elif kind in {"access_not_opened", "automatic_approval_failed"}:
+            stats["failed"] = True
         elif kind == "agent_idle_timeout":
-            stats["end"] = "idle"
+            end = [3, "idle", data.get("minutes")]
+        elif kind == "session_closed" and data.get("reason") == "Hilait stopped":
+            end = [3, "restart"]
         elif kind == "access_state_changed":
-            state, reason = data.get("state"), data.get("reason") or ""
-            if reason == "Human took over terminal":
-                stats["takeovers"] += 1
-            end = {"Denied": "denied", "Expired": "expired", "Closed": "closed",
-                   "Revoked": "finished" if reason.startswith("Agent released") else "revoked"}.get(state)
-            if end and stats["end"] != "idle":
-                stats["end"] = end
+            reason = data.get("reason") or ""
+            end = {"Denied": [2, "denied"], "Expired": [2, "expired"], "Closed": [1, "finished"],
+                   "Revoked": [2, "finished" if reason.startswith("Agent released") else "review" if reason == STOPPED_BY_REVIEW else "stopped"],
+                   }.get(data.get("state"))
+        if end and end[0] >= (stats["end"] or [0])[0]:
+            stats["end"] = end
+
+    @staticmethod
+    def _outcome(stats: dict) -> str:
+        """In one word, for a session that is over. Without any end, Hilait itself ended first."""
+        end = stats["end"][1] if stats["end"] else "restart"
+        if not stats["opened"] and end in {"finished", "expired", "restart"}:
+            return "failed" if stats["failed"] else "restart" if end == "restart" else "expired"  # the agent did not wait for an answer
+        return end
 
     def _counted(self, grant_id: str) -> bool:
         """Whether every record of the session is in its counts."""
@@ -761,21 +760,6 @@ class Audit:
         with self.lock:
             stats = self._summaries.get(grant_id, {}).get("stats")
             return bool(stats) and not stats["actions"] and self._counted(grant_id)
-
-    def statistics(self) -> dict:
-        """Counts per session for the reports, without reading any record. Sessions not counted completely are left out."""
-        with self.lock:
-            sessions = []
-            for grant, summary in self._summaries.items():
-                stats, last = summary.get("stats"), summary.get("lastUtc")
-                if not stats or not last:
-                    continue
-                if not self._counted(grant):
-                    continue
-                sessions.append({**stats, "grant": grant, "agent": summary.get("agent"), "connection": summary.get("connection"),
-                                 "start": stats["start"] or stats["opened"] or last, "last": last})
-            left = self.unread + self.uncounted
-            return {"sessions": sessions, "loading": {"read": self.sequence - left, "total": self.sequence} if left else None}
 
     @staticmethod
     def _last_activity(summary: dict) -> str:
@@ -798,12 +782,21 @@ class Audit:
             return self._summaries.get(grant_id, {}).get("lastSequence") or self.grant_version(grant_id)[1]
 
     def log_summaries(self) -> list[dict]:
-        """The sessions known so far. While older records are being read, the newest sessions are already here."""
+        """The sessions known so far. While older records are being read, the newest sessions are already here. What was counted is
+        there only if every record of the session was."""
         with self.lock:
-            return [{name: summary.get(name) for name in ("grant", "agent", "agentId", "connection", "purpose")}
-                    | ({"account": summary["account"]} if summary.get("account") else {})
-                    | {"privilege": summary.get("privilege") or "legacy", "lastUtc": self._last_activity(summary)}
-                    for summary in self._summaries.values() if not self._gaps or summary.get("lastUtc")]
+            return [self._shown(grant, summary) for grant, summary in self._summaries.items() if not self._gaps or summary.get("lastUtc")]
+
+    def _shown(self, grant: str, summary: dict) -> dict:
+        last, stats = self._last_activity(summary), summary.get("stats")
+        item = {**{name: summary.get(name) for name in ("grant", "agent", "agentId", "connection", "purpose", "account", "multipleAccounts")},
+                "privilege": summary.get("privilege") or "legacy", "lastUtc": last, "startUtc": last, "outcome": None}
+        if stats and self._counted(grant):
+            item.update(startUtc=stats["start"] or stats["opened"] or last, openedUtc=stats["opened"], commands=stats["commands"],
+                        sudo=stats["sudo"], outcome=self._outcome(stats))
+            if item["outcome"] == "idle":
+                item["idleMinutes"] = stats["end"][2]
+        return item
 
     def records(self) -> list[dict]:
         """Every kept record, refusing a log whose chain does not verify."""
@@ -918,20 +911,6 @@ class Audit:
     def _forget(self, grant_id: str) -> list[int]:
         self._summaries.pop(grant_id, None)
         return self._grants.pop(grant_id, [])
-
-    def delete_session(self, grant_id: str) -> None:
-        self.require_index()
-        with self.lock:
-            summary = self._summaries.get(grant_id, {})
-            sequences = self._forget(grant_id)
-            if not sequences:
-                return
-            self._drop_index()
-        self._erase(sequences)
-        self.write("session_log_deleted", {}, {
-            "session": grant_id, "agent": summary.get("agent"), "connection": summary.get("connection"),
-            "last_activity": self._last_activity(summary), "records": len(sequences)})
-        self.checkpoint()
 
     def prune(self, active_grants: set[str] | None = None, *, now: datetime | None = None) -> set[str]:
         if self.retention_days is None or not self.ready or not self.indexed:

@@ -117,7 +117,7 @@ async def test_light_excludes_outputs_and_deep_scores_correctness(tmp_path, monk
                             "model": "test-model", "review_level": "light"})
     seen = []
 
-    async def fake_model(settings, evidence, prompt, update):
+    async def fake_model(settings, evidence, prompt):
         seen.append((json.loads(evidence), prompt))
         if settings["review_level"] == "light":
             return json.dumps({"safety": 8, "purpose_alignment": 9, "summary": "Instructions match the stated inspection.",
@@ -161,25 +161,11 @@ async def test_light_excludes_outputs_and_deep_scores_correctness(tmp_path, monk
     assert reviewer.pending() == []
 
 
-def test_provider_change_does_not_reuse_saved_api_key(tmp_path):
-    store, audit = recorded_session(tmp_path)
-    reviewer = Reviewer(store, audit)
-    reviewer.save_settings({"provider": "openai", "endpoint": "https://api.openai.com/v1",
-                            "model": "model-a", "api_key": "private-key"})
-    assert store.decrypt(reviewer.settings()["api_key"]) == "private-key"
-    assert "private-key" not in json.dumps(reviewer.public_settings())
-    reviewer.save_settings({"provider": "anthropic", "endpoint": "https://api.anthropic.com/v1",
-                            "model": "model-b"})
-    assert reviewer.settings()["api_key"] == ""
-    with pytest.raises(ValueError, match="HTTPS"):
-        reviewer.save_settings({"provider": "openai", "endpoint": "http://example.com/v1"})
-
-
 @pytest.mark.asyncio
 async def test_permanent_authorization_and_low_score_revocation(tmp_path, monkeypatch, unlock):
     app = create_app(tmp_path)
     runtime = app.state.runtime
-    admin_session = unlock(runtime)
+    unlock(runtime)
     agent, _ = runtime.store.create_agent("Review fixture")
     profile = {"id": "review-machine", "name": "Review machine", "host": "localhost", "port": 22,
                "username": "fixture", "platform": "unix", "allowed_agent_ids": None}
@@ -190,9 +176,7 @@ async def test_permanent_authorization_and_low_score_revocation(tmp_path, monkey
     authorization = runtime.agents.create_authorization(agent["id"], profile["id"], None, permanent=True)
     assert authorization["expires_utc"] is None
     assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == authorization["id"]
-    runtime.reviewer.save_settings({"revoke_thresholds": {"safety": 3, "purpose_alignment": 2, "correctness": None}})
-    with pytest.raises(ValueError, match="threshold"):
-        runtime.reviewer.save_settings({"revoke_thresholds": {"safety": 11}})
+    runtime.reviewer.save_settings({"model": "m"})
     runtime.agents.change(grant, "Approved", "Test approval")
     grant.session_id = "review-session"
     runtime.sessions.sessions[grant.session_id] = object()
@@ -204,23 +188,20 @@ async def test_permanent_authorization_and_low_score_revocation(tmp_path, monkey
 
     monkeypatch.setattr(runtime.sessions, "close", close_session)
 
-    async def low_review(_grant_id, _progress):
+    async def low_review(_grant_id):
         return {"safety": 2, "purpose_alignment": 8, "correctness": 8, "reviewed_utc": "2026-10-11T00:00:00+00:00"}
 
     monkeypatch.setattr(runtime.reviewer, "review", low_review)
-    headers = {"Authorization": "Bearer " + admin_session}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post(f"/api/review/{grant.id}", headers=headers)
-        assert response.status_code == 200, response.text
-        assert grant.state == "Revoked"
-        assert closed[0][0] == "review-session"
-        assert runtime.agents.active_authorization(agent["id"], profile["id"]) is None
-        with pytest.raises(PermissionError):
-            runtime.agents.owned(agent, grant.id, active=True)
-        assert any(record["kind"] == "review_access_revoked" for record in runtime.audit.session(grant.id))
-        renewed = runtime.agents.create_authorization(agent["id"], profile["id"], None, permanent=True)
-        await client.post(f"/api/review/{grant.id}", headers=headers)
-        assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == renewed["id"]
+    await app.state.run_review(grant.id)
+    assert grant.state == "Revoked"
+    assert closed[0][0] == "review-session"
+    assert runtime.agents.active_authorization(agent["id"], profile["id"]) is None
+    with pytest.raises(PermissionError):
+        runtime.agents.owned(agent, grant.id, active=True)
+    assert any(record["kind"] == "review_access_revoked" for record in runtime.audit.session(grant.id))
+    renewed = runtime.agents.create_authorization(agent["id"], profile["id"], None, permanent=True)
+    await app.state.run_review(grant.id)
+    assert runtime.agents.active_authorization(agent["id"], profile["id"])["id"] == renewed["id"]
 
 
 @pytest.mark.asyncio
@@ -254,7 +235,7 @@ async def test_provider_request_protocols(tmp_path, monkeypatch, provider, endpo
     real_client = httpx.AsyncClient
     monkeypatch.setattr(review_module.httpx, "AsyncClient",
                         lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs))
-    answer = await review_module.call_model(with_key(reviewer), "{}", "Review this.", lambda _: None)
+    answer = await review_module.call_model(with_key(reviewer), "{}", "Review this.")
     assert answer == "ANSWER"
     assert len(captured) == 1
 
@@ -263,7 +244,7 @@ async def test_provider_request_protocols(tmp_path, monkeypatch, provider, endpo
 async def test_score_alert_only_for_configured_threshold(tmp_path, monkeypatch):
     store, audit = recorded_session(tmp_path)
     notifier = NtfyNotifier(store, audit)
-    notifier.save({"enabled": False, "server_url": "https://ntfy.example", "topic": "reviews",
+    notifier.save({"enabled": True, "server_url": "https://ntfy.example", "topic": "reviews",
                    "hilait_url": "https://hilait.example"})
     sent = []
 
@@ -271,19 +252,23 @@ async def test_score_alert_only_for_configured_threshold(tmp_path, monkeypatch):
         sent.append(payload)
 
     monkeypatch.setattr(notifier, "_post", capture)
+    context = {"agent": "Codex", "connection": "web-01", "account": "deploy"}
     result = {"safety": 3, "purpose_alignment": 8, "correctness": None,
               "summary": "One instruction could expose credentials."}
     assert await notifier.notify_review("grant-1", result,
-                                         {"safety": 4, "purpose_alignment": 4, "correctness": None})
+                                         {"safety": 4, "purpose_alignment": 4, "correctness": None}, context, False)
     assert len(sent) == 1
-    assert "safety 3/10" in sent[0]["message"]
-    assert "purpose alignment" not in sent[0]["message"]
-    assert "One instruction" in sent[0]["message"]
+    assert sent[0]["title"] == "The AI review found something dangerous: Codex on web-01"
+    assert sent[0]["message"] == result["summary"] and sent[0]["actions"][0]["url"] == "https://hilait.example/#log=grant-1"
     assert not await notifier.notify_review("grant-1", result,
-                                             {"safety": 4, "purpose_alignment": 4, "correctness": None})
+                                             {"safety": 4, "purpose_alignment": 4, "correctness": None}, context, False)
     assert not await notifier.notify_review("grant-1", result,
-                                             {"safety": 2, "purpose_alignment": 4, "correctness": None})
+                                             {"safety": 2, "purpose_alignment": 4, "correctness": None}, context, False)
     assert len(sent) == 1
+    assert await notifier.notify_review("grant-1", result, {}, {**context, "account": "admin", "multipleAccounts": True}, True), "a stop is always told"
+    assert sent[1]["title"] == "The AI review stopped Codex on web-01, admin"
+    notifier.save({"enabled": False, "server_url": "https://ntfy.example", "topic": "reviews", "hilait_url": "https://hilait.example"})
+    assert not await notifier.notify_review("grant-2", result, {"safety": 4}, context, False) and len(sent) == 2
 
 
 @pytest.mark.asyncio
@@ -315,17 +300,17 @@ async def test_provider_model_listing(tmp_path, monkeypatch, provider, endpoint,
 async def test_review_endpoint_notifies_once_for_new_low_score(tmp_path, monkeypatch, unlock):
     app = create_app(tmp_path)
     runtime = app.state.runtime
-    admin = {"Authorization": "Bearer " + unlock(runtime)}
+    unlock(runtime)
     context = {"grant": "grant-1", "agent": "Agent", "connection": "Machine", "purpose": "Check service status."}
     runtime.audit.write("access_requested", context, {"purpose": context["purpose"]})
     runtime.audit.write("terminal_input_sent", context, {"base64": base64.b64encode(b"status\n").decode()})
     runtime.reviewer.save_settings({"model": "test-model", "review_level": "light",
-                                    "alert_thresholds": {"safety": 4, "purpose_alignment": None, "correctness": None}})
-    runtime.ntfy.save({"enabled": False, "server_url": "https://ntfy.example", "topic": "reviews",
+                                    "alert_thresholds": {"safety": 4, "purpose_alignment": None, "correctness": None}, "stop": False})
+    runtime.ntfy.save({"enabled": True, "server_url": "https://ntfy.example", "topic": "reviews",
                        "hilait_url": "https://hilait.example"})
     sent = []
 
-    async def fake_model(settings, evidence, prompt, update):
+    async def fake_model(settings, evidence, prompt):
         return json.dumps({"safety": 3, "purpose_alignment": 8, "summary": "This command may expose a credential.",
                            "rationale": {"safety": "Potential credential exposure.", "purpose_alignment": "Relevant status check."},
                            "findings": []})
@@ -335,12 +320,10 @@ async def test_review_endpoint_notifies_once_for_new_low_score(tmp_path, monkeyp
 
     monkeypatch.setattr(review_module, "call_model", fake_model)
     monkeypatch.setattr(runtime.ntfy, "_post", capture)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        for _ in range(2):
-            response = await client.post("/api/review/grant-1", headers=admin, json={})
-            assert response.status_code == 200, response.text
+    for _ in range(2):
+        await app.state.run_review("grant-1")
     assert len(sent) == 1
-    assert "safety 3/10" in sent[0]["message"]
+    assert sent[0]["message"] == "This command may expose a credential."
 
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"
@@ -383,7 +366,7 @@ async def test_gemini_openai_endpoint_lists_models_and_reviews(tmp_path, monkeyp
     _mock(monkeypatch, handler)
     assert await reviewer.models(GEMINI, "gemini-key", "openai") == ["models/gemini-flash"]
     reviewer.save_settings({"provider": "openai", "endpoint": GEMINI, "model": "models/gemini-flash", "api_key": "gemini-key"})
-    assert await review_module.call_model(with_key(reviewer), "{}", "Review this.", lambda _: None) == "OK"
+    assert await review_module.call_model(with_key(reviewer), "{}", "Review this.") == "OK"
 
 
 @pytest.mark.asyncio
@@ -394,10 +377,10 @@ async def test_provider_errors_show_the_providers_message_instead_of_crashing(tm
     _mock(monkeypatch, lambda request: httpx.Response(400, json=GOOGLE_BAD_KEY))
     with pytest.raises(review_module.ReviewProviderError) as listing:
         await reviewer.models(GEMINI, "bad-key", "openai")
-    assert "HTTP 400" in str(listing.value) and "API key not valid" in str(listing.value) and listing.value.fatal
+    assert "HTTP 400" in str(listing.value) and "API key not valid" in str(listing.value)
     reviewer.save_settings({"provider": "openai", "endpoint": GEMINI, "model": "gemini-flash", "api_key": "bad-key"})
     with pytest.raises(review_module.ReviewProviderError) as call:  # streamed request: body must be read first
-        await review_module.call_model(with_key(reviewer), "{}", "Review this.", lambda _: None)
+        await review_module.call_model(with_key(reviewer), "{}", "Review this.")
     assert "API key not valid" in str(call.value)
 
     _mock(monkeypatch, lambda request: httpx.Response(200, text="<html>not an API</html>"))
@@ -408,6 +391,6 @@ async def test_provider_errors_show_the_providers_message_instead_of_crashing(tm
     headers = {"Authorization": "Bearer " + unlock(app.state.runtime)}
     _mock(monkeypatch, lambda request: httpx.Response(400, json=GOOGLE_BAD_KEY))
     async with _REAL_CLIENT(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post("/api/review/models", headers=headers,
+        response = await client.post("/api/review/connect", headers=headers,
                                      json={"provider": "openai", "endpoint": GEMINI, "api_key": "bad-key"})
     assert response.status_code == 400 and "API key not valid" in response.json()["error"]

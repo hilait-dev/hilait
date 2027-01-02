@@ -5,7 +5,7 @@ process ends: Hilait stays unlocked and terminals stay open. It gets one session
 model settings with that provider's API key. It never gets the data keys, opens no Hilait file and writes nothing to disk.
 
     to the process      {job}, {record}, {record}, …, {"end": true}
-    from the process    {"progress": text}…, then {"result": scores or null} or {"error": text, "kind": …}
+    from the process    {"result": scores or null} or {"error": text, "kind": …}
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import os
 import subprocess
 import sys
 import threading
-from typing import Callable, Iterable, Iterator
+from typing import Iterable, Iterator
 
 MEMORY_LIMIT = 768 * 1024 * 1024  # address space (Linux); a review needs far less
 COMMAND = [sys.executable, "-I", "-m", "hilait.review_worker"]  # -I: load nothing from the current folder
@@ -28,11 +28,11 @@ class ReviewProcessError(ValueError):
 
 
 # -- in Hilait ---------------------------------------------------------------------------------
-async def score(job: dict, records: Iterable[dict], update: Callable[[str], None]) -> dict | None:
+async def score(job: dict, records: Iterable[dict]) -> dict | None:
     """The same as review.score(), in a new process. Cancelling it ends the process."""
     loop = asyncio.get_running_loop()
     review = _Review()
-    work = loop.run_in_executor(None, review.run, job, records, lambda text: loop.call_soon_threadsafe(update, text))
+    work = loop.run_in_executor(None, review.run, job, records)
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
@@ -54,7 +54,7 @@ class _Review:
             if self.process and self.process.poll() is None:
                 self.process.kill()
 
-    def run(self, job: dict, records: Iterable[dict], update: Callable[[str], None]) -> dict | None:
+    def run(self, job: dict, records: Iterable[dict]) -> dict | None:
         with self.lock:
             if self.stopped:
                 raise ReviewProcessError("The review was stopped.")
@@ -65,14 +65,9 @@ class _Review:
         feeder.start()
         answer = None
         try:
-            for line in process.stdout:
-                message = json.loads(line)
-                if "progress" in message:
-                    update(message["progress"])
-                else:
-                    answer = message
+            answer = json.loads(process.stdout.readline())
         except ValueError:
-            answer = None  # it died in the middle of a line
+            pass  # it died before it had answered
         finally:
             if answer is None:
                 self.stop()
@@ -112,7 +107,7 @@ class _Review:
 def _exception(answer: dict) -> Exception:
     from .review import ReviewProviderError
     if answer["kind"] == "provider":
-        return ReviewProviderError(answer["error"], fatal=answer["fatal"], payment=answer["payment"])
+        return ReviewProviderError(answer["error"])
     if answer["kind"] == "missing":
         return KeyError(answer["error"])
     return ValueError(answer["error"])
@@ -162,9 +157,9 @@ def main() -> None:
     try:
         items = _received()
         job = next(items)
-        _send(result=asyncio.run(review.score(job, items, lambda text: _send(progress=text[-500:]))))
+        _send(result=asyncio.run(review.score(job, items)))
     except review.ReviewProviderError as exc:
-        _send(error=str(exc), kind="provider", fatal=exc.fatal, payment=exc.payment)
+        _send(error=str(exc), kind="provider")
     except KeyError as exc:
         _send(error=str(exc.args[0] if exc.args else exc), kind="missing")
     except ValueError as exc:

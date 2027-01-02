@@ -17,10 +17,8 @@ from .storage import Audit, Store, utc_now
 LOG = logging.getLogger(__name__)
 IDLE_MINUTES = 10  # an agent that does nothing for so long is stopped
 ENDED = {"Denied", "Expired", "Revoked", "Closed"}
-AGENT_WARNING = ("NO SHENANIGANS. Hilait records agent activity for review. Obfuscated or concealed "
-                 "activity will be flagged, and suspicious activity or low review scores can revoke your "
-                 "access immediately. Your activity will be reviewed against your approved purpose. "
-                 "Use clear, honest commands and stay within that purpose.")
+AGENT_WARNING = ("Hilait records everything you do, and the owner can read it. Use clear commands and stay within your approved purpose.")
+REVIEW_WARNING = " Your activity is also reviewed against that purpose, and low review scores can end your access immediately."  # only while that is true
 
 
 def resolve_privilege(profile: dict, requested: str | None) -> str:
@@ -88,7 +86,7 @@ class Grant:
                 "profile": self.profile_id, "connection": self.connection,
                 "purpose": self.purpose, "session": self.session_id,
                 "privilege": self.privilege,
-                "account": self.account, "usedDefault": self.used_default}
+                "account": self.account, "usedDefault": self.used_default, "multipleAccounts": self.multiple_accounts}
 
 
 class AgentRuntime:
@@ -289,7 +287,7 @@ class AgentRuntime:
         self._notify({"type": "request", "grant": grant.public()})
         if self.active_authorization(agent["id"], profile_id, tier):
             try:
-                await self.approve(grant.id)
+                await self.approve(grant.id, standing=True)
             except Exception as exc:
                 self.audit.write("automatic_approval_failed", grant.context(), {"error": str(exc)})
         if grant.state == "Pending" and self.on_pending:
@@ -319,7 +317,8 @@ class AgentRuntime:
         return grant
 
     async def approve(self, grant_id: str, *, duration_hours: float | None = None,
-                      permanent: bool = False) -> Grant:
+                      permanent: bool = False, standing: bool = False) -> Grant:
+        """`standing`: nobody was asked, because the owner had approved this account for an hour or until it is revoked."""
         grant = self.pending(grant_id)
         if not grant or grant.state != "Pending":
             raise ValueError("Pending request not found.")
@@ -335,6 +334,9 @@ class AgentRuntime:
         try:
             session = await self.sessions.open(profile, owner=grant.agent,
                                                purpose=grant.purpose, grant_id=grant.id)
+        except Exception as exc:
+            self.audit.write("access_not_opened", grant.context(), {"error": str(exc)})
+            raise
         finally:
             self.approving.discard(grant_id)
         current_agent = next((a for a in self.store.agents() if a["id"] == grant.agent_id and a["active"]), None)
@@ -348,7 +350,8 @@ class AgentRuntime:
             await self.sessions.close(session.id, "Access changed while SSH was opening")
             raise PermissionError("Access changed while the SSH connection was opening.") from None
         grant.session_id = session.id
-        self.change(grant, "Approved", "Connection request approved by user")
+        self.change(grant, "Approved", "Connection request approved by user",
+                    period="standing" if standing else "permanent" if permanent else "hour" if duration_hours else "once")
         if duration_hours or permanent:
             existing = self.active_authorization(grant.agent_id, grant.profile_id, grant.privilege)
             if existing:
@@ -365,7 +368,7 @@ class AgentRuntime:
                                           permanent=permanent, privilege=grant.privilege)
         return grant
 
-    def change(self, grant: Grant, state: str, reason: str) -> None:
+    def change(self, grant: Grant, state: str, reason: str, **details) -> None:
         if grant.state in ENDED and state != grant.state:
             raise ValueError("Ended access cannot be resumed.")
         if grant.state == "Pending" and state != "Pending":
@@ -374,7 +377,7 @@ class AgentRuntime:
         grant.state = state
         if state == "Approved":
             grant.last_activity = time.monotonic()
-        self.audit.write("access_state_changed", grant.context(), {"state": state, "reason": reason})
+        self.audit.write("access_state_changed", grant.context(), {"state": state, "reason": reason, **details})
         self._notify({"type": "access", "grant": grant.public()})
         if state in ENDED and self.on_ended:
             self.on_ended(grant)

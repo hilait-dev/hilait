@@ -18,7 +18,7 @@ async def test_access_results_tell_agents_the_idle_timeout(tmp_path, unlock):
     requested = await run_agent_tool(runtime, agent, "request_access", {"connection": "box", "purpose": PURPOSE})
     assert requested["state"] == "Pending" and requested["idleTimeoutMinutes"] == 10
     status = await run_agent_tool(runtime, agent, "access_status", {"access": requested["access"]})
-    assert status["idleTimeoutMinutes"] == 10 and "NO SHENANIGANS" in status["warning"]
+    assert status["idleTimeoutMinutes"] == 10 and "Hilait records everything you do" in status["warning"]
 
 
 async def test_stale_pending_requests_expire_without_being_touched(tmp_path, unlock):

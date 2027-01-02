@@ -157,10 +157,10 @@ async def test_review_alerts_are_not_repeated(tmp_path, unlock):
     runtime.push.subscribe(Browser().subscription())
     context = {"agent": "Claude", "connection": "lab-01"}
     result = {"safety": 3, "purpose_alignment": 9, "summary": "Changed a firewall rule outside the stated purpose."}
-    await runtime.push.notify_review("g1", result, {"safety": 5, "purpose_alignment": 5}, context)
-    await runtime.push.notify_review("g1", result, {"safety": 5, "purpose_alignment": 5}, context)
+    await runtime.push.notify_review("g1", result, {"safety": 5, "purpose_alignment": 5}, context, False)
+    await runtime.push.notify_review("g1", result, {"safety": 5, "purpose_alignment": 5}, context, False)
     assert len(service.requests) == 1
-    await runtime.push.notify_review("g1", {**result, "safety": 2}, {"safety": 5}, context)  # worse again: alert
+    await runtime.push.notify_review("g1", {**result, "safety": 2}, {"safety": 5}, context, False)  # worse again: alert
     assert len(service.requests) == 2
 
 

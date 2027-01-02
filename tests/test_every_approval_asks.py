@@ -70,9 +70,9 @@ def test_the_stricter_of_two_saved_limits_counts_for_every_account(tmp_path):
              "elevated_revoke_thresholds": {"safety": 4, "purpose_alignment": None, "correctness": 1}}
     store.write("review-settings.json", saved)
     reviewer = Reviewer(store, audit)
-    assert reviewer.settings()["revoke_thresholds"] == {"safety": 4, "purpose_alignment": 5, "correctness": 1}
+    assert reviewer.limits() == {"safety": 4, "purpose_alignment": 5, "correctness": 1}
     assert "elevated_revoke_thresholds" not in reviewer.public_settings()
-    reviewer.save_settings({"revoke_thresholds": {"safety": 1}})
-    assert reviewer.settings()["revoke_thresholds"] == {"safety": 1, "purpose_alignment": None, "correctness": None}
-    store.write("review-settings.json", {})
-    assert set(reviewer.settings()["revoke_thresholds"].values()) == {None}, "off stays off"
+    store.write("review-settings.json", {"model": "m", "revoke_thresholds": {"safety": 1}})
+    assert reviewer.limits() == {"safety": 3, "purpose_alignment": 3}, "a limit that is less strict than the usual one does not count"
+    store.write("review-settings.json", {"model": "m", "revoke_thresholds": {"safety": None}})
+    assert reviewer.limits() == {} and reviewer.settings()["stop"] is False, "off stays off"

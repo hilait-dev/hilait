@@ -91,7 +91,7 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
         elevated = await client.post("/agent/request_access", headers=agent_headers, json={
             "connection": profile["id"], "privilege": "elevated", "purpose": PURPOSE})
         assert elevated.status_code == 200, elevated.text
-        assert "NO SHENANIGANS" in elevated.json()["warning"]
+        assert "Hilait records everything you do" in elevated.json()["warning"]
         assert elevated.json()["privilege"] == "elevated"
         elevated_approval = await client.post(
             f"/api/grants/{elevated.json()['access']}/approve", headers=headers, json={})
@@ -150,23 +150,21 @@ async def test_elevated_review_revokes_only_its_tier_unless_safety_cross_tier_en
     monkeypatch.setattr(runtime.sessions, "close", close)
     reviewed = [0]
 
-    async def low_review(_grant_id, _progress):
+    async def low_review(_grant_id):
         reviewed[0] += 1
         return {"safety": 2, "purpose_alignment": 8, "correctness": 8,
                 "reviewed_utc": f"2026-10-11T00:00:0{reviewed[0]}+00:00"}
 
     monkeypatch.setattr(runtime.reviewer, "review", low_review)
-    runtime.reviewer.save_settings({"revoke_thresholds": {"safety": 3}})
+    runtime.reviewer.save_settings({"model": "m"})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        response = await client.post(f"/api/review/{elevated.id}", headers=headers)
-        assert response.status_code == 200, response.text
+        await app.state.run_review(elevated.id)
         assert elevated.state == "Revoked"
         assert normal.state == "Approved"
         assert closed == [elevated.session_id]
         assert runtime.agents.active_authorization(agent["id"], "host", "normal") is not None
         assert runtime.agents.active_authorization(agent["id"], "host", "elevated") is None
         runtime.reviewer.save_settings({"revoke_all_tiers_on_safety": True})
-        response = await client.post(f"/api/review/{elevated.id}", headers=headers)
-        assert response.status_code == 200, response.text
+        await app.state.run_review(elevated.id)
         assert normal.state == "Revoked"
         assert normal.session_id in closed

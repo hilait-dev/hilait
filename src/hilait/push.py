@@ -25,6 +25,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .encoding import b64url, unb64url
+from .review import alert
 from .storage import Audit, Store, utc_now
 from .visible import visible
 
@@ -250,19 +251,14 @@ class WebPush:
                           title=f"{item['agent']} wants to use {names}{admin} {self._target(item)}",
                           body=item['purpose'][:200], url=f"/approve/secret/{item['id']}", tag=f"secret-{item['id']}")
 
-    async def notify_review(self, grant_id: str, result: dict, thresholds: dict, context: dict) -> None:
-        data = self._data()
+    async def notify_review(self, grant_id: str, result: dict, thresholds: dict, context: dict, stopped: bool) -> None:
         alerted = self.store.read_secure(ALERTS_FILE, {})
         previous = alerted.get(grant_id, {})
-        matched = {axis: result[axis] for axis, limit in thresholds.items()
-                   if limit is not None and isinstance(result.get(axis), int) and result[axis] <= limit
-                   and (axis not in previous or result[axis] < previous[axis])}
-        if not matched or not data.get("subscriptions"):
+        matched, title = alert(result, thresholds, previous, context, stopped)
+        if not title or not self._data().get("subscriptions"):
             return
-        scores = ", ".join(f"{axis.replace('_', ' ')} {score}/10" for axis, score in matched.items())
-        outcome = await self.notify("review", context, title=f"Review: {context.get('agent', 'Agent')} · {context.get('account', context.get('privilege', ''))} on {context.get('connection', 'machine')}",
-                                    body=f"{scores}\n{result.get('summary', '')[:240]}", url="/", tag=f"review-{grant_id}",
-                                    urgency="normal", ttl=86400)
+        outcome = await self.notify("review", context, title=title, body=result.get("summary", ""), url=f"/#log={grant_id}",
+                                    tag=f"review-{grant_id}", urgency="high" if stopped else "normal", ttl=86400)
         if "ok" in outcome.values():
             alerted[grant_id] = {**previous, **matched}
             self.store.write_secure(ALERTS_FILE, alerted)

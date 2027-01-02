@@ -3,17 +3,15 @@
   const $ = selector => document.querySelector(selector);
   const escaped = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));
   const agentText = (value, command) => escaped(visibleText(value, command));
-  const tierLabel = tier => tier === 'legacy' || !tier ? 'Single account' : tier === 'normal' ? 'Normal' : 'Elevated';
-  const logsPage = document.body.classList.contains('logs-page'); // /logs: a tab with only the session logs and the report
   let token = sessionStorage.getItem('hilait-token') || '';
   const fragment = new URLSearchParams(location.hash.slice(1));
   // One-time link that adds a passkey: the first one (#setup=) or another (#add=).
   const linkToken = fragment.get('setup') || fragment.get('add') || '';
   // Links such as /#settings=backup open a settings tab after sign-in.
   let pendingSettingsTab = ['secrets','updates','passkeys','backup'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
-  // Other links open one machine, the terminal of one agent, the request of a new agent, or the agents (/#settings=agents, up to 1.3.5).
-  let pendingPlace = fragment.get('agent') ? {request: fragment.get('agent')} : fragment.get('settings') === 'agents' ? {agents: true} : fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : null;
-  if (location.hash && !logsPage) history.replaceState(null, '', location.pathname);
+  // Other links open one machine, the terminal of one agent, the request of a new agent, the log or one entry of it, or the agents (/#settings=agents, up to 1.3.5).
+  let pendingPlace = fragment.get('agent') ? {request: fragment.get('agent')} : fragment.get('settings') === 'agents' ? {agents: true} : fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : fragment.has('log') ? {log: fragment.get('log')} : null;
+  if (location.hash) history.replaceState(null, '', location.pathname);
   let state = null, selectedProfile = null, selectedSession = null, terminal = null, terminalSocket = null, eventsSocket = null, currentFile = null, currentFilePath = '/', contextMenu = null;
   let draggedMachine = null, dragPlaceholder = null;
 
@@ -179,7 +177,7 @@
       if (wholePurpose !== grant.access) { text.classList.add('cut'); box.append(more); const fits = () => { more.hidden = text.scrollHeight <= text.clientHeight + 1; }; fits(); new ResizeObserver(fits).observe(text); }
     }
     const actions = document.createElement('div'); actions.className = 'actions'; box.append(actions);
-    if (!working(grant)) { actions.append(agentButton('Open the log', () => action(() => showLogDetail(grant.access)))); return; }
+    if (!working(grant)) { actions.append(agentButton('Open the log', () => action(() => openEntry(grant.access)))); return; }
     if (secrets.length) actions.append(agentButton(`Secrets · ${secrets.length}`, () => secretApprovals(secrets)));
     actions.append(grant.state === 'Approved' ? agentButton('Pause', () => pauseAgent(grant)) : agentButton('Continue', () => action(() => api(`/api/grants/${grant.access}/continue`, 'POST', {}))), stopFor(grant));
     if (offline) add('p', 'still', [`You can still press ${grant.state === 'Approved' ? 'Pause and ' : ''}Stop. Do not wait for the connection.`]);
@@ -219,7 +217,7 @@
   }
   let modalReturnFocus = null;
   function openModal(markup, narrow = false, size = '') { unseen = null; const modal = $('#modal'); if ($('#modal-backdrop').classList.contains('hidden')) modalReturnFocus = document.activeElement; modal.innerHTML = markup; modal.className = 'modal' + (narrow ? ' narrow' : '') + (size ? ' ' + size : ''); modal.tabIndex = -1; $('#modal-backdrop').classList.remove('hidden'); document.body.classList.add('modal-open'); modal.scrollTop = 0; modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal)); requestAnimationFrame(() => { const field = modal.querySelector('.decision-body') || modal.querySelector('input:not([type="hidden"]):not([type="checkbox"]), textarea'); (field && !matchMedia('(pointer: coarse)').matches ? field : modal).focus({preventScroll: true}); }); }
-  function closeModal() { unseen = null; if (logsPage) { leaveLogsDialog(); return; } $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
+  function closeModal() { unseen = null; $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
   document.addEventListener('keydown', event => { if ($('#modal-backdrop').classList.contains('hidden')) return; if (event.key === 'Escape') { event.preventDefault(); closeModal(); return; } if (event.key !== 'Tab' || logsPage) return; const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')].filter(el => el.getClientRects().length); if (!controls.length) return; const first = controls[0], last = controls.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } });
   function head(title, subtitle = '') { return `<div class="modal-header"><div><h2 id="modal-title">${escaped(title)}</h2>${subtitle ? `<p>${escaped(subtitle)}</p>` : ''}</div><button class="text-button" data-close aria-label="Close">×</button></div>`; }
   function confirmDialog(title, message, buttonLabel, task, after, refreshState=true, cancelLabel='Cancel') { openModal(head(title) + `<p class="confirm-copy"></p><div class="actions"><button data-close>${escaped(cancelLabel)}</button><button id="confirm-action" class="danger">${escaped(buttonLabel)}</button></div>`, true); write($('#modal .confirm-copy'), [].concat(message)); $('#confirm-action').onclick = async () => { const button=$('#confirm-action');button.disabled=true;try{await task();closeModal();if(refreshState)await refresh();await after?.();}catch(error){toast(error.message,true);if(button.isConnected)button.disabled=false;} }; }
@@ -255,7 +253,6 @@
   for (const end of ['pointerup', 'pointercancel', 'keyup']) document.addEventListener(end, pressReleased);
   document.addEventListener('click', pressEnds);  // after the button itself has got it
   function render() {
-    if (logsPage) return;
     if (pressed) { pressed.waiting = true; return; }
     drawn = JSON.stringify(state);
     seeStops(); seeUnseen();
@@ -369,7 +366,7 @@
     for (const session of sessions) list.appendChild(sessionRow(session, true));
   }
   // ---- Pages: one machine, the agents, and the forms ----
-  // `page` is {machine, ...}, {agents: true} or {form, ...}. A form stays in the page, hidden, until it is saved: going back loses nothing.
+  // `page` is {machine, ...}, {agents: true}, {log: true}, {entry, ...} or {form, ...}. A form stays in the page, hidden, until it is saved: going back loses nothing.
   let page = null;
   const forms = new Map();
   const shownAddress = ({host, port}) => port === 22 ? host : host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
@@ -403,6 +400,7 @@
     if (shown && page.machine) renderMachine(state.profiles.find(p => p.id === page.machine));
     $('#agents-page').classList.toggle('hidden', !page?.agents);
     if (shown && page.agents) renderAgents();
+    for (const [box, open, draw] of [['#log-page', page?.log, renderLog], ['#entry-page', page?.entry, renderEntry]]) { $(box).classList.toggle('hidden', !open); if (shown && open) draw(); }
     showSeen();
     if (asks) { $('#page').scrollTop = 0; $('#page > :not(.hidden) h1').focus({preventScroll: true}); }
     return Boolean(shown);
@@ -831,7 +829,7 @@
     if (item.kind === 'agent') row.dataset.stops = '';  // this opens without a connection, and there is Deny
     row.append(make('strong', '', item.parts), make('small', '', window.HilaitRequests.asked(item.since))); return row;
   }
-  setInterval(() => { if (state && !logsPage) { renderWaiting(); showSeen(); } }, 20000);
+  setInterval(() => { if (state) { renderWaiting(); showSeen(); readShown(); } }, 20000);
   function renderSessions() {
     const list = $('#session-list'); list.innerHTML = '';
     const sessions = sessionsFor(selectedProfile);
@@ -928,7 +926,7 @@
   async function uploadFile(file) { if (!selectedSession) return; const path = currentFilePath.replace(/\/$/,'') + '/' + file.name; let offset = 0; if (file.size === 0) await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'write',path,base64:''}); while (offset < file.size) { const bytes = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer()); let raw = ''; bytes.forEach(byte => raw += String.fromCharCode(byte)); await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'write',path,base64:btoa(raw),overwrite:offset > 0,offset}); offset += bytes.length; status(`Uploading ${file.name}: ${Math.round(offset/file.size*100)}%`); } await loadFiles(); status(`Uploaded ${file.name}`); }
   async function downloadFile() { if (!currentFile || currentFile.directory || !selectedSession) return; const path = currentFilePath.replace(/\/$/,'') + '/' + currentFile.name; const pieces = []; for(let offset=0;;){ const result = await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'read',path,offset,count:262144}); const bytes = Uint8Array.from(atob(result.base64), char=>char.charCodeAt(0)); pieces.push(bytes); offset+=bytes.length; if(bytes.length<262144)break; } const url=URL.createObjectURL(new Blob(pieces)); const a=document.createElement('a'); a.href=url; a.download=currentFile.name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),5000); }
 
-  function settings(tab) { openModal(head('Settings')+`<div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><button data-tab="secrets">Secrets</button><button data-tab="notifications">Notifications</button><button data-tab="review">Activity review</button><button data-tab="passkeys">Passkeys</button><button data-tab="updates">Updates</button><button data-tab="backup">Backup</button><button data-tab="storage">Activity storage</button><button data-tab="appearance">Appearance</button></nav><div id="settings-content"></div></div>`, false, 'tall'); $('#modal .settings-nav').onclick = event => { const next=event.target.dataset.tab; if(next) settingsTab(next); }; settingsTab(tab ?? $('#modal .settings-nav button').dataset.tab); }
+  function settings(tab) { openModal(head('Settings')+`<div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><button data-tab="secrets">Secrets</button><button data-tab="notifications">Notifications</button><button data-tab="review">AI review</button><button data-tab="passkeys">Passkeys</button><button data-tab="updates">Updates</button><button data-tab="backup">Backup</button><button data-tab="storage">Activity storage</button><button data-tab="appearance">Appearance</button></nav><div id="settings-content"></div></div>`, false, 'tall'); $('#modal .settings-nav').onclick = event => { const next=event.target.dataset.tab; if(next) settingsTab(next); }; settingsTab(tab ?? $('#modal .settings-nav button').dataset.tab); }
   function settingsTab(tab) { $('#modal .settings-nav').querySelectorAll('button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');if(b.dataset.tab===tab)b.scrollIntoView({block:'nearest',inline:'nearest'});}); $('#settings-content').scrollTop=0; const box=$('#settings-content'); if(tab==='appearance'){appearanceSettings();}
     else if(tab==='secrets'){secretSettings(box);}
     else if(tab==='passkeys'){passkeySettings();}
@@ -1077,87 +1075,47 @@
     let saved;try{saved=await api('/api/activity/settings');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
     if(!box.isConnected||!$('#modal .settings-nav button[data-tab="storage"]')?.classList.contains('active'))return;
     const preset=[7,30,90,365].includes(saved.retention_days)?String(saved.retention_days):saved.retention_days===null?'forever':'custom';
-    box.innerHTML=`<h3 class="settings-heading">Activity storage</h3><p class="setting-hint">Activity records are encrypted. Choose a dedicated folder on the Hilait server that its service account can write to. Moving the folder copies and verifies the records before switching.</p><form id="activity-storage-form">${field('Activity records folder','directory',saved.directory,'text','required autocomplete="off"')}<p class="setting-hint">Use an absolute server path. A new folder will be created; an existing destination must be empty, owned by the Hilait service account, and private. The encryption key remains in Hilait’s data directory.</p><label>Keep activity for<select name="retention"><option value="forever">Forever</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="custom">Custom number of days</option></select></label><label id="activity-custom-days" class="hidden">Days<input name="days" type="number" min="1" max="3650" step="1" value="${saved.retention_days??''}"></label><p class="setting-hint">A session is kept in full until its last activity is older than this period. Active sessions are retained. Expired activity and its review results are deleted when you save, then checked hourly.</p><div class="actions"><button class="primary">Save activity settings</button></div></form>`;
+    box.innerHTML=`<h3 class="settings-heading">Activity storage</h3><p class="setting-hint">Activity records are encrypted. Choose a dedicated folder on the Hilait server that its service account can write to. Moving the folder copies and verifies the records before switching.</p><form id="activity-storage-form">${field('Activity records folder','directory',saved.directory,'text','required autocomplete="off"')}<p class="setting-hint">Use an absolute server path. A new folder will be created; an existing destination must be empty, owned by the Hilait service account, and private. The encryption key remains in Hilait’s data directory.</p><label>Keep activity for<select name="retention"><option value="forever">Forever</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="custom">Custom number of days</option></select></label><label id="activity-custom-days" class="hidden">Days<input name="days" type="number" min="1" max="3650" step="1" value="${saved.retention_days??''}"></label><p class="setting-hint">A session is kept in full until its last activity is older than this period. Active sessions are retained. Expired activity is deleted when you save, then checked hourly.</p><div class="actions"><button class="primary">Save activity settings</button></div></form>`;
     const form=$('#activity-storage-form');form.retention.value=preset;
     const updateDays=()=>{const custom=form.retention.value==='custom';$('#activity-custom-days').classList.toggle('hidden',!custom);form.days.required=custom;};
     form.retention.onchange=updateDays;updateDays();
-    form.onsubmit=e=>{e.preventDefault();const days=form.retention.value==='forever'?null:form.retention.value==='custom'?Number(form.days.value):Number(form.retention.value);const payload={directory:form.directory.value.trim(),retention_days:days};let result;const save=async()=>{result=await api('/api/activity/settings','PUT',payload);return result;};const after=()=>{settings('storage');toast(result.old_directory_retained?`Activity moved; check the old folder at ${result.old_directory_retained}`:result.sessions_deleted?`Activity settings saved · ${result.sessions_deleted} session logs deleted`:'Activity settings saved',!!result.old_directory_retained);};if(days!==null&&(saved.retention_days===null||days<saved.retention_days)){confirmDialog('Apply activity retention','Saving will permanently delete completed activity older than the selected period, along with its review results. Active sessions are retained.','Save and delete old activity',save,after);}else action(save,after);};
+    form.onsubmit=e=>{e.preventDefault();const days=form.retention.value==='forever'?null:form.retention.value==='custom'?Number(form.days.value):Number(form.retention.value);const payload={directory:form.directory.value.trim(),retention_days:days};let result;const save=async()=>{result=await api('/api/activity/settings','PUT',payload);return result;};const after=()=>{settings('storage');toast(result.old_directory_retained?`Activity moved; check the old folder at ${result.old_directory_retained}`:result.sessions_deleted?`Activity settings saved · ${result.sessions_deleted} session logs deleted`:'Activity settings saved',!!result.old_directory_retained);};if(days!==null&&(saved.retention_days===null||days<saved.retention_days)){confirmDialog('Apply activity retention','Saving will permanently delete completed activity older than the selected period. Active sessions are retained.','Save and delete old activity',save,after);}else action(save,after);};
     activityExport(box);
   }
-  function reviewSettings(){
-    const saved=state.reviewSettings;
-    const defaults={local:'http://localhost:11434/v1',openai:'https://api.openai.com/v1',anthropic:'https://api.anthropic.com/v1',grok:'https://api.x.ai/v1',google:'https://generativelanguage.googleapis.com/v1beta/openai'};
-    const alertRow=(axis,label)=>`<label>${label}<select name="alert_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
-    const revokeRow=(axis,label)=>`<label>${label}<select name="revoke_${axis}"><option value="">Off</option>${Array.from({length:11},(_,score)=>`<option value="${score}">At or below ${score}/10</option>`).join('')}</select></label>`;
-    const box=$('#settings-content');
-    const reviewStatus=state.reviewSettings?.automatic_status;
-    box.innerHTML=`<form id="review-form">${reviewStatus?`<p class="review-status" role="status">${escaped(reviewStatus)}</p>`:''}
-      <h3 class="settings-heading">Model connection</h3>
-      <div class="form-grid">
-        <label>Provider<select name="provider"><option value="local">Local / Ollama</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="google">Google (Gemini)</option><option value="grok">Grok (xAI)</option></select></label>
-        ${field('Server URL','endpoint',saved.endpoint||defaults[saved.provider||'local'],'url','autocomplete="url"')}
-        ${field(saved.has_api_key?'API key (saved; leave blank to keep)':'API key','api_key','','password','autocomplete="new-password"')}
-        <label>Model<select name="model" id="review-model" disabled></select></label>
-      </div>
-      <div class="actions review-connect"><button type="button" id="connect-models">Connect and load models</button></div>
-      <h3>Review</h3>
-      <div class="form-grid">
-        <label>Depth<select name="review_level"><option value="light">Light · inputs and prompts</option><option value="deep">Deep · full activity</option></select></label>
-        <label>Frequency<select name="mode"><option value="on_demand">On demand</option><option value="automatic">Automatic</option></select></label>
-      </div>
-      <p class="setting-hint" id="review-depth-hint"></p>
-      <h3>Score alerts</h3>
-      <p class="setting-hint">Send an ntfy alert when a score meets a threshold. Configure the server and topic in Notifications. Alerts include a brief model summary.</p>
-      <div class="form-grid">${alertRow('safety','Safety')}${alertRow('purpose_alignment','Purpose alignment')}${alertRow('correctness','Correctness')}</div>
-      <h3 id="review-revocation-heading">Automatic access revocation</h3>
-      <p class="setting-hint">A completed review at or below any enabled score immediately revokes the agent's current access and standing authorization for that account. Set Frequency to Automatic for ongoing checks. On demand reviews also apply these thresholds. Correctness requires Deep review.</p>
-      <div class="form-grid">${revokeRow('safety','Safety')}${revokeRow('purpose_alignment','Purpose alignment')}${revokeRow('correctness','Correctness')}</div>
-      <label class="toggle">If a safety score triggers revocation, also revoke the agent's other accounts on this machine<input name="revoke_all_tiers_on_safety" type="checkbox"></label>
-      <div class="actions"><button type="submit" class="primary">Save settings</button></div>
-    </form>`;
-    const form=$('#review-form');
-    form.provider.value=saved.provider||'local';
-    form.review_level.value=saved.review_level||'deep';
-    form.mode.value=saved.mode||'on_demand';
-    for(const axis of ['safety','purpose_alignment','correctness'])form['alert_'+axis].value=saved.alert_thresholds?.[axis]??'';
-    for(const axis of ['safety','purpose_alignment','correctness'])form['revoke_'+axis].value=saved.revoke_thresholds?.[axis]??'';
-    form.revoke_all_tiers_on_safety.checked=!!saved.revoke_all_tiers_on_safety;
-    const model=$('#review-model');
-    const sameConnection=()=>form.provider.value===(saved.provider||'local')&&form.endpoint.value===(saved.endpoint||defaults[saved.provider||'local']);
-    const updateKeyLabel=()=>{form.api_key.closest('label').firstChild.textContent=sameConnection()&&saved.has_api_key?'API key (saved; leave blank to keep)':'API key';};
-    const updateDepth=()=>{
-      const light=form.review_level.value==='light';
-      form.alert_correctness.disabled=light;
-      form.revoke_correctness.disabled=light;
-      $('#review-depth-hint').textContent=light
-        ? 'Sends the reason, agent inputs, and short preceding menu or prompt excerpts. No command results are sent; correctness is not scored.'
-        : 'Also sends terminal output and file-operation results to the selected model. Output may contain sensitive data.';
+  const MODELS_FROM = [['local', 'Ollama, on your own computer'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['google', 'Google (Gemini)'], ['grok', 'Grok (xAI)']];
+  function reviewSettings() {
+    const box = $('#settings-content'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last]), shown = box.querySelector('[data-review]');
+    if (saved.model && shown?.dataset.review === key) { shown.querySelector('input').checked = saved.stop; return; }  // drawing it again would take it away from under the finger
+    const title = make('h3', 'settings-heading', 'AI review'), hint = text => make('p', 'setting-hint', text);
+    const change = (path, body) => action(() => api(`/api/review/${path}`, 'POST', body), () => { if (box.contains(title)) reviewSettings(); });
+    if (saved.model) {
+      const lines = saved.problem ? [['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'], [visibleText(saved.problem)]]
+        : [[saved.last ? `Last review ${moment(saved.last.utc)}: ${visibleText(saved.last.problem || 'no problem')}` : 'No review yet']];
+      const row = toggleRow('Stop the agent when the review finds something dangerous', 'stop', saved.stop), switches = make('div', 'switches'); switches.append(row); switches.dataset.review = key;
+      row.lastChild.onchange = ({target}) => { target.disabled = true; change('stop', {stop: target.checked}).then(() => { target.disabled = false; target.checked = state.reviewSettings.stop; }); };
+      box.replaceChildren(title, card(['Connected to ', name(saved.model)], lines, [...(saved.problem ? [press('Check again', event => { event.target.disabled = true; change('connect', {}).then(() => { event.target.disabled = false; }); })] : []), press('Disconnect', () => change('disconnect', {}))]),
+        switches, hint('You get a notification each time. The agent then has to ask you again.'));
+      return;
+    }
+    const form = make('form'), labelled = (text, input) => { const label = make('label', 'page-field', text); label.append(input); return label; }, general = generalProblem();
+    const options = (named, rows) => { const list = make('select'); list.name = named; list.append(...rows.map(([value, text]) => new Option(text, value))); return list; };
+    const from = options('provider', MODELS_FROM), where = make('div'), model = make('div'), send = submitButton('Connect'), end = make('div', 'page-actions end'); end.append(send); form.noValidate = true; form.id = 'review-form';
+    const ask = () => {
+      const input = make('input'), local = from.value === 'local'; input.name = local ? 'endpoint' : 'api_key'; input.type = local ? 'url' : 'password'; input.autocomplete = 'off'; input.value = local ? 'http://localhost:11434' : '';
+      input.oninput = () => { model.replaceChildren(); clear(form, input.name); }; where.replaceChildren(labelled(local ? 'Address' : 'API key', input)); model.replaceChildren();
     };
-    updateDepth();
-    form.review_level.onchange=updateDepth;
-    form.provider.onchange=()=>{form.endpoint.value=defaults[form.provider.value];form.api_key.value='';updateKeyLabel();model.replaceChildren();model.disabled=true;};
-    form.endpoint.onchange=()=>{updateKeyLabel();model.replaceChildren();model.disabled=true;};
-    $('#connect-models').onclick=async()=>{
-      try{
-        const found=await api('/api/review/models','POST',{provider:form.provider.value,endpoint:form.endpoint.value,api_key:form.api_key.value});
-        model.replaceChildren();
-        for(const name of found.models){const option=document.createElement('option');option.value=option.textContent=name;model.appendChild(option);}
-        model.disabled=!found.models.length;
-        if(sameConnection()&&found.models.includes(saved.model))model.value=saved.model;
-        toast(found.models.length?`${found.models.length} models loaded`:'No models returned by this server',!found.models.length);
-      }catch(error){toast(error.message,true);}
+    from.onchange = ask; ask();
+    form.append(labelled('Model from', from), where, model, general, hint('The model gets the commands and the terminal output, which can contain private data.'), end);
+    form.onsubmit = async event => {
+      event.preventDefault(); send.disabled = true; send.textContent = 'Connecting…'; form.querySelectorAll('[data-problem]').forEach(text => clear(form, text.dataset.problem));
+      try {
+        const found = await api('/api/review/connect', 'POST', formData(form));
+        if (found.models) { model.replaceChildren(labelled('Model', options('model', found.models.map(one => [one, visibleText(one)])))); model.querySelector('select').focus(); }
+        else { await refresh(); if (form.isConnected) reviewSettings(); }
+      } catch (error) { if (error.status === 401 || error.status === 423) await showSignIn(); else if (form.isConnected) fail(form, error.details?.field || '', error.message); }
+      send.disabled = false; send.textContent = 'Connect';
     };
-    form.endpoint.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();$('#connect-models').click();}};
-    form.onsubmit=e=>{e.preventDefault();action(async()=>{
-      const chosen=model.value||(sameConnection()?saved.model:'');
-      if(!chosen)throw new Error('Connect and select a model first.');
-      const thresholds=Object.fromEntries(['safety','purpose_alignment','correctness'].map(axis=>[axis,form['alert_'+axis].value||null]));
-      const revokeThresholds=Object.fromEntries(['safety','purpose_alignment','correctness'].map(axis=>[axis,form['revoke_'+axis].value||null]));
-      await api('/api/review/settings','POST',{provider:form.provider.value,endpoint:form.endpoint.value,api_key:form.api_key.value,
-        model:chosen,mode:form.mode.value,review_level:form.review_level.value,alert_thresholds:thresholds,revoke_thresholds:revokeThresholds,
-        revoke_all_tiers_on_safety:form.revoke_all_tiers_on_safety.checked});
-      closeModal();toast('Review settings saved');
-    });};
+    box.replaceChildren(title, hint('A second AI reads what each agent did and compares it with its purpose. It is off until you connect a model.'), form);
   }
   function appearanceSettings(){
     const choice=window.HilaitTheme.preference, terminal=window.HilaitTerminalAppearance;
@@ -1220,7 +1178,7 @@
     const box=$('#settings-content');box.innerHTML='<p>Loading notification settings…</p>';
     let saved;try{saved=await api('/api/notifications/ntfy');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
     if(!box.isConnected||!$('#modal .settings-nav button[data-tab="notifications"]')?.classList.contains('active'))return;
-    box.innerHTML=`<h3>Browser notifications</h3><p>Get access requests, sudo approvals, agent token requests and low review scores as notifications on this phone or computer, like any website. Tapping one opens Hilait on that request.</p><div id="push-area"><p>Checking this device…</p></div><h3>ntfy</h3><p>ntfy can notify you about access requests and low review scores. Score thresholds are set in Activity review.</p><form id="ntfy-form"><label class="setting-row toggle">Notify about access requests<input name="enabled" type="checkbox" ${saved.enabled?'checked':''}></label><div class="form-grid">${field('ntfy server URL','server_url',saved.server_url,'url','placeholder="https://ntfy.sh"')}${field('Topic','topic',saved.topic,'text','autocomplete="off"')}${field('Hilait URL reachable from your phone','hilait_url',saved.hilait_url,'url','class="full" placeholder="https://hilait.example"')}${field(saved.has_token?'ntfy access token (leave blank to keep saved token)':'ntfy access token (if required)','token','','password','autocomplete="new-password"')}<label class="toggle">Remove saved ntfy token<input name="clear_token" type="checkbox"></label></div><p class="setting-hint">Use a private topic. Access request notifications include the agent, machine, file scope and a short purpose preview. Review alerts include scores and a short summary. Your phone must be able to reach the Hilait URL over HTTPS. Save before sending a test.</p><div class="actions"><button type="button" id="ntfy-test">Send test</button><button type="submit" class="primary">Save settings</button></div></form>`;
+    box.innerHTML=`<h3>Browser notifications</h3><p>Get access requests, sudo approvals and agent token requests as notifications on this phone or computer, like any website. Tapping one opens Hilait on that request.</p><div id="push-area"><p>Checking this device…</p></div><h3>ntfy</h3><p>ntfy can notify you about access requests.</p><form id="ntfy-form"><label class="setting-row toggle">Notify about access requests<input name="enabled" type="checkbox" ${saved.enabled?'checked':''}></label><div class="form-grid">${field('ntfy server URL','server_url',saved.server_url,'url','placeholder="https://ntfy.sh"')}${field('Topic','topic',saved.topic,'text','autocomplete="off"')}${field('Hilait URL reachable from your phone','hilait_url',saved.hilait_url,'url','class="full" placeholder="https://hilait.example"')}${field(saved.has_token?'ntfy access token (leave blank to keep saved token)':'ntfy access token (if required)','token','','password','autocomplete="new-password"')}<label class="toggle">Remove saved ntfy token<input name="clear_token" type="checkbox"></label></div><p class="setting-hint">Use a private topic. Access request notifications include the agent, machine, file scope and a short purpose preview. Your phone must be able to reach the Hilait URL over HTTPS. Save before sending a test.</p><div class="actions"><button type="button" id="ntfy-test">Send test</button><button type="submit" class="primary">Save settings</button></div></form>`;
     const form=$('#ntfy-form');form.onsubmit=async e=>{e.preventDefault();try{await api('/api/notifications/ntfy','PUT',{...formData(form),enabled:form.enabled.checked,clear_token:form.clear_token.checked});toast('Notification settings saved');await notificationSettings();}catch(error){toast(error.message,true);}};
     $('#ntfy-test').onclick=async()=>{try{await api('/api/notifications/ntfy/test','POST',{});toast('Test notification sent');}catch(error){toast(error.message,true);}};
     pushSection(box);
@@ -1302,336 +1260,131 @@
     openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${agentText(item.command,true)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
     for(const row of document.querySelectorAll('[data-approval]'))stopButton(row.querySelector('button'),{path:`/api/secret-approvals/${row.dataset.approval}/revoke`,gone:()=>!state.secretApprovals.some(item=>item.id===row.dataset.approval),finish:async()=>{const left=state.secretApprovals.filter(item=>item.session===selectedSession&&item.id!==row.dataset.approval);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');}});
   }
-  // ---- Live reviews: "Review all pending" runs on the server and reports each step to every open page ----
-  let reviewJob=null,reviewDetail='',reviewTimer=null;
-  function logReview(review,none){
-    return `<div class="scores">${review?['safety','purpose_alignment','correctness'].filter(axis=>review[axis]!=null).map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axis.replace('_',' '))} ${review[axis]}/10</span>`).join(''):`<span class="score">${escaped(none)}</span>`}</div>${review?.summary?`<p class="review-summary">${agentText(review.summary)}</p>`:''}`;
+  // ---- The log: one card for each session, and the page of one of them ----
+  const OUTCOMES = {waiting: ['Waiting for you', 'now'], working: ['Working now', 'now'], finished: ['Finished'], stopped: ['Stopped by you', 'bad'], denied: ['Denied', 'bad'], expired: ['Not answered'],
+    failed: ['Could not connect'], restart: ['Ended by a restart'], review: ['Stopped by the AI review', 'bad']};
+  const outcome = item => item.outcome === 'idle' ? [`Ended after ${item.idleMinutes ?? 10} minutes without activity`] : OUTCOMES[item.outcome];
+  const outcomeTag = item => outcome(item) ? [make('span', `tag ${outcome(item)[1] || ''}`, outcome(item)[0])] : [];
+  const who = item => [name(item.agent || 'An agent'), ' on ', name(item.connection || 'a machine'), ...(item.account ? [', ', name(item.account)] : [])];
+  const counted = (number, what) => `${number} ${what}${number === 1 ? '' : 's'}`;
+  function facts(item) {
+    const end = ['working', 'waiting'].includes(item.outcome) ? Date.now() : new Date(item.lastUtc);
+    return [clock(item.startUtc), ...(item.openedUtc ? [counted(Math.max(1, Math.round((end - new Date(item.openedUtc)) / 60000)), 'minute')] : []),
+      ...(item.commands ? [counted(item.commands, 'command') + (item.sudo ? `, ${item.sudo} with sudo` : '')] : [])].join(' · ');
   }
-  function logRow(grant){return [...document.querySelectorAll('#logs-list [data-log]')].find(row=>row.dataset.log===grant);}
-  function markReviewing(grant,message){
-    const row=logRow(grant);if(!row)return;
-    row.classList.add('reviewing');row.querySelector('[data-log-review]').innerHTML=`<div class="scores"><span class="score working">Reviewing now</span></div><p class="review-live">${escaped(message||'Starting…')}</p>`;
+  function dayName(value) {
+    const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
+    return isToday(value) ? 'Today' : new Date(value).toDateString() === yesterday.toDateString() ? 'Yesterday' : new Date(value).toLocaleDateString([], {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'});
   }
-  function reviewFinished(done){
-    const row=logRow(done.grant);if(!row)return;
-    row.classList.remove('reviewing');row.querySelector('[data-log-review]').innerHTML=logReview(done.review,'Review failed')+(done.error?`<p class="review-summary">${escaped(done.error)}</p>`:'');
+  let log = null, logPlace = 0, readingLog = null, entry = null;
+  const openLog = () => action(async () => { await readLog(25); openPage({log: true}); });
+  const backToLog = () => { const {entry: last} = page; openPage({log: true}); $('#page').scrollTop = logPlace; $('#log-page').querySelector(`[data-entry="${CSS.escape(last)}"]`)?.focus({preventScroll: true}); readShown(); };
+  /** The newest `count` entries. They are read again while the page is open: an agent goes on working. */
+  async function readLog(count) {
+    const turn = readingLog = {}, sessions = [];
+    let part = {next: ''};
+    do {
+      part = await api(`/api/logs?limit=${Math.min(100, count - sessions.length)}${part.next ? `&before=${encodeURIComponent(part.next)}` : ''}`);
+      if (turn !== readingLog) return;
+      sessions.push(...part.sessions);
+    } while (part.next && sessions.length < count);
+    log = {...part, sessions}; render();
+    if (log.loading) setTimeout(() => { if (turn === readingLog && page?.log) readShown(); }, 3000);
   }
-  function seconds(since){const passed=Math.max(0,Math.round((Date.now()-new Date(since))/1000));return passed<60?`${passed} s`:`${Math.floor(passed/60)} min ${passed%60} s`;}
-  function paintReviewJob(){
-    const job=reviewJob||{},box=$('#review-job'),finished=(job.done||0)+(job.failed||0),count=n=>`${n} session${n===1?'':'s'}`;
-    const failed=job.failed?` · ${job.failed} failed`:'';
-    if(job.running)status(job.phase==='preparing'?'Finding sessions to review…':`Reviewing ${Math.min(finished+1,job.total)} of ${job.total}`);
-    if(!job.running&&reviewTimer){clearInterval(reviewTimer);reviewTimer=null;}
-    if(!box)return;
-    if(job.running){
-      if(!box.querySelector('progress'))box.innerHTML='<div class="review-job"><div class="review-job-head"><strong data-job-title></strong><button type="button" class="danger" data-job-stop>Stop</button></div><progress></progress><p data-job-now></p><p class="review-live" data-job-detail></p></div>';
-      box.querySelector('[data-job-title]').textContent=job.phase==='preparing'?'Finding sessions to review…':`Reviewing ${Math.min(finished+1,job.total)} of ${count(job.total)}${failed}`;
-      const bar=box.querySelector('progress');if(job.phase==='preparing')bar.removeAttribute('value');else{bar.max=job.total||1;bar.value=finished;}
-      box.querySelector('[data-job-now]').textContent=job.current?`${job.current.agent||'Agent'} · ${job.current.connection||'Connection'} · ${seconds(job.current.since)}`:'';
-      box.querySelector('[data-job-detail]').textContent=job.phase==='waiting'?job.message:reviewDetail;
-      box.querySelector('[data-job-stop]').onclick=event=>{event.target.disabled=true;action(()=>api('/api/review-all/stop','POST',{}));};
-      if(!reviewTimer)reviewTimer=setInterval(paintReviewJob,1000);
-      return;
+  async function openEntry(id) { const found = await api(`/api/logs/${encodeURIComponent(id)}`); if (page?.log) logPlace = $('#page').scrollTop; entry = found; openPage({entry: id, back: Boolean(page?.log || page?.back)}); }
+  /** Read what the open page shows again, unless the owner is marking text in it. */
+  async function readShown() {
+    if (selectedSession || offline || !getSelection().isCollapsed) return;
+    try {
+      if (page?.log) await readLog(Math.max(25, log.sessions.length));
+      else if (page?.entry && ['working', 'waiting'].includes(entry.outcome)) { const found = await api(`/api/logs/${encodeURIComponent(page.entry)}`); if (found.grant === page?.entry) { entry = found; render(); } }
+    } catch (error) { if (error.status === 401 || error.status === 423) await showSignIn(); }  // otherwise the next time
+  }
+  function renderLog() {
+    const box = $('#log-page'), {sessions, next, loading} = log, key = JSON.stringify([sessions, next, loading, state.activityProblems, Math.floor(Date.now() / 60000)]);
+    if (box.dataset.drawn === key) return;
+    const focused = box.contains(document.activeElement) && document.activeElement.dataset.entry;
+    box.dataset.drawn = key; box.replaceChildren(backTo('Machines', () => openPage(null)), heading('Log'));
+    if (state.activityProblems?.length) { const note = make('div', 'caution', make('strong', '', 'Part of the activity log is damaged or missing.')), list = make('ul'); note.setAttribute('role', 'alert'); list.append(...state.activityProblems.map(text => make('li', '', text))); note.append(list); box.append(note); }
+    let day = '';
+    for (const item of sessions) {
+      if (dayName(item.startUtc) !== day) box.append(make('h2', '', day = dayName(item.startUtc)));
+      const row = press('', () => action(() => openEntry(item.grant)), 'card'), purpose = make('small', 'start', visibleText(item.purpose || '')); row.dataset.entry = item.grant;
+      row.append(...card(who(item), [[facts(item)]], outcomeTag(item)).childNodes); row.firstElementChild.append(purpose); box.append(row);
     }
-    const pending=Number(box.dataset.pending);
-    box.innerHTML=`${job.phase==='finished'?`<p class="${job.error&&job.error!=='Stopped.'?'review-status':'setting-hint'}" role="status">${escaped(`${job.error?job.error+' ':'Finished. '}${count(job.done)} reviewed${failed}.`)}</p>`:''}${pending?`<div class="actions"><button id="review-all" class="primary">Review ${pending} pending</button></div>`:''}`;
-    if(pending)$('#review-all').onclick=event=>{event.target.disabled=true;event.target.textContent='Starting…';action(async()=>{try{reviewDetail='';const started=await api('/api/review-all','POST',{});/* live events may already be further along */if(!reviewJob?.running)reviewJob=started;}finally{paintReviewJob();}});};
+    if (loading) { const note = make('p', 'hint', `Older entries are still being read: ${Math.floor(loading.read / loading.total * 100)}%. They appear here by themselves.`); note.setAttribute('role', 'status'); box.append(note); }
+    else if (!sessions.length) box.append(make('p', 'hint', 'Nothing has happened yet.'));
+    if (next) { const more = make('div', 'page-actions'); more.append(press('Show older', event => { event.target.disabled = true; action(() => readLog(sessions.length + 25)); })); box.append(more); }
+    if (focused) box.querySelector(`[data-entry="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
   }
-  function onReviewJob(data){
-    const before=reviewJob,box=$('#review-job');reviewJob=data.job;
-    if(data.finished){reviewFinished(data.finished);reviewDetail='';if(box&&data.finished.review)box.dataset.pending=Math.max(0,box.dataset.pending-1);}
-    const grant=data.job.current?.grant;
-    if(grant&&grant!==before?.current?.grant){reviewDetail='Reading the session…';markReviewing(grant,reviewDetail);}
-    if(!data.job.running){document.querySelectorAll('#logs-list .reviewing').forEach(row=>{row.classList.remove('reviewing');row.querySelector('[data-log-review]').innerHTML=logReview(null,'Not reviewed yet');});status(data.job.error||'Reviews finished');}
-    paintReviewJob();
+  function renderEntry() {
+    const box = $('#entry-page'), key = JSON.stringify([entry.grant, entry.events.length, entry.outcome, entry.review?.reviewed_utc, state.reviewSettings.problem]);
+    if (box.dataset.drawn === key) return;
+    box.dataset.drawn = key; box.replaceChildren(page.back ? backTo('Log', backToLog) : backTo('Machines', () => openPage(null)));
+    const top = make('div', 'page-top'); top.append(heading(''), ...outcomeTag(entry)); write(top.firstChild, who(entry)); box.append(top);
+    box.append(make('p', 'hint', `${dayName(entry.startUtc)} · ${facts(entry)}`), make('p', 'entry-purpose', visibleText(entry.purpose || '')));
+    if (entry.review) box.append(make('h2', '', 'AI review'), make('p', 'entry-purpose', visibleText(entry.review.summary || '')));
+    box.append(make('h2', '', 'What happened'), entryEvents(entry));
   }
-  function onReviewProgress(data){
-    if(reviewJob?.current?.grant===data.grant){reviewDetail=data.message;paintReviewJob();}else status(data.message);
-    const live=logRow(data.grant)?.querySelector('.review-live');if(live)live.textContent=data.message;else markReviewing(data.grant,data.message);
-    const line=$('#review-progress');if(line)line.textContent=data.message;
+  function decoded(values) {
+    try { return new TextDecoder().decode(Uint8Array.from(values.map(value => atob(value || '')).join(''), char => char.charCodeAt(0))); } catch { return '[Recorded data could not be decoded]'; }
   }
-
-  function logTabs(current){return `<nav class="modal-tabs" aria-label="Logs view"><button type="button" data-logs-view="sessions" ${current==='sessions'?'class="active" aria-current="page"':''}>Sessions</button><button type="button" data-logs-view="report" ${current==='report'?'class="active" aria-current="page"':''}>Report</button></nav>`;}
-  function bindLogTabs(){document.querySelectorAll('[data-logs-view]').forEach(button=>button.onclick=()=>{if(!button.classList.contains('active'))action(button.dataset.logsView==='report'?showReport:showLogs);});}
-  // Where a session was opened from, so its Back button returns to the same place.
-  let logsPlace={view:'sessions'};
-  function rememberLogs(grant){
-    const view=$('#logs-report')?'report':$('#logs-list')?'sessions':null;
-    if(view)logsPlace={view,grant,scroll:$('#modal').scrollTop,shown:$('#logs-list')?.children.length||0};
+  function terminalText(values) {
+    return decoded(values).replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g, '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/\x1b[()][A-Za-z0-9]/g, '')
+      .replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
   }
-  // The logs open in a tab of their own, which is reused. Phones and the installed app keep the window inside the page.
-  function openLogs(){
-    if(narrow()||(matchMedia('(display-mode: standalone)').matches&&matchMedia('(pointer: coarse)').matches))return action(showLogs);
-    const tab=window.open('','hilait-logs');
-    if(!tab)return action(showLogs);
-    let ready=false;
-    try{tab.sessionStorage.setItem('hilait-token',token);ready=tab.location.pathname==='/logs'&&!tab.document.querySelector('#modal-backdrop').classList.contains('hidden');}catch{}
-    if(!ready)tab.location.replace('/logs');
-    tab.focus();
+  function fileContent(value) {
+    const text = decoded([value]);
+    return !text ? make('p', '', 'Empty file') : /[\x00-\x08\x0b\x0e-\x1f\ufffd]/.test(text) ? make('p', '', `Binary content, ${atob(value).length} bytes`) : make('pre', '', visibleText(text));
   }
-  /** In the logs tab, every view has its own address, so Reload, bookmarks and the browser's Back button work. */
-  function logsAddress(hash,title){
-    if(!logsPage)return;
-    document.title=title+' · Hilait';
-    if(location.hash!==hash)history.pushState({inside:true},'','/logs'+hash);
+  /** Everything that happened in one session, the oldest first. Whatever an agent wrote is shown with visibleText or name. */
+  function entryEvents({events, review, ...item}) {
+    const list = make('div', 'transcript'), approved = new Map(), files = new Map(), findings = new Map((review?.findings || []).map(finding => [finding.sequence, finding]));
+    let ended = false, last = null, output = null;
+    const block = (cls, title, ...parts) => { const el = make('section', `event ${cls}`); if (title) el.append(make('h3', '', title)); el.append(...parts.filter(Boolean)); list.append(el); return el; };
+    const command = text => make('pre', 'command', visibleText(String(text || ''), true)), said = text => text && make('p', '', visibleText(text));
+    const result = code => code === 0 ? 'Finished without an error' : `Ended with ${code == null ? 'an error' : `error ${code}`}`;
+    const secrets = data => (data.secrets || []).join(', ') + (data.sudo ? ' with sudo' : ''), covers = data => JSON.stringify([data.secrets, data.command, data.sudo]);
+    const APPROVED = {once: ' by you, this once,', hour: ' by you for one hour', permanent: ' by you until you revoke it', standing: ' without asking you'};
+    events.forEach(({kind, utc, sequence, data}, index) => {
+      data ||= {}; const at = ` at ${clock(utc)}`, before = events[index - 1];
+      if (kind === 'terminal_output' && last === kind) { output.values.push(data.base64); output.pre.textContent = visibleText(terminalText(output.values)); }
+      else if (kind === 'terminal_output') { const pre = make('pre', '', visibleText(terminalText([data.base64]))); output = {pre, values: [data.base64]}; block('output', '', pre); }
+      else if (kind === 'terminal_input_sent') block('', 'Typed' + at, command(terminalText([data.base64])));
+      else if (kind === 'human_terminal_input') { if (last !== kind) block('', 'You typed' + at, make('p', '', 'Keystrokes hidden to protect passwords.')); }
+      else if (kind === 'sudo_requested') block('', 'Sudo, approved by you' + at, command(data.command), said(data.reason));
+      else if (kind === 'sudo_rejected') block('bad', `Sudo, ${data.expired || data.ended ? 'not answered' : 'denied by you' + at}`, command(data.command), said(data.reason));
+      else if (kind === 'secret_approved') approved.set(covers(data), at);
+      else if (kind === 'secret_requested') { if (!events.slice(index + 1).some(later => ['secret_approved', 'secret_used', 'secret_rejected'].includes(later.kind) && covers(later.data) === covers(data))) block('bad', `${secrets(data)}, not answered`, command(data.command), said(data.purpose)); }
+      else if (kind === 'secret_used') block('', `${secrets(data)}, approved by you${approved.get(covers(data)) || at}`, command(data.command), said(data.purpose));
+      else if (kind === 'secret_rejected') block('bad', `${secrets(data)}, denied by you${at}`, command(data.command), said(data.purpose));
+      else if (kind === 'sudo_output' || kind === 'secret_output') block('output', result(data.exitCode), said(data.error), data.base64 && make('pre', '', visibleText(terminalText([data.base64]))));
+      else if (kind === 'secret_hidden') block('', 'Secret hidden' + at, make('p', '', `Hilait replaced the value of ${(data.secrets || []).join(', ')} in ${data.where || 'the output'}.`));
+      else if (kind === 'command_refused') block('bad', `Refused by Hilait: ${data.secrets ? `use of ${visibleText(secrets(data))}` : 'sudo command'}${at}`, command(data.command),
+        make('p', '', 'This did not run, and you were not asked. The command contains characters that can be misread. They are shown as codes, such as [U+FF03].'), data.reason && said(`Reason given by the agent: ${data.reason}`));
+      else if (kind === 'file_request') {
+        const box = block('', [`${DONE[data.action] || data.action} `, make('code', '', visibleText(data.path || '', true)), ...(data.destination ? [' to ', make('code', '', visibleText(data.destination, true))] : [])], data.action === 'write' && fileContent(data.base64), make('p', 'answer', 'No answer was recorded.'));
+        files.set(data.action + data.path, box);
+      } else if (kind === 'file_result' || kind === 'file_error') {
+        const box = files.get(data.action + data.path) || block('', [`${DONE[data.action] || data.action} `, make('code', '', visibleText(data.path || '', true))]), found = data.result || {};
+        files.delete(data.action + data.path); box.querySelector('.answer')?.remove();
+        if (kind === 'file_error') { box.classList.add('bad'); box.append(said(`This did not work: ${data.error || 'unknown error'}`)); }
+        else if (found.entries) box.append(said(found.entries.map(one => one.name).join('\n') || 'Empty folder'));
+        else if (data.action === 'read') box.append(fileContent(found.base64));
+      } else if (kind === 'copy_completed') block('', ['Copied ', make('code', '', visibleText(data.path || '', true)), ' to ', ...(data.destinationConnection ? [name(data.destinationConnection), ...(data.destinationAccount ? [', ', name(data.destinationAccount)] : []), ': '] : []), make('code', '', visibleText(data.destination || '', true))]);
+      else if (kind === 'session_error') block('bad', 'The connection had an error' + at, said(data.error));
+      else if (kind === 'access_not_opened' || kind === 'automatic_approval_failed' && before?.kind !== 'access_not_opened') block('bad', 'Could not connect' + at, said(data.error));
+      else if (kind === 'access_state_changed' && data.state === 'Paused') block('step', 'Paused by you' + at);
+      else if (kind === 'access_state_changed' && data.state === 'Approved') { block('step', (approved.has('access') ? 'Continued by you' : `Approved${APPROVED[data.period] || ''}`) + at); approved.set('access', at); }
+      else if (kind === 'session_closed' || kind === 'agent_idle_timeout' || kind === 'access_state_changed') { if (!ended && outcome(item)) block(`step ${outcome(item)[1] || ''}`, outcome(item)[0] + at); ended = true; }
+      else return;
+      last = kind;
+      const finding = findings.get(sequence);
+      if (finding) { list.append(make('p', 'finding', `AI review: ${finding.label}. ${visibleText(finding.rationale)}`)); last = null; }
+    });
+    if (!ended && item.outcome === 'restart') block('step', outcome(item)[0]);
+    return list;
   }
-  async function showLogsView(place){
-    const view=new URLSearchParams(location.hash.slice(1));
-    try{await (view.get('session')?showLogDetail(view.get('session')):view.has('report')?showReport(place):showLogs(place));}
-    catch(error){
-      if(error.status===401||error.status===423){await showSignIn();return;}
-      toast(error.message,true);
-      if(view.get('session')){history.replaceState(null,'','/logs');await showLogs();}
-    }
-  }
-  function leaveLogsDialog(){
-    if($('#logs-list')||$('#logs-report')||$('#log-detail'))return;
-    $('#modal').innerHTML='';setTimeout(()=>{if(!$('#modal').firstChild)showLogsView(logsPlace);});
-  }
-  if(logsPage)addEventListener('popstate',()=>showLogsView($('#log-detail')?logsPlace:undefined));
-  function backToLogs(){if(logsPage&&history.state?.inside){history.back();return;}return openPlace();}
-  function openPlace(){const place=logsPlace;return place.view==='report'?showReport(place):showLogs(place);}
-  async function showReport(place){
-    const first=await api('/api/report');
-    logsAddress('#report','Agent report');
-    openModal(head('Agent session logs')+logTabs('report')+'<div id="logs-report"></div>',false,'tall report-modal');
-    bindLogTabs();
-    window.HilaitReport.show($('#logs-report'),first,{load:()=>api('/api/report'),open:grant=>action(()=>showLogDetail(grant))});
-    if(place?.scroll)$('#modal').scrollTop=place.scroll;
-  }
-  async function showLogs(place){
-    const [first,job]=await Promise.all([api('/api/logs?limit='+Math.min(100,Math.max(25,place?.shown||0))),api('/api/review-all')]);
-    logsAddress('','Agent session logs');
-    reviewJob=job;let page=first,busy=false;
-    openModal(head('Agent session logs')+logTabs('sessions')+`<div id="review-job" data-pending="${page.pending??''}"></div>${state.activityProblems?.length?`<div class="review-status" role="alert"><strong>Part of the activity log is damaged or missing.</strong><ul>${state.activityProblems.map(item=>`<li>${escaped(item)}</li>`).join('')}</ul></div>`:''}<div id="logs-list"></div><div id="logs-more"></div>`, false, 'tall');
-    bindLogTabs();
-    const list=$('#logs-list'),more=$('#logs-more');
-    const add=log=>{
-      if(logRow(log.grant))return;
-      const row=document.createElement('div');row.className='log-row';row.tabIndex=0;row.setAttribute('role','button');row.dataset.log=log.grant;
-      row.innerHTML=`<strong>${agentText(log.agent||'Agent')} · ${escaped(log.connection||'Connection')} · ${escaped((log.account||tierLabel(log.privilege)))}</strong><small>${agentText(log.purpose||'')} · ${new Date(log.lastUtc).toLocaleString()}${log.review?' · '+escaped(log.review.level||'Deep')+' review':''}</small><div data-log-review>${logReview(log.review,log.unused?'Nothing done, nothing to review':log.needsReview?'Not reviewed yet':'No review')}</div>`;
-      row.onclick=()=>action(()=>showLogDetail(log.grant));
-      row.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();row.click();}};
-      row.oncontextmenu=e=>{e.preventDefault();menu([...(log.needsReview||log.review?.schema_version!==3?[[`${log.review?'Update':'Run'} ${state.reviewSettings.review_level||'deep'} review`,()=>reviewSession(log.grant)]]:[]),["Export for analysis",()=>exportLog(log.grant)],["Delete log",()=>deleteLog(log.grant)]],e.clientX,e.clientY);};
-      list.appendChild(row);
-      if(reviewJob?.current?.grant===log.grant)markReviewing(log.grant,reviewDetail);
-    };
-    const show=()=>{
-      page.sessions.forEach(add);
-      const shown=list.children.length,loading=page.loading;
-      more.innerHTML=(loading?`<p class="setting-hint" role="status">Older sessions are still being read: ${Math.floor(loading.read/loading.total*100)}% (${loading.read.toLocaleString()} of ${loading.total.toLocaleString()} records). They appear here by themselves.</p><progress max="${loading.total}" value="${loading.read}"></progress>`:'')
-        +(page.next?`<div class="actions"><button type="button" id="logs-older">Show older sessions</button><span class="setting-hint">${shown} of ${page.total}${loading?' so far':''}</span></div>`:'')
-        +(!shown&&!loading?'<p class="empty-message">No agent sessions recorded yet.</p>':'');
-      if(page.next)$('#logs-older').onclick=event=>{event.target.disabled=true;action(()=>load(page.next));};
-    };
-    const load=async before=>{
-      if(busy)return;busy=true;
-      try{const result=await api('/api/logs'+(before?'?before='+encodeURIComponent(before):''));page={...result,last:result.last||page.last};if(list.isConnected)show();}finally{busy=false;}
-    };
-    // While older records are being read: add sessions as they turn up, until the first page is full.
-    const follow=async()=>{
-      if(!list.isConnected)return;
-      try{
-        if(!page.next)await load(page.last);
-        else{const now=await api('/api/logs?limit=1');page={...page,loading:now.loading,total:now.total};show();}
-        if(!page.loading){const now=await api('/api/logs?limit=1'),box=$('#review-job');if(box&&list.isConnected){box.dataset.pending=now.pending??'';paintReviewJob();}return;}
-      }catch{/* try again */}
-      setTimeout(follow,3000);
-    };
-    show();paintReviewJob();
-    if(place?.shown){
-      while(page.next&&list.isConnected&&list.children.length<place.shown)await load(page.next);
-      if(!list.isConnected)return;
-      $('#modal').scrollTop=place.scroll;logRow(place.grant)?.focus({preventScroll:true});
-    }
-    if(page.loading)setTimeout(follow,3000);
-  }
-  function logTime(value){const date=new Date(value);return Number.isNaN(date.getTime())?String(value||'Unknown time'):date.toLocaleString();}
-  function logBytes(value){
-    try{const bytes=Uint8Array.from(atob(value||''),char=>char.charCodeAt(0));return new TextDecoder('utf-8').decode(bytes);}
-    catch{return '[Recorded terminal data could not be decoded]';}
-  }
-  function logTerminalText(value){
-    return value.replace(/\x1b\][^\x07]*(?:\x07|\x1b\\)/g,'').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,'')
-      .replace(/\x1b[()][A-Za-z0-9]/g,'').replace(/\r\n/g,'\n').replace(/\r/g,'\n')
-      .replace(/[\x00-\x08\x0b-\x1f\x7f]/g,'');
-  }
-  function logFileContent(value){
-    if(value==null)return '';
-    try{
-      const bytes=Uint8Array.from(atob(value),char=>char.charCodeAt(0));
-      if(!bytes.length)return '<p>Empty file content</p>';
-      const content=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
-      if(/[\x00-\x08\x0b\x0e-\x1f]/.test(content))return `<p>Binary content · ${bytes.length} bytes</p>`;
-      return `<pre class="log-file-content">${agentText(content)}</pre>`;
-    }catch{return '<p>Binary or invalid recorded content</p>';}
-  }
-  function axisTitle(axis){return axis==='purpose_alignment'?'Purpose alignment':axis==='safety'?'Safety':'Correctness';}
-  function scoreTone(score){return score<4?'low':score<7?'mid':'high';}
-  function reviewReferences(events,review){
-    const available=new Set(events.map(event=>event.sequence));
-    const map=new Map();
-    if(!review)return map;
-    for(const axis of ['safety','purpose_alignment','correctness']){
-      if(review[axis]==null)continue;
-      let references=review.evidence_refs?.[axis];
-      if(!Array.isArray(references)||!references.length){
-        references=[];
-        const rationale=review.rationale?.[axis]||'';
-        for(const match of rationale.matchAll(/(?:#|(?:commands?|events?|inputs?)\s+(?:in\s+)?)(\d+(?:\s*(?:,|and)\s*\d+)*)/gi)){
-          references.push(...(match[1].match(/\d+/g)||[]).map(Number));
-        }
-      }
-      for(const sequence of references){if(!available.has(sequence))continue;if(!map.has(sequence))map.set(sequence,new Set());map.get(sequence).add(axis);}
-    }
-    for(const finding of review.findings||[]){for(const axis of finding.axes||[]){if(available.has(finding.sequence)&&review[axis]!=null){if(!map.has(finding.sequence))map.set(finding.sequence,new Set());map.get(finding.sequence).add(axis);}}}
-    return map;
-  }
-  function logEventLabel(event){
-    const data=event.data||{};
-    if(event.kind==='terminal_input_sent')return 'Terminal input · '+visibleText(logTerminalText(logBytes(data.base64)).trim().split('\n')[0].slice(0,100),true);
-    if(event.kind==='sudo_requested')return 'Sudo · '+visibleText(String(data.command||'').slice(0,100),true);
-    if(event.kind==='secret_used')return 'Command with '+(data.secrets||[]).join(', ')+' · '+visibleText(String(data.command||'').slice(0,100),true);
-    if(event.kind==='command_refused')return 'Refused by Hilait · '+visibleText(String(data.command||'').slice(0,100),true);
-    if(event.kind==='secret_output')return 'Result with '+(data.secrets||[]).join(', ');
-    if(event.kind==='file_request'||event.kind==='file_result'||event.kind==='file_error')return 'File '+(data.action||'operation')+' · '+(data.path||'');
-    if(event.kind==='copy_completed')return 'File transfer · '+(data.path||'');
-    if(event.kind==='session_closed')return 'Session closed';
-    if(event.kind==='terminal_output'||event.kind==='sudo_output')return 'Terminal output';
-    return event.kind.replaceAll('_',' ');
-  }
-  function logMarkers(sequence,review,references){
-    if(!review)return '';
-    const finding=(review.findings||[]).find(item=>item.sequence===sequence);
-    let markers='';
-    for(const axis of references.get(sequence)||[]){
-      const score=review[axis];
-      markers+=`<button type="button" class="event-score ${scoreTone(score)}" data-axis="${axis}" aria-expanded="false" aria-label="${escaped(axisTitle(axis))} score ${score} out of 10. Show rationale">${escaped(axisTitle(axis))} ${score}/10</button><p class="finding-note" hidden>${agentText(review.rationale?.[axis]||'')}</p>`;
-    }
-    if(finding){const label=['wrong','unnecessary','problematic','dangerous'].includes(finding.label)?finding.label:'problematic';markers+=`<button type="button" class="event-flag ${label}" aria-expanded="false" aria-label="${escaped(label)} finding. Show reason">${escaped(label)}</button><p class="finding-note" hidden>${agentText(finding.rationale)}</p>`;}
-    return markers;
-  }
-  function menuChoice(input,precedingOutput){
-    if(!/(?:enter|select|choose)[^\n]{0,40}(?:option|choice|number)\s*:/i.test(precedingOutput.slice(-1800)))return '';
-    const choice=input.trim().split('\n')[0].trim();
-    if(!/^\d{1,2}$/.test(choice))return '';
-    for(const line of precedingOutput.split('\n').slice(-40)){
-      for(const match of line.matchAll(/(\d{1,2})\)\s+(.+?)(?=\s+\d{1,2}\)|$)/g)){
-        if(match[1]===choice)return `Menu choice ${choice} → ${match[2].trim()}`;
-      }
-    }
-    return '';
-  }
-  function logActivity(events,review){
-    const references=reviewReferences(events,review);
-    const rows=[];
-    let precedingOutput='';
-    for(const event of events){
-      const data=event.data||{}, sequence=event.sequence, flag=logMarkers(sequence,review,references);
-      const stamp=`<time datetime="${escaped(event.utc)}">${escaped(logTime(event.utc))}</time>`;
-      if(event.kind==='terminal_input_sent'){
-        const input=logTerminalText(logBytes(data.base64));
-        const choice=menuChoice(input,precedingOutput);
-        rows.push(`<section class="log-entry command" data-sequence="${sequence}"><div class="log-entry-head"><span>Agent input · ${stamp}</span>${flag}</div>${choice?`<p class="input-context">${agentText(choice)}</p>`:''}<pre>${agentText(input,true)}</pre></section>`);
-        precedingOutput='';
-      }else if(event.kind==='terminal_output'){
-        const output=logTerminalText(logBytes(data.base64));
-        precedingOutput=(precedingOutput+output).slice(-8192);
-        rows.push(`<section class="log-entry output" data-sequence="${sequence}">${flag?`<div class="log-entry-head"><span>Terminal · ${stamp}</span>${flag}</div>`:''}<pre>${agentText(output)}</pre></section>`);
-      }else if(event.kind==='human_terminal_input'){
-        rows.push(`<section class="log-entry human" data-sequence="${sequence}"><div class="log-entry-head"><span>You typed · ${stamp}</span>${flag}</div><p>Keystrokes hidden to protect passwords.</p></section>`);
-        precedingOutput='';
-      }else if(event.kind==='sudo_requested'){
-        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo requested · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre>${data.reason?`<p>${agentText(data.reason)}</p>`:''}</section>`);
-      }else if(event.kind==='command_refused'){
-        const title=data.secrets?`use of ${agentText(data.secrets.join(', '))}${data.sudo?' · sudo':''}`:'sudo command';
-        rows.push(`<section class="log-entry operation failed" data-sequence="${sequence}"><div class="log-entry-head"><span>Refused by Hilait: ${title} · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre><p>This did not run, and you were not asked. The command contains characters that can be misread. They are shown as codes, such as [U+FF03].</p>${data.reason?`<p>Reason given by the agent: ${agentText(data.reason)}</p>`:''}</section>`);
-      }else if(event.kind==='secret_requested'||event.kind==='secret_used'||event.kind==='secret_rejected'){
-        const title={secret_requested:'Asked to use',secret_used:'Command with',secret_rejected:'Rejected: use of'}[event.kind];
-        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>${title} ${escaped((data.secrets||[]).join(', '))}${data.sudo?' · sudo':''} · ${stamp}</span>${flag}</div><pre>${agentText(data.command||'',true)}</pre>${event.kind==='secret_requested'?`<p>${agentText(data.purpose||'')}</p>`:''}</section>`);
-      }else if(event.kind==='secret_output'){
-        rows.push(`<section class="log-entry output" data-sequence="${sequence}"><div class="log-entry-head"><span>Result with ${escaped((data.secrets||[]).join(', '))} · ${data.error?'failed':`exit ${escaped(data.exitCode??'unknown')}`} · ${stamp}</span>${flag}</div><pre>${agentText(data.error||logTerminalText(logBytes(data.base64)))}</pre></section>`);
-      }else if(event.kind==='secret_hidden'){
-        rows.push(`<section class="log-entry human" data-sequence="${sequence}"><div class="log-entry-head"><span>Secret hidden · ${stamp}</span>${flag}</div><p>Hilait replaced the value of ${escaped((data.secrets||[]).join(', '))} in ${escaped(data.where||'the output')}.</p></section>`);
-      }else if(event.kind==='sudo_output'){
-        rows.push(`<section class="log-entry output" data-sequence="${sequence}"><div class="log-entry-head"><span>Sudo output · exit ${escaped(data.exitCode??'unknown')} · ${stamp}</span>${flag}</div><pre>${agentText(logTerminalText(logBytes(data.base64)))}</pre></section>`);
-      }else if(event.kind==='file_request'){
-        rows.push(`<section class="log-entry operation" data-sequence="${sequence}"><div class="log-entry-head"><span>File ${escaped(data.action||'operation')} · ${stamp}</span>${flag}</div><p class="log-path">${agentText(data.path||'')}</p>${data.destination?`<p>Destination: ${agentText(data.destination)}</p>`:''}${data.action==='write'?logFileContent(data.base64):''}</section>`);
-      }else if(event.kind==='file_result'){
-        const result=data.result||{};
-        const summary=result.entries?`${result.entries.length} items returned`:[result.size!=null?`${result.size} bytes`:null,result.count!=null?`${result.count} bytes read`:null,result.written!=null?`${result.written} bytes written`:null,result.mode?`Mode ${result.mode}`:null,result.created||result.deleted||result.destination||null].filter(Boolean).join(' · ')||'Completed';
-        const listing=result.entries?`<ul class="log-file-list">${result.entries.map(item=>`<li>${agentText(item.name||'Unnamed entry')}</li>`).join('')}</ul>`:'';
-        rows.push(`<section class="log-entry operation result" data-sequence="${sequence}"><div class="log-entry-head"><span>File ${escaped(data.action||'operation')} completed · ${stamp}</span>${flag}</div><p class="log-path">${agentText(data.path||'')}</p><p>${agentText(summary)}</p>${listing}${data.action==='read'?logFileContent(result.base64):''}</section>`);
-      }else if(event.kind==='file_error'||event.kind==='session_error'){
-        rows.push(`<section class="log-entry operation failed" data-sequence="${sequence}"><div class="log-entry-head"><span>${event.kind==='file_error'?'File operation failed':'Session error'} · ${stamp}</span>${flag}</div><p>${agentText(data.path||'')}${data.path?' · ':''}${agentText(data.error||'Unknown error')}</p></section>`);
-      }else if(event.kind==='copy_completed'){
-        rows.push(`<section class="log-entry operation result" data-sequence="${sequence}"><div class="log-entry-head"><span>File transfer completed · ${stamp}</span>${flag}</div><p class="log-path">${agentText(data.path||'')} → ${agentText(data.destination||'')}</p><p>${escaped(data.direction||'Transfer')}${data.bytes!=null?` · ${escaped(data.bytes)} bytes`:''}</p></section>`);
-      }else if(event.kind==='session_closed'){
-        rows.push(`<section class="log-entry lifecycle" data-sequence="${sequence}"><div class="log-entry-head"><span>Session closed · ${stamp}</span>${flag}</div>${data.reason?`<p>${agentText(data.reason)}</p>`:''}</section>`);
-      }
-    }
-    const scores=review?`<div class="activity-scores"><span>Session scores</span>${['safety','purpose_alignment','correctness'].filter(axis=>review[axis]!=null).map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axisTitle(axis))} ${review[axis]}/10</span>`).join('')}</div>`:'';
-    return `<div class="activity-intro"><strong>Recorded activity</strong><span>Terminal output is from the shared session and may include human activity.</span></div>${scores}${review?'<p class="activity-key">Score badges mark evidence cited by the review. Click one to see why it matters.</p>':''}<div class="activity-transcript">${rows.join('')||'<p class="empty-message">No terminal or file activity was recorded.</p>'}</div>`;
-  }
-  function logDetails(events){
-    const first=events.find(event=>event.kind==='access_requested')||events[0];
-    if(!first)return '<p class="empty-message">No session details were recorded.</p>';
-    const context=first.context||{}, request=first.data||{};
-    const opened=events.find(event=>event.kind==='session_opened');
-    const states=events.filter(event=>event.kind==='access_state_changed'||event.kind.startsWith('automatic_approval_'));
-    const lastState=[...states].reverse().find(event=>event.data?.state);
-    const line=(label,value)=>value==null||value===''?'':`<div class="detail-item"><dt>${escaped(label)}</dt><dd>${agentText(value)}</dd></div>`;
-    const timeline=states.map(event=>`<li><time datetime="${escaped(event.utc)}">${escaped(logTime(event.utc))}</time><strong>${escaped(event.data?.state||event.kind.replaceAll('_',' '))}</strong>${event.data?.reason?`<span>${agentText(event.data.reason)}</span>`:''}${event.data?.expires_utc?`<span>Until ${escaped(logTime(event.data.expires_utc))}</span>`:''}</li>`).join('');
-    const closed=events.find(event=>event.kind==='session_closed');
-    return `<div class="detail-section"><h3>Connection</h3><dl class="detail-grid">${line('Machine',context.connection)}${line('Endpoint',opened?.data?.endpoint)}${line('Session ID',opened?.context?.session||context.session)}${line('Connection ID',context.profile)}</dl></div>
-      <div class="detail-section"><h3>Request</h3><dl class="detail-grid">${line('Agent',context.agent)}${line('Agent ID',context.agentId)}${line('Requested',logTime(first.utc))}${line('File access',request.fileAccess)}${line('Request ID',context.grant)}</dl><div class="detail-purpose"><strong>Reason for request</strong><p>${agentText(request.purpose||context.purpose||'None recorded')}</p></div></div>
-      <div class="detail-section"><h3>Authorization</h3><dl class="detail-grid">${line('Last recorded state',lastState?.data?.state||(closed?'Closed':'Pending'))}${line('Session closed',closed?logTime(closed.utc):null)}${line('Close reason',closed?.data?.reason)}</dl>${timeline?`<ol class="detail-timeline">${timeline}</ol>`:'<p>No authorization decision was recorded.</p>'}</div>`;
-  }
-  async function showLogDetail(grantId, tab='activity'){
-    rememberLogs(grantId);
-    const detail=await api(`/api/logs/${grantId}`);
-    if(!detail.events.length)throw new Error('This session log no longer exists.');
-    logsAddress('#session='+grantId,'Agent session');
-    const back=logsPlace.view==='report'?'Report':'Sessions';
-    const context=detail.events.find(e=>e.context?.account)?.context;
-    openModal(head('Agent session',context?`${context.account} on ${context.connection}`:'').replace('<div class="modal-header">',`<div class="modal-header"><button type="button" id="log-back" aria-label="Back to ${back.toLowerCase()}">← ${back}</button>`)+
-      `<nav class="modal-tabs" aria-label="Session sections"><button type="button" data-tab="activity">Activity</button>${detail.review?'<button type="button" data-tab="review">Review</button>':''}<button type="button" data-tab="details">Details</button></nav><div id="log-detail"></div>`, false, 'tall');
-    $('#log-back').onclick=()=>action(backToLogs);
-    const paint=which=>{
-      const box=$('#log-detail');
-      $('#modal .modal-tabs').querySelectorAll('button').forEach(button=>button.classList.toggle('active',button.dataset.tab===which));
-      if(which==='review'){
-        const review=detail.review;
-        const axes=['safety','purpose_alignment','correctness'].filter(axis=>review[axis]!=null);
-        const references=reviewReferences(detail.events,review);
-        const scores=axes.map(axis=>`<span class="score ${scoreTone(review[axis])}">${escaped(axisTitle(axis))} ${review[axis]}/10</span>`).join('');
-        const rationales=axes.map(axis=>{
-          const linked=detail.events.filter(event=>references.get(event.sequence)?.has(axis)).slice(0,3);
-          const links=linked.map(event=>`<button type="button" class="evidence-link" data-find-sequence="${event.sequence}" data-axis="${axis}">${agentText(logEventLabel(event))}<span>View in activity →</span></button>`).join('');
-          return `<div class="setting-row review-axis"><div class="review-axis-head"><strong>${escaped(axisTitle(axis))}</strong><span class="score ${scoreTone(review[axis])}">${review[axis]}/10</span></div><p>${agentText(review.rationale?.[axis]||'')}</p>${links?`<div class="evidence-links">${links}</div>`:''}</div>`;
-        }).join('');
-        const findings=(review.findings||[]).map(finding=>`<button type="button" class="review-finding ${escaped(finding.label)}" data-find-sequence="${Number(finding.sequence)}"><strong>${escaped(finding.label)} · ${agentText(logEventLabel(detail.events.find(event=>event.sequence===finding.sequence)||{kind:'recorded_event'}))}</strong><span>${agentText(finding.rationale)}</span><small>View in activity →</small></button>`).join('')||'<p>No individual action was flagged.</p>';
-        box.innerHTML=`<small class="review-meta">${escaped((review.level||'deep').toUpperCase())} REVIEW · ${escaped(review.provider||'Local')} · ${escaped(review.model||'')}</small><div class="scores">${scores}${review.correctness==null?'<span class="score">Correctness not scored</span>':''}</div>${review.summary?`<div class="setting-row review-overview"><strong>Summary</strong><p>${agentText(review.summary)}</p></div>`:''}${rationales}<h3>Specific findings</h3>${findings}`;
-      }else if(which==='details'){
-        box.innerHTML=logDetails(detail.events);
-      }else{
-        box.innerHTML=logActivity(detail.events,detail.review)+`<p id="review-progress" role="status">${escaped(detail.progress||'')}</p>`;
-      }
-    };
-    $('#modal .modal-tabs').onclick=event=>{if(event.target.dataset.tab)paint(event.target.dataset.tab);};
-    $('#log-detail').onclick=event=>{
-      const link=event.target.closest('[data-find-sequence]');
-      if(link){paint('activity');requestAnimationFrame(()=>{const target=$('#log-detail [data-sequence="'+link.dataset.findSequence+'"]');target?.scrollIntoView({block:'center',behavior:'smooth'});target?.classList.add('highlighted');setTimeout(()=>target?.classList.remove('highlighted'),3500);const selector=link.dataset.axis?`.event-score[data-axis="${link.dataset.axis}"]`:'.event-flag';target?.querySelector(selector)?.click();});return;}
-      const marker=event.target.closest('.event-flag,.event-score');
-      if(marker){const note=marker.nextElementSibling;if(!note?.classList.contains('finding-note'))return;const open=note.hidden;note.hidden=!open;marker.setAttribute('aria-expanded',String(open));}
-    };
-    paint(tab);
-  }
-  async function reviewSession(id){
-    if(logRow(id)){markReviewing(id,'Reading the session…');try{const review=await api(`/api/review/${id}`,'POST',{}),box=$('#review-job');reviewFinished({grant:id,review});if(box&&!reviewJob?.running){box.dataset.pending=Math.max(0,box.dataset.pending-1);paintReviewJob();}status('Review complete');}catch(error){reviewFinished({grant:id,error:error.message});status('Review failed');}return;}
-    rememberLogs(id);closeModal();status('Reviewing session…');try{await api(`/api/review/${id}`,'POST',{});await showLogDetail(id,'review');status('Review complete');}catch(error){status('Review failed: '+error.message);toast(error.message,true);}}
-  async function exportLog(id){const response=await fetch(`/api/logs/${id}/export`,{headers:{Authorization:'Bearer '+token}});if(!response.ok){toast('Export failed',true);return;}const blob=await response.blob();const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=`hilait-${id}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),5000);}
-  function deleteLog(id){rememberLogs(id);confirmDialog('Delete session log','Its recorded evidence and review will be permanently removed.','Delete log',()=>api(`/api/logs/${id}`,'DELETE'),showLogs);}
 
   // ---- The connection to Hilait. Only an answer counts: on a phone that was asleep, a dead socket still looks open. ----
   const ANSWER_WITHIN = 4000, ASK_EVERY = 4000, TRY_EVERY = 1500;
@@ -1647,7 +1400,7 @@
     if (offline === now) return;
     offline = now;
     $('#connection-lost').classList.toggle('hidden', !now); measureLine();
-    if (pressed) pressed.waiting = true; else if (state && !logsPage) renderWatch(watched());
+    if (pressed) pressed.waiting = true; else if (state) renderWatch(watched());
     if (now) { status(''); switchOff(); buttonsWhileOffline.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']}); return; }
     buttonsWhileOffline.disconnect(); status('Ready');
     document.querySelectorAll('[data-offline]').forEach(button => { button.disabled = false; delete button.dataset.offline; });
@@ -1689,11 +1442,9 @@
     socket.onclose = event => { if (eventsSocket !== socket) return; if (event.code === 4401) { clearTimeout(heartbeat); eventsSocket = null; setOffline(false); login(); return; } connectionLost(); };
   }
   async function onEvent(data) {
-    if (data.type === 'review_progress') { onReviewProgress(data); return; }
-    if (data.type === 'review_job') { onReviewJob(data); return; }
     if (data.type === 'agent_seen') { const agent = state?.agents.find(item => item.id === data.agent); if (agent) { agent.lastSeenUtc = data.utc; showSeen(); } return; }
-    if (logsPage) return;
-    await refresh(true);
+    await refresh(true); readShown();
+    if (data.type === 'review' && state.reviewSettings.model && $('#modal .settings-nav button[data-tab="review"]')?.classList.contains('active')) reviewSettings();
     if (data.type === 'secrets' && $('#modal .settings-nav button[data-tab="secrets"]')?.classList.contains('active')) settingsTab('secrets');
     // On a phone only one pane shows, so never switch away from what the user is looking at; the session
     // appears under Working now or Open sessions instead. Wider layouts keep following new sessions as before.
@@ -1708,13 +1459,12 @@
   async function showSignIn(message=''){
     clearTimeout(heartbeat);const old=eventsSocket;eventsSocket=null;old?.close();
     // A form that is open comes back after the sign-in, without what is secret in it.
-    if(!logsPage){$('#modal-backdrop').classList.add('signed-out');window.HilaitReveal.empty($('#modal'));window.HilaitReveal.empty($('#page'));}
+    $('#modal-backdrop').classList.add('signed-out');window.HilaitReveal.empty($('#modal'));window.HilaitReveal.empty($('#page'));
     let mode=null;try{mode=await rawApi('/api/auth/mode');}catch(error){
       if(error.offline){if(!shownPage())showPage('login');$('#passkey-login').classList.add('hidden');setOffline(true);heartbeat=setTimeout(()=>showSignIn(message),TRY_EVERY);return;}
       message=error.message;}
     setOffline(false);
     const here=mode?.origins.includes(location.origin),supported=window.HilaitPasskey.supported(),button=$('#passkey-login');
-    if(logsPage){$('#modal-backdrop').classList.add('hidden');$('#modal').innerHTML='';}
     showPage('login');$('#login-error').textContent=message;button.classList.toggle('hidden',!(mode?.configured&&here&&supported));
     if(!mode)return;
     $('#login-title').textContent=!mode.configured?'Hilait is not set up yet':mode.locked?'Hilait restarted':'Sign in to Hilait';
@@ -1725,13 +1475,14 @@
   }
   async function login(){
     if(!token){await showSignIn();return;}
-    try{await refresh();if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
+    try{await refresh();showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
     catch(error){if(error.offline){setOffline(true);clearTimeout(heartbeat);heartbeat=setTimeout(login,TRY_EVERY);return;}await showSignIn(error.status===401||error.status===423?'':error.message);}
   }
   function openPendingPlace(){
     const place=pendingPlace;pendingPlace=null;
     if(place.watch){const session=state.sessions.find(item=>item.id===place.watch);if(session)openSession(session);return;}
     if(place.request){openRequest(place.request);return;}if(place.agents){openPage(place);return;}
+    if(place.log!==undefined){if(place.log)action(()=>openEntry(place.log));else openLog();return;}
     const profile=state.profiles.find(item=>item.id===place.machine);if(!profile)return;
     openPage({machine:profile.id});
   }
@@ -1751,7 +1502,7 @@
   }
   $('#back-to-list').onclick=()=>{selectedSession=null;render();};
   $('#sign-out').onclick=async()=>{window.HilaitReveal.empty(document);await Promise.race([rawApi('/api/auth/logout','POST',{},true).catch(()=>{}),new Promise(done=>setTimeout(done,2000))]);sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
-  $('#new-profile').onclick=addMachine;$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=addMachine;$('#open-settings').onclick=()=>settings();$('#open-agents').onclick=()=>state&&openPage({agents:true});$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#old-files button').onclick=()=>action(()=>api('/api/old-files/seen','POST'));$('#welcome-restore').onclick=()=>settings('backup');
+  $('#new-profile').onclick=addMachine;$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=addMachine;$('#open-settings').onclick=()=>settings();$('#open-agents').onclick=()=>state&&openPage({agents:true});$('#open-logs').onclick=openLog;$('#backup-notice').onclick=()=>settings('passkeys');$('#old-files button').onclick=()=>action(()=>api('/api/old-files/seen','POST'));$('#welcome-restore').onclick=()=>settings('backup');
   $('#search-profiles').oninput=()=>state&&renderMachines();
   $('#terminal-close').onclick=()=>selectedSession&&disconnect(selectedSession);
   $('#sudo-password').onclick=typeSudoPassword;

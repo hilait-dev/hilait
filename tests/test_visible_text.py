@@ -130,30 +130,37 @@ def test_a_decision_draws_the_reason_as_one_line():
         assert ["p", "reason", "Shows it. Command id now"] in parts
 
 
-def test_the_activity_log_shows_a_refused_command():
+LOG_PAGE = """
+class Element {
+  constructor(tag) { this.tag = tag; this.className = ''; this.children = []; }
+  append(...items) { this.children.push(...items); }
+  set textContent(text) { this.children = [text]; }
+}
+globalThis.document = {createElement: tag => new Element(tag)};
+load('decision.js');
+const {write, name} = HilaitRequests, make = (tag, cls = '', parts = []) => { const el = document.createElement(tag); el.className = cls; write(el, [].concat(parts)); return el; };
+const clock = () => 'now', flat = el => el.children ? [el.tag + (el.className ? '.' + el.className.trim() : ''), ...el.children.map(flat)] : el;
+"""
+
+
+def test_the_log_shows_a_refused_command():
     app = (STATIC / "app.js").read_text(encoding="utf-8")
-    code = app[app.index("  function reviewReferences("):app.index("  function logDetails(")]
-    helpers = "".join(re.search(rf"^  const {name} = .*\n", app, re.M)[0] for name in ("escaped", "agentText"))
-    sudo = {"command": "id ; : [U+FF03] <b>note", "reason": "Shows the account."}
-    event = {"kind": "command_refused", "utc": "2027-01-01T00:00:00Z"}
-    events = [{**event, "sequence": 1, "data": sudo}, {**event, "sequence": 2, "data": {**sudo, "secrets": ["A", "<i>"], "sudo": True}},
-              {**event, "sequence": 3, "data": {**sudo, "secrets": ["A"], "sudo": False, "reason": ""}}]
-    html, label = run_page_code(helpers + "const logTime = () => 'now';" + code
-                                + "console.log(JSON.stringify([logActivity(given, null), logEventLabel(given[0])]));", events)
-    entries = html.split("<section ")[1:]
-    for entry, title in zip(entries, ("sudo command", "use of A, &lt;i&gt; · sudo", "use of A"), strict=True):
-        assert entry.startswith('class="log-entry operation failed"') and f"<span>Refused by Hilait: {title} · <time" in entry
-        assert ("<pre>id ; : [U+FF03] &lt;b&gt;note</pre><p>This did not run, and you were not asked. The command contains characters "
-                "that can be misread. They are shown as codes, such as [U+FF03].</p>") in entry
-    assert "<p>Reason given by the agent: Shows the account.</p></section>" in entries[0] and "Reason given" not in entries[2]
-    assert label == "Refused by Hilait · id ; : [U+FF03] <b>note"
+    code = app[app.index("  function decoded("):app.index("  // ---- The connection to Hilait.")] + "const DONE = {}, outcome = () => ['Finished'];"
+    sudo = {"command": "id ; : \u202e<b>note", "reason": "Shows the account."}
+    events = [{"kind": "command_refused", "utc": "2027-01-01T00:00:00Z", "sequence": number, "data": data} for number, data in enumerate(
+        (sudo, {**sudo, "secrets": ["A", "<i>"], "sudo": True}, {**sudo, "secrets": ["A"], "sudo": False, "reason": ""}))]
+    _, *entries = run_page_code(LOG_PAGE + code + "console.log(JSON.stringify(flat(entryEvents({events: given, outcome: 'finished'}))));", events)
+    for entry, title in zip(entries, ("sudo command", "use of A, <i> with sudo", "use of A"), strict=True):
+        assert entry[:4] == ["section.event bad", ["h3", f"Refused by Hilait: {title} at now"], ["pre.command", "id ; : [U+202E]<b>note"], [
+            "p", "This did not run, and you were not asked. The command contains characters that can be misread. They are shown as codes, such as [U+FF03]."]]
+    assert entries[0][4] == ["p", "Reason given by the agent: Shows the account."] and len(entries[2]) == 4
 
 
 def test_the_font_does_not_join_the_signs_of_a_command():
     """JetBrains Mono draws != and -> as one sign. `font` resets this, so it is set on the text itself."""
     alone = "font-variant-ligatures: none;"
     app = (STATIC / "app.css").read_text(encoding="utf-8")
-    assert f"[data-approval] .code, #logs-list *, #log-detail * {{ {alone} }}" in app
+    assert f"[data-approval] .code, :is(#log-page, #entry-page) * {{ {alone} }}" in app
     code = re.search(r"\.decision code \{(.*?)\}", (STATIC / "decision.css").read_text(encoding="utf-8"), re.S)[1]
     assert code.index("font:") < code.index("font-variant-ligatures:none")
 

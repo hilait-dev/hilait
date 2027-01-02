@@ -32,8 +32,8 @@ def reviews_run_here(request, monkeypatch):
     if request.node.get_closest_marker("review_process") is None:
         from hilait import review
 
-        async def score(job, records, update):
-            return await review.score(job, records, update)
+        async def score(job, records):
+            return await review.score(job, records)
         monkeypatch.setattr("hilait.review_worker.score", score)
 
 

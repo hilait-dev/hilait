@@ -58,7 +58,6 @@ DECIDED = {
     "POST /api/sessions/{}/files": (10, "works with files"),
     "POST /api/sessions/{}/copy": (1, "works with files"),
     "POST /api/old-files/seen": (1, "only hides a note"),
-    "DELETE /api/logs/{}": (1, "deletes a log"),
     "POST /api/activity/export": (1, "gives the log"),
     "PUT /api/activity/settings": (1, "a setting"),
     "POST /api/backup": (2, "gives a backup"),
@@ -68,11 +67,8 @@ DECIDED = {
     "DELETE /api/groups/{}": (1, "order of the list"),
     "POST /api/profiles/order": (2, "order of the list"),
     "POST /api/update": (1, "an update"),
-    "POST /api/review/settings": (1, "the same button can also turn it on"),
-    "POST /api/review/models": (1, "asks for the models"),
-    "POST /api/review/{}": (2, "a review"),
-    "POST /api/review-all": (1, "a review"),
-    "POST /api/review-all/stop": (1, "ends a review, and nobody's access"),
+    "POST /api/review/connect": (1, "a setting"),
+    "POST /api/review/{}": (1, "a setting: disconnect, the switch, and trying the model again"),
 }
 METHOD = r"""['"](POST|PUT|PATCH|DELETE)['"]"""
 

@@ -28,7 +28,7 @@ Paramiko) with a vanilla-JS browser UI. One server process:
    and (if the machine has several) an account.
 4. Records everything in an encrypted, hash-chained audit log and can have an
    LLM score each agent session for safety / purpose alignment / correctness,
-   optionally auto-revoking access on low scores.
+   stopping the agent on low scores.
 5. Optionally pushes access requests, agent token requests, and review
    alerts to a phone via ntfy. Links to the request of a new agent use `/#agent=<id>`,
    which app.js opens after sign-in, like `/#machine=<id>&account=<id>` and `/#watch=<session>`.
@@ -88,13 +88,12 @@ src/hilait/
   updater.py       Standalone stdlib root updater (copied to /usr/local/lib/hilait-updater): installs a release commit, removes the drop-in for the old transfer folder, refreshes itself from a newer shipped copy (UPDATER_VERSION), restarts, health-checks, rolls back
   review.py        LLM activity review: evidence building, prompts, provider streaming, result validation
   review_worker.py Runs review.score() in a process of its own, one per session; both ends of the pipe
-  ntfy.py          ntfy push for pending approvals and low review scores
+  ntfy.py          ntfy push for pending approvals and what the AI review found
   push.py          Browser Web Push: VAPID key, device subscriptions (push service allowlist), RFC 8291 encryption, event notifications
   tls.py           Persistent self-signed certificate for `--lan` HTTPS
   static/          Browser UI (no framework, no build step except the files in vendor/)
     index.html     Main workspace shell (CSP: self only); {{VERSION}}/{{BUILD}} substituted by server
-    app.js         Entire workspace UI (~100 KB IIFE): login, machines, sessions, settings dialogs, logs, reviews
-    report.js      Report tab of the Logs window: filters, groups and draws the rows of /api/report (own SVG/HTML charts, no library)
+    app.js         Entire workspace UI (~100 KB IIFE): login, machines, sessions, settings dialogs, the log
     app.css, theme.css, theme.js   Styling and light/dark mode (theme.js runs before paint)
     terminal-entry.js  Source for vendor/xterm.js bundle; exposes window.HilaitTerminal(+Appearance)
     qr-entry.js    Source for vendor/qr.js (qrcode-generator); exposes window.HilaitQR(text, label), an SVG drawn in the browser
@@ -166,7 +165,7 @@ Key wiring facts:
   `/ws/events` socket registers an `asyncio.Queue` in
   `runtime.agents.notifications`. Event types include `request`, `access`,
   `profiles`, `authorizations`, `session_opened`, `session_closed`,
-  `sudo_request`, `review_progress`, `agent_token_request/approved/denied`.
+  `sudo_request`, `review`, `agent_token_request/approved/denied`.
   The UI generally reacts by re-fetching `/api/state`. Hilait answers any message of the page with
   `{"type": "pong"}`: only an answer shows that the connection still works (§12).
 * `SessionManager.on_close` is set by `AgentRuntime` so a closed SSH session
@@ -392,8 +391,8 @@ a rendered snapshot within 2 s, else ANSI-stripped last ~80 lines),
 `files(action=list|stat|read|write|mkdir|rename|delete|chmod|symlink)`,
 `copy(access, path, destination, destinationAccess)` (`direction` is still accepted; `upload` and `download` are refused with an explanation), `request_sudo(command, reason)`,
 `secrets()`, `use_secret(command, secrets, purpose, delivery=file|stdin|env, sudo)`.
-Every tool result for access includes the "NO SHENANIGANS" warning
-(`AGENT_WARNING`). The bridge allows HTTP only on
+Every tool result for access includes the warning that everything is recorded
+(`AGENT_WARNING`, section 10). The bridge allows HTTP only on
 loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 403 "invalid or revoked" clears the cached token.
 
@@ -492,11 +491,10 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
 * Each record `{sequence, utc, kind, context, data, previous}` is JSON → Fernet → base64, stored as
   `<activity dir>/<(seq-1)//1000 :08d>/<seq :016d>.audit`. `previous` = SHA-256 of the prior
   record's original bytes. Writes use a temp file + `os.link` (no overwrite) + directory fsync.
-* Deleting (`delete_session`, `prune`) replaces a record in place with a marker
-  `{sequence, deleted, hash, previous}`, so the chain and all other records stay as they are. The log
-  records which session was deleted.
+* Deleting (`prune`) replaces a record in place with a marker
+  `{sequence, deleted, hash, previous}`, so the chain and all other records stay as they are. Only the time limit deletes.
 * `activity-head` names the newest record, so a cut-off end is noticed. `open()` never fails on damage:
-  problems go to `Audit.problems` (shown in the logs dialog) and are logged once as `activity_log_damaged`.
+  problems go to `Audit.problems` (shown on the page Log) and are logged once as `activity_log_damaged`.
   `records()` is strict and raises instead.
 * **Unlocking never reads the whole log.** `open()` takes the newest number and hash from the head and the last file and
   loads `activity-index`. What the index does not cover is kept in `_gaps` and read **newest first**: up to `INLINE` (500)
@@ -508,22 +506,17 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   With a saved index, older records are checked when read, not at start.
 * `_summarize()` must accept a session's records in any order. When it changes, raise `INDEX_VERSION`: the saved index stays in
   use and `_summarize_again()` renews the summaries from a few records per session. Never make a format change reread the log.
-* `GET /api/logs?limit=&before=` returns one page. Building it must not read records: `Reviewer.outdated()` compares the
-  session's `lastSequence` with the review's `through` and hashes the evidence only when they differ.
-* **Reports never read the log.** `_index_record()` also calls `_tally()`, which keeps counts per session in
-  `_summaries[grant]["stats"]` (names in `STATS`; numbers and times only, any record order, each record exactly once).
+* **The list of the log never reads the log.** `_index_record()` also calls `_tally()`, which keeps a few counts per session in
+  `_summaries[grant]["stats"]` (numbers, times and how it ended; any record order, each record exactly once). `_outcome()` makes
+  one word of it: `finished, stopped, denied, expired, failed, idle, restart, review`. Of several records that say how a session
+  ended, the one with the highest number in `_tally()` counts. A session without any was ended by a restart.
   Records indexed without counts (before 1.0.10, or by an older `STATS_VERSION`) are listed in `_uncounted` and counted by
   `_count_statistics()` in the background, newest first, saved every 20,000 records; `indexed` stays true meanwhile.
-  `statistics()` leaves out sessions that are not counted completely and returns `loading` progress. When `_tally()`
-  changes, raise `STATS_VERSION`. Forgetting a session drops its counts with its summary.
-* `GET /api/report` joins those counts with `reviews.enc`: one row per session, for the page to filter and group in the
-  viewer's time zone. In `report.js`, agents keep their colour whatever is filtered (`--tone-1…5` in `app.css`, checked for
-  colour-blind viewers in both themes; the rest are grey), and names are only ever inserted with `textContent`.
-  Every mark can be clicked: `slice(dimension, value, label, test)` adds or removes one entry of `slices`, and clicked periods
-  are stacked in `zoom` (month, week, day, hour). `draw()` rebuilds everything from `pick()`, the rows that match all slices; a
-  chart that offers a dimension uses `pick('that dimension')` and fades what is not selected instead of hiding it. The score
-  charts follow `filters.axis` (`worst` is the lowest score of a session). New marks go through `hint(node, title, lines, act)`,
-  which adds the tooltip, the click and the keyboard.
+  `log_summaries()` gives the counts only for sessions that are counted completely. When `_tally()` changes, raise
+  `STATS_VERSION`. Forgetting a session drops its counts with its summary.
+* `GET /api/logs?limit=&before=` returns one page of these, sorted by the time at which each session began, and sets `working` or
+  `waiting` for grants that are still alive (`log_item`). The account is named only if the machine had several (`multipleAccounts`
+  in the context of a record). `GET /api/logs/{id}` returns one session with its records, and its review while a model works.
 * In-memory indexes (`_grants`, `_summaries`, `_grant_last`, `_hashes`) make
   `session(grant_id)` and log summaries cheap; `session()` re-verifies each
   record's hash and links.
@@ -536,15 +529,19 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `host_key_trusted`, `agent_created/revoked/deleted/permissions_changed`, `*_settings_changed`,
   `backup_created/restored`, `session_opened/closed/error`, `terminal_output`,
   `terminal_input_sent`, `human_terminal_input`, `file_request/result/error`,
-  `copy_completed`, `access_requested`, `access_state_changed`,
-  `sudo_requested/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
+  `copy_completed`, `access_requested`, `access_state_changed` (`period` of an approval: once, hour, permanent, or standing: nobody was asked), `access_not_opened`,
+  `sudo_requested/rejected/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
-  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
-  only in older logs: `transfer_*`, `automatic_approval_file_access_changed`.
+  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `sudo_password_typed`, `activity_retention_applied`,
+  only in older logs: `session_log_deleted`, `transfer_*`, `automatic_approval_file_access_changed`.
 
 ---
 
-## 10. Activity review (`review.py`)
+## 10. AI review (`review.py`)
+
+* **Without a model that works, nothing mentions a review:** no page except its settings, no entry of the log, no notification and
+  no text for agents. `Reviewer.working` is the one question to ask: a model is connected and its newest answer was usable
+  (`problem` is empty). `REVIEW_WARNING` is added to `AGENT_WARNING` only if `limits()` is not empty too. An entry that a review ended keeps that word.
 
 * Providers: `local` (Ollama/OpenAI-compatible; native `/api/chat` when the
   endpoint ends in `/api` or is `:11434` without `/v1`), `openai`,
@@ -553,7 +550,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `google` is Gemini through its OpenAI-compatible address; its model list drops the `models/` prefix and
   models that cannot review text. Any OpenAI-compatible HTTPS service works as `openai` with its server URL.
   All calls stream; response capped at 1 MiB; evidence capped at 400 KB.
-* **Light** review sends the stated purpose + agent inputs/requests (with a
+* **Light** review (only from settings of versions up to 1.3.5) sends the stated purpose + agent inputs/requests (with a
   short preceding prompt/menu excerpt from `_prompt_context`), scores
   `safety` and `purpose_alignment`. **Deep** adds outputs and file results
   and scores `correctness`.
@@ -562,7 +559,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   session as failing its purpose, which could revoke access.
 * **Each review runs in its own process** (`review_worker.py`), so a crash there is one failed review and never locks Hilait.
   `Reviewer._review()` stays in Hilait: settings, reading the log, saving the result. `Reviewer.score` starts the process, sends
-  the job and the records through its stdin one at a time, and gets progress and scores back; the process runs `review.score()`.
+  the job and the records through its stdin one at a time, and gets the scores back; the process runs `review.score()`.
   It receives one session's text and that provider's API key, never a data key or a file. It has a memory limit and is the
   first to go when the server runs out (Linux), and ends when Hilait does. In tests, `conftest.py` runs `score()` in the test
   process so that models can be replaced; mark a test `review_process` for the real one.
@@ -573,26 +570,19 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   evidence_refs limited to real sequences) and cached by
   `evidence_hash` + level + provider + model + `REVIEW_SCHEMA_VERSION` (3).
   Bump the schema version when the prompt/result format changes.
-* `server._run_review` applies thresholds after each review:
-  `alert_thresholds` → ntfy alert (only for newly lower scores);
-  `revoke_thresholds` (`settings()` merges the stricter old `elevated_revoke_thresholds` into them) →
-  revoke matching authorizations and grants for that agent+machine+tier and
-  close sessions; `revoke_all_tiers_on_safety` widens a safety trigger to
-  all tiers. `review-revocations.json` makes revocation idempotent per review.
-* Modes: `on_demand` (UI buttons, `/api/review-all`) or `automatic`
-  (lifespan loop every 30 s over `Reviewer.pending()`).
-* **Review all pending** is one server-side job (`review_job`, `review_everything()`): `POST /api/review-all` starts or joins
-  it, `GET` returns it, `POST /api/review-all/stop` cancels it. Each step is sent as a `review_job` event (with `finished` for
-  a completed session) and the model's text as `review_progress`; `paintReviewJob()` in app.js draws them. Non-fatal
-  provider errors are retried after `REVIEW_RETRY_SECONDS`.
-* `server.review_batch()` drives automatic reviews. Provider failures are classified in
+* `connect()` is the only way to connect a model: it lists the models first, returns them if the owner has to choose, and saves `since`, so
+  that only later sessions are sent. Without a provider it tries the saved one again. `settings()` converts settings of versions up to 1.3.5 once (`_modern`).
+* `server._run_review` applies `limits()` after each review: `STOP_AT` (3 for safety and purpose), or a saved limit that is stricter, and
+  nothing if the switch `stop` is off. It revokes matching authorizations and grants for that agent+machine+account with the reason
+  `storage.STOPPED_BY_REVIEW` and closes the sessions; a saved `revoke_all_tiers_on_safety` widens a safety trigger to all accounts.
+  `review-revocations.json` makes this happen once per review. `review.alert()` decides whether ntfy and Web Push tell the owner:
+  always after a stop, otherwise for newly low scores (`STOP_AT` or a saved alert limit).
+* `server.review_batch()` runs every 30 s over `Reviewer.pending()`. Provider failures are classified in
   `review._provider_error` (used by both model listing and reviews; it appends the
   provider's own `error.message` via `_provider_detail`, and streamed error bodies
-  are read first): 400/401/402/403/404 are fatal (Google reports a bad key as 400) (pause until the settings
-  fingerprint changes; shown as `automatic_status` in `public_settings`), 429,
-  5xx and transport errors back off provider-wide (5 min doubling to 6 h), and
-  other errors back off only that session (`grant_backoff`). Automatic cycles
-  start at most `AUTO_BATCH` (5) reviews, and `pending()` and evidence building
+  are read first) and back off for all sessions (5 min doubling to 6 h, `provider_retry`);
+  other errors back off only that session (`grant_backoff`). Each run
+  starts at most `AUTO_BATCH` (5) reviews, and `pending()` and evidence building
   run in a worker thread so the event loop stays responsive. (A rejected key
   once made the loop retry every session continuously and starved the server.)
 
@@ -615,10 +605,10 @@ Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-stor
 `POST /api/profiles/{id}/check` `{fingerprint?}`, `POST|DELETE /api/sessions[/{id}]`,
 `POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `DELETE {id}`, which ends everything of this agent), `POST /api/authorizations/{id}/revoke`, `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|continue}`, `POST /api/agents/{id}/stop`,
-`/api/logs?limit=&before=` (one page; + `{id}`, `DELETE {id}`, `{id}/export`), `GET /api/report`,
+`/api/logs?limit=&before=` (one page; + `{id}`),
 `GET|PUT /api/activity/settings`, `POST /api/activity/export` `{days, encrypted, passphrase, passkey}` (sets a
-one-minute, single-use cookie) then `GET /api/activity/export/download`, `POST /api/old-files/seen`, `POST /api/review/settings|models|{id}`,
-`POST /api/review-all`, `POST /api/sudo/{id}/decide`,
+one-minute, single-use cookie) then `GET /api/activity/export/download`, `POST /api/old-files/seen`, `POST /api/review/connect` `{provider, endpoint|api_key, model?}` (`{models}` if there is a choice; `{}` tries again), `POST /api/review/disconnect`, `POST /api/review/stop` `{stop}`,
+`POST /api/sudo/{id}/decide`,
 `GET /api/update[?refresh=true]` (current, releases with notes/newer/current flags, updater state, status,
 open sessions/grants), `GET /api/update/status`, `POST /api/update {version,
 passkey}` (validated before the check is spent).
@@ -682,17 +672,12 @@ model.
 
 ## 12. Front end
 
-* **The logs have their own page.** `GET /logs` serves `index.html` with `class="logs-page"` on the body: `logsPage` in app.js shows
-  the logs dialog as the whole page (it stays the scrolling element), skips `render()`, and ignores requests that the workspace
-  tab already shows. `openLogs()` opens or reuses that tab and hands over the session token through `sessionStorage`, never the
-  address. `logsAddress()` gives each view a fragment (`#report`, `#session=<id>`) and `showLogsView()` opens the one in the address.
+* **The log** is two pages in `#page`: `renderLog()` draws `log` (read by `readLog()`), and `renderEntry()` draws `entry`. `readShown()` reads
+  the open one again after every event and every 20 seconds, but not while text is marked. `entryEvents()` makes one block of each
+  record; whatever an agent wrote goes through `visibleText` or `name`. `/#log` and `/#log=<access id>` open them; `/logs` leads there.
 * **Groups** (`renderMachines`, `groupHeading`, `dropMachine`): the list is flat, headings and rows in one container, so a dropped
   row belongs to the heading above it. Folded groups are remembered per browser (`localStorage`). Without groups there are no
   headings. Agents never see groups, and a group must not change access unless that is built with a passkey check (invariant 12).
-* **Printing the report:** `beforeprint` redraws it in light colours for the width of a page, `afterprint` restores it; the rest
-  is the `@media print` block in `app.css`. Phone rules for the report use `@media screen`, because paper is narrow too.
-* **Back from a session log:** `rememberLogs()` notes the list or report behind it with its scroll position and number of rows;
-  `backToLogs()` opens that place again.
 * **Design language:** [DESIGN.md](DESIGN.md) has the logo, colors, fonts and words, with their rules. Follow it for every screen.
 * **Design tokens** live in `theme.css`: `--font-sans` (bundled Inter,
   `Hilait Sans`) and `--font-mono` (bundled JetBrains Mono), type scale
