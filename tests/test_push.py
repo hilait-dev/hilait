@@ -101,6 +101,7 @@ async def test_subscribe_send_and_expire(tmp_path, unlock):
         # Re-subscribing the same browser replaces its entry rather than adding a second device.
         again = await client.post("/api/push/devices", headers=headers, json=browser.subscription(name="iPhone · Hilait app"))
         listed = (await client.get("/api/push", headers=headers)).json()["devices"]
+        assert listed[0]["endpoint_sha256"] == hashlib.sha256(browser.endpoint.encode()).hexdigest() and browser.endpoint not in str(listed)
         assert [d["id"] for d in listed] == [again.json()["id"]] and listed[0]["service"] == "fcm.googleapis.com"
         assert "endpoint" not in listed[0] and "p256dh" not in json.dumps(listed)
         device = again.json()["id"]
@@ -135,7 +136,7 @@ async def test_pending_access_request_is_pushed(tmp_path, unlock):
             break
         await asyncio.sleep(0.02)
     message = json.loads(browser.decrypt(service.requests[-1].content))
-    assert message["title"] == "Claude wants access to backup-01."
+    assert message["title"] == "Claude wants to use backup-01"
     assert message["url"] == f"/approve/{grant.id}" and "Files: None" in message["body"]
     assert service.requests[-1].headers["Urgency"] == "high"
     for _ in range(100):  # recorded just after the push service has answered

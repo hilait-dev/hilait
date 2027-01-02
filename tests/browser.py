@@ -72,7 +72,29 @@ class Page:
 
     async def click(self, label: str, within: str = "body") -> None:
         """Click the visible, enabled button or choice with exactly this text, where it can really be reached."""
-        place = await self.until(f"""(() => {{
+        place = await self.place(label, within)
+        for kind in ("mousePressed", "mouseReleased"):
+            await self.send("Input.dispatchMouseEvent", type=kind, x=place[0], y=place[1], button="left", clickCount=1)
+
+    async def press(self, label: str, within: str = "body", touch: bool = False):
+        """Press like `click`, but let go only when the returned function is called, there or `away` from the button."""
+        x, y = await self.place(label, within)
+        if touch:
+            await self.send("Input.dispatchTouchEvent", type="touchStart", touchPoints=[{"x": x, "y": y}])
+        else:
+            await self.send("Input.dispatchMouseEvent", type="mousePressed", x=x, y=y, button="left", clickCount=1)
+
+        async def let_go(away: int = 0) -> None:
+            if touch:
+                if away:
+                    await self.send("Input.dispatchTouchEvent", type="touchMove", touchPoints=[{"x": x, "y": y + away}])
+                await self.send("Input.dispatchTouchEvent", type="touchEnd", touchPoints=[])
+            else:
+                await self.send("Input.dispatchMouseEvent", type="mouseReleased", x=x, y=y + away, button="left", clickCount=1)
+        return let_go
+
+    async def place(self, label: str, within: str) -> list:
+        return await self.until(f"""(() => {{
           const wanted = {json.dumps(label)}, clean = el => (el.getAttribute('aria-label') || el.innerText).replace(/\\s+/g, ' ').trim();
           const el = [...document.querySelectorAll({json.dumps(within)} + ' :is(button,label,a,summary,[role=button])')]
             .find(el => (clean(el) === wanted || el.querySelector('strong')?.innerText.trim() === wanted) && !el.disabled && el.getClientRects().length);
@@ -82,8 +104,6 @@ class Page:
           const top = document.elementFromPoint(x, y);
           return top && (el.contains(top) || top.contains(el)) ? [x, y] : null;
         }})()""")
-        for kind in ("mousePressed", "mouseReleased"):
-            await self.send("Input.dispatchMouseEvent", type=kind, x=place[0], y=place[1], button="left", clickCount=1)
 
     async def type(self, selector: str, text: str) -> None:
         await self.until(f"(document.querySelector({json.dumps(selector)})?.focus(), document.activeElement?.matches({json.dumps(selector)}))")

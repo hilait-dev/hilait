@@ -20,9 +20,9 @@
   <link rel="stylesheet" href="/static/vendor/xterm.css?v={{VERSION}}">
   <link rel="preload" href="/static/fonts/jetbrains-mono-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/terminal.css?v={{VERSION}}">
-  <link rel="stylesheet" href="/static/decision.css?v={{VERSION}}">
 </head>
 <body>
+  <div id="connection-lost" class="connection-lost hidden" role="status">No connection to Hilait. Trying again… What you see may be old.</div>
   <div id="login" class="login-shell hidden">
     <div class="login-card">
       <div class="login-top"><img src="/static/logo.png?v={{VERSION}}" alt="" width="48" height="48"><button class="icon theme-toggle" data-theme-toggle type="button" aria-label="Switch color mode"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></g><path class="theme-moon" d="M20.5 15.2A8.5 8.5 0 0 1 8.8 3.5 8.5 8.5 0 1 0 20.5 15.2Z"/></svg></button></div>
@@ -55,14 +55,18 @@
         <button class="icon theme-toggle" data-theme-toggle type="button" aria-label="Switch color mode"><svg viewBox="0 0 24 24" aria-hidden="true"><g class="theme-sun"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></g><path class="theme-moon" d="M20.5 15.2A8.5 8.5 0 0 1 8.8 3.5 8.5 8.5 0 1 0 20.5 15.2Z"/></svg></button>
       </div>
       <button id="backup-notice" class="pending-requests hidden" type="button">Only one passkey: add a second</button>
-      <button id="pending-requests" class="pending-requests hidden" type="button" aria-live="polite"></button>
+      <section id="waiting" class="waiting hidden" aria-labelledby="waiting-title">
+        <h2 id="waiting-title">Waiting for you</h2>
+        <p class="waiting-hint">Open a request to read it. Then approve or deny.</p>
+        <div id="waiting-list" aria-live="polite"></div>
+      </section>
       <label class="search-label"><span class="sr-only">Search connections</span><input id="search-profiles" type="search" placeholder="Search connections"></label>
       <section id="open-sessions" class="open-sessions hidden" aria-labelledby="open-sessions-title">
         <h2 class="eyebrow" id="open-sessions-title">Open sessions</h2>
         <div id="open-session-list" class="list"></div>
       </section>
       <div class="list-heading"><h2 class="eyebrow">Connections</h2><button id="new-group" class="icon hidden" type="button" title="New group" aria-label="New group"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12V9a2 2 0 0 0-2-2h-6l-2-2H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h7M18 15v6M15 18h6"/></svg></button></div>
-      <div id="machine-list" class="list scroll"></div>
+      <div id="machine-list" class="list"></div>
     </aside>
 
     <section class="sessions-pane">
@@ -74,7 +78,7 @@
       <div id="welcome" class="welcome"><h1 id="welcome-title">Double-click a machine to connect</h1><p id="welcome-copy" class="hidden">Save a machine to start a terminal session.</p><div class="actions"><button id="welcome-new" class="primary hidden">New connection</button><button id="welcome-restore" class="hidden">Restore from a backup</button></div></div>
       <div id="session-view" class="session-view hidden">
         <div id="agent-strip" class="agent-strip hidden"></div>
-        <div class="terminal-top"><button id="back-to-list" class="icon mobile-only" type="button" aria-label="Back to connections" title="Back to connections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg></button><div class="terminal-title"><strong id="terminal-title"></strong><span id="terminal-subtitle"></span></div><div class="toolbar"><button id="sudo-password" class="hidden" type="button" title="Type this account's saved sudo password at the password prompt">Sudo password</button><button id="files-toggle">Files</button><button id="terminal-close">Disconnect</button></div></div>
+        <div class="terminal-top"><button id="back-to-list" class="icon mobile-only" type="button" aria-label="Back to connections" title="Back to connections"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg><span id="waiting-count" class="waiting-count hidden" aria-hidden="true"></span></button><div class="terminal-title"><strong id="terminal-title"></strong><span id="terminal-subtitle"></span></div><div class="toolbar"><button id="sudo-password" class="hidden" type="button" title="Type this account's saved sudo password at the password prompt">Sudo password</button><button id="files-toggle">Files</button><button id="terminal-close">Disconnect</button></div></div>
         <div class="terminal-and-files"><div id="terminal" class="terminal"></div><section id="files-pane" class="files-pane hidden"><div class="files-head"><strong>Remote files</strong><button id="files-close" class="text-button" aria-label="Close files">×</button></div><div class="path-row"><input id="files-path" value="/" aria-label="Remote path"><button id="files-refresh" title="Refresh">↻</button></div><div class="file-actions"><button id="files-up">Up</button><button id="files-new-folder">New folder</button><button id="files-new-file">New file</button><button id="files-new-link">New link</button><button id="files-upload">Upload</button><input id="upload-input" type="file" hidden><button id="files-download">Download</button></div><div id="files-list" class="scroll"></div></section></div>
       </div>
     </main>

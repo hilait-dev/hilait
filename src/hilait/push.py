@@ -101,7 +101,9 @@ class WebPush:
         data = self._data()
         return {"publicKey": b64url(_point(self._key(data).public_key())),
                 "devices": [{"id": item["id"], "name": item["name"], "created_utc": item["created_utc"],
-                             "service": urlsplit(item["endpoint"]).hostname, "last_sent_utc": item.get("last_sent_utc")}
+                             "service": urlsplit(item["endpoint"]).hostname, "last_sent_utc": item.get("last_sent_utc"),
+                             # So that a browser can find itself in the list. The address itself stays secret.
+                             "endpoint_sha256": hashlib.sha256(item["endpoint"].encode()).hexdigest()}
                             for item in data.get("subscriptions", [])]}
 
     def subscribe(self, payload: dict) -> dict:
@@ -227,22 +229,25 @@ class WebPush:
 
     @staticmethod
     def _target(item: dict) -> str:
+        """Where a command runs. Names the account only if the machine has more than one."""
         machine = item["connection"]
-        return f"the {item['account']} account on {machine}" if item.get("multipleAccounts") else machine
+        if not item.get("multipleAccounts"):
+            return f"on {machine}"
+        return f"{'and' if item.get('sudo') else 'with'} the account {item['account']} on {machine}"
 
     async def notify_sudo(self, item: dict) -> None:
         command = item.get("command", "")
         await self.notify("sudo_request", {"grant": item.get("grant"), "agent": item.get("agent"),
                                            "connection": item.get("connection")},
-                          title=f"{item['agent']} wants sudo on {self._target(item)}",
+                          title=f"{item['agent']} wants to run a sudo command {self._target(item)}",
                           body=(command[:200] + ("…" if len(command) > 200 else "")) + (f"\n{item['reason'][:160]}" if item.get("reason") else ""),
                           url=f"/approve/sudo/{item['id']}", tag=f"sudo-{item['id']}")
 
     async def notify_secret(self, item: dict) -> None:
         names = ", ".join(entry["name"] for entry in item["secrets"])
-        admin = " as administrator" if item.get("sudo") else ""
+        admin = " with sudo" if item.get("sudo") else ""
         await self.notify("secret_request", {"grant": item.get("grant"), "agent": item.get("agent")},
-                          title=f"{item['agent']} wants to use {names}{admin} on {self._target(item)}",
+                          title=f"{item['agent']} wants to use {names}{admin} {self._target(item)}",
                           body=item['purpose'][:200], url=f"/approve/secret/{item['id']}", tag=f"secret-{item['id']}")
 
     async def notify_review(self, grant_id: str, result: dict, thresholds: dict, context: dict) -> None:

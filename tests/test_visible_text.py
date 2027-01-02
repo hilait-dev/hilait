@@ -85,7 +85,8 @@ CAUTION = ("Hidden characters in the text above are shown as codes, such as [U+2
 # Just enough of a page for decision.js: what it puts on the screen, in order.
 SMALL_PAGE = """
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = ''; }
+  constructor(tag) { this.tag = tag; this.children = []; this.dataset = {}; this.className = ''; this.textContent = '';
+    this.classList = {toggle() {}, contains() { return false; }}; }
   append(...items) { this.children.push(...items); }
   replaceChildren() { this.children = []; }
   setAttribute() {}
@@ -97,7 +98,7 @@ globalThis.document = {createElement: tag => new Element(tag), fonts: {ready: ne
 load('decision.js');
 console.log(JSON.stringify(given.map(([kind, item]) => {
   const page = new Element('main');
-  showDecision(page, kind, item, null, null);
+  HilaitRequests.show(page, kind, item, null, null);
   return page.children[0].children[0].children.map(el => [el.tag, el.className, el.textContent]);
 })));
 """

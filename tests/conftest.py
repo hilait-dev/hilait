@@ -6,6 +6,7 @@ from soft_authenticator import SoftAuthenticator, set_up
 def pytest_configure(config):
     config.addinivalue_line("markers", "review_process: run reviews in their own process, as Hilait does")
     config.addinivalue_line("markers", "real_probe: use the real SSH reachability check for access requests")
+    config.addinivalue_line("markers", "real_identity: use the saved fingerprints to decide whether a machine was checked")
 
 
 @pytest.fixture(autouse=True)
@@ -15,6 +16,14 @@ def reachable_machines(request, monkeypatch):
         async def reachable(name, host, port, timeout=None):
             return None
         monkeypatch.setattr("hilait.agents.probe_ssh", reachable)
+
+
+@pytest.fixture(autouse=True)
+def checked_machines(request, monkeypatch):
+    """Most tests never confirm a fingerprint; treat their machines as checked by the owner."""
+    if request.node.get_closest_marker("real_identity") is None:
+        monkeypatch.setattr("hilait.sessions.SessionManager.readiness", lambda self, profile, confirmed=None: "ready",
+                            raising=False)
 
 
 @pytest.fixture(autouse=True)

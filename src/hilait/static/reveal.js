@@ -24,6 +24,9 @@
   const hide = root => root.querySelectorAll('.reveal > input[type="text"]').forEach(input => set(input, input.nextElementSibling, false));
   document.addEventListener('submit', event => hide(event.target), true);
   document.addEventListener('visibilitychange', () => { if (document.hidden) hide(document); });
+  // Signed out means emptied: every box for something secret, also while it is shown, and the passphrases that are always shown.
+  const SECRET = '.reveal > input, input[type="password"], input[type="file"], .masked, [name="passphrase"], [name="again"]';
+  window.HilaitReveal = {empty(root) { hide(root); root.querySelectorAll(SECRET).forEach(box => { box.value = ''; }); }};
   new MutationObserver(scan).observe(document.documentElement, {childList: true, subtree: true});
   scan();
 })();

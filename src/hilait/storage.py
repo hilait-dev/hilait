@@ -44,7 +44,8 @@ def utc_now() -> str:
 
 
 # Always encrypted, whichever accessor is used: they map the owner's network.
-PRIVATE_FILES = {"connections.json", "connection-groups.json", "known-hosts.json", "authorizations.json"}
+PRIVATE_FILES = {"connections.json", "connection-groups.json", "known-hosts.json", "unchecked-logins.json",
+                 "authorizations.json"}
 # Fields of a saved connection that are additionally encrypted on their own and never leave the server.
 SECRET_FIELDS = ("secret", "sudo_secret", "elevated_secret", "elevated_sudo_secret",
                  "private_key_data", "elevated_private_key_data")

@@ -212,6 +212,16 @@ async def test_an_agent_uses_a_secret_and_never_sees_it(world):
 
 
 @unix
+async def test_a_command_can_give_a_secret_away_as_the_owner_is_told(world):
+    await world.save()
+    access = await world.connect()
+    result = await world.use(access, 'printf %s "$TOKEN" | rev', delivery="env")
+    # `rev` of macOS ends the line, the one of Linux does not.
+    assert result["output"].strip()[::-1] == VALUE, "hiding knows the usual forms only: that is why the approval page warns for every command"
+    assert world.asked["delivery"] == "env"  # the page says how the command gets it
+
+
+@unix
 async def test_an_approval_covers_one_exact_command_until_the_connection_closes(world):
     await world.save()
     access = await world.connect()

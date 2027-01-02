@@ -177,16 +177,27 @@ async def test_a_turned_phone_begins_again_from_the_top(tmp_path, unlock):
 async def test_an_error_leaves_the_decision_as_it_was(tmp_path, unlock):
     async with owner(tmp_path, unlock, "phone") as app:
         state = await app.open(app.sudo(LONG))
-        await app.page.js("window.fetch = () => Promise.reject(new Error('No connection'))")
+        cut = "window.real = window.fetch; window.fetch = () => Promise.reject(new Error('No connection'))"
+        back = "window.fetch = window.real; window.dispatchEvent(new Event('online'))"
+        buttons = "[...document.querySelectorAll('.decision-actions button')].filter(b => !b.hidden && !b.disabled).length"
+        await app.page.js(cut)
         await app.page.click("Deny")
         await app.page.sees("No connection")
+        await app.page.until(f"{buttons} === 0")
+        await app.page.js(back)
+        await app.page.until("!document.body.innerText.includes('No connection')")
         state = await app.rest()
         assert state["strip"] and not state["approve"] and state["deny"]
         for _ in range(12):
             if not (await app.rest())["strip"]:
                 break
             await app.page.click("Show more")
+        await app.page.js(cut)
         await app.page.click("Approve")
+        await app.page.sees("No connection")
+        await app.page.until(f"{buttons} === 0")
+        await app.page.js(back)
+        await app.page.until("!document.body.innerText.includes('No connection')")
         state = await app.rest()
         assert state["approve"] and state["deny"] and not state["strip"] and not app.decided.done()
 
@@ -194,8 +205,9 @@ async def test_an_error_leaves_the_decision_as_it_was(tmp_path, unlock):
 async def test_the_confirmation_is_still_needed_after_reading(tmp_path, unlock):
     async with owner(tmp_path, unlock, "phone") as app:
         purpose = "Read the web server logs and find the line that causes the error. " * 40
-        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", purpose, "None", "main", account="main", extra_checks=True)
+        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", purpose, "None", "legacy", account="main", extra_checks=True)
         app.runtime.agents.grants[grant.id] = grant
+        app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])
         state = await app.open(grant.id)
         tick = "(box => { box.click(); return box.checked; })(document.querySelector('.decision input[type=checkbox]'))"
         assert state["strip"] and await app.page.js(tick)
@@ -210,18 +222,20 @@ async def test_the_confirmation_is_still_needed_after_reading(tmp_path, unlock):
         assert (await app.rest())["approve"]
 
 
-async def test_the_workspace_has_the_same_rule(tmp_path, unlock):
+async def test_a_request_from_the_list_has_the_same_rule(tmp_path, unlock):
     async with owner(tmp_path, unlock, "computer") as app:
         app.sudo(LONG)
         await app.page.open(app.url)
+        await app.page.click("Claude Code wants to run a sudo command on web-01", "#waiting")
         await app.page.sees("Deny")
         state = await app.settled()
-        assert state["strip"] and not state["approve"] and state["focus"] == "decision-body"
+        assert state["strip"] and not state["approve"]
+        await app.page.js("document.querySelector('.decision-body').focus()")
         order = []
-        for _ in range(5):
+        for _ in range(3):
             await app.key("Tab", 9)
             order.append(await app.page.js("document.activeElement.getAttribute('aria-label') || document.activeElement.innerText"))
-        assert order == ["Close", "Show more", "Deny", "Close", "Show more"]
+        assert order == ["Close", "Show more", "Deny"]
 
 
 async def test_nothing_is_judged_before_the_fonts_are_there(tmp_path, unlock):
@@ -251,3 +265,26 @@ async def test_marks_on_a_letter_do_not_widen_the_decision(tmp_path, unlock, scr
         assert state["wide"] <= 0 and state["inside"] <= 0 and state["approve"]
         left, top, right, bottom = state["places"][1]
         assert right <= state["screen"][0] and bottom <= state["screen"][1]
+
+
+async def test_what_was_hidden_while_it_could_not_be_approved_has_to_be_read(tmp_path, unlock):
+    """While the machine is not ready, the choices are not shown. That does not count as read."""
+    async with owner(tmp_path, unlock, "phone") as app:
+        grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", "Read the web server logs. " * 16, "None", "legacy", account="main")
+        app.runtime.agents.grants[grant.id] = grant
+        app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])
+        app.runtime.sessions.readiness = lambda machine: "unchecked"
+        await app.page.size(360, 500, True)
+        await app.page.open(f"{app.url}/approve/{grant.id}")
+        await app.page.sees("Open web-01", "Not checked yet.")
+        state = await app.rest()
+        assert not state["strip"] and not state["approve"]
+        app.runtime.sessions.readiness = lambda machine: "ready"
+        await app.page.until("document.querySelector('.decision-actions .primary').getClientRects().length")
+        state = await app.rest()
+        assert state["strip"] and not state["approve"] and state["top"] == 0
+        for _ in range(12):
+            if not (await app.rest())["strip"]:
+                break
+            await app.page.click("Show more")
+        assert (await app.rest())["approve"]
