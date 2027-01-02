@@ -170,6 +170,7 @@ class Wire:
 
     def __init__(self, target: int) -> None:
         self.target, self.whole, self.server = target, asyncio.Event(), None
+        self.live, self.channels = True, set()
         self.whole.set()
 
     async def start(self) -> int:
@@ -178,8 +179,18 @@ class Wire:
 
     async def _carry(self, reader, writer) -> None:
         try:
-            await self.whole.wait()
+            first = await reader.read(65536)
+            if not self.whole.is_set():  # lost on the way: it does not arrive later either
+                await self.whole.wait()
+                writer.close()
+                return
+            if channel := first.startswith(b"GET /ws/"):
+                if not self.live:
+                    writer.close()
+                    return
+                self.channels.add(writer)
             there, back = await asyncio.open_connection("127.0.0.1", self.target)
+            back.write(first)
         except OSError:
             writer.close()
             return
@@ -195,11 +206,20 @@ class Wire:
             except OSError:
                 sink.close()
         await asyncio.gather(pump(reader, back), pump(there, writer))
+        if channel:
+            self.channels.discard(writer)
+
+    def cut_live(self) -> None:
+        """Only the live channel fails, as behind a proxy that lets requests pass but no WebSockets."""
+        self.live = False
+        for writer in list(self.channels):
+            writer.close()
 
     def cut(self) -> None:
         self.whole.clear()
 
     def repair(self) -> None:
+        self.live = True
         self.whole.set()
 
 

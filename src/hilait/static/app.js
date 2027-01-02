@@ -34,14 +34,18 @@
       return rawApi(path, method, await window.HilaitPasskey.attach(path, method, body, rawApi, step));
     }
   }
-  async function rawApi(path, method = 'GET', body) {
+  /** `stops` marks what takes access away: it never waits for the live channel, and not longer than 10 seconds for an answer. */
+  async function rawApi(path, method = 'GET', body, stops = false) {
     const headers = {...(token ? {'Authorization': 'Bearer ' + token} : {}), ...(body === undefined ? {} : {'Content-Type': 'application/json'})};
     const offlineError = () => Object.assign(new Error('No connection to Hilait. Trying again…'), {offline: true});
-    if (method !== 'GET' && offline) throw offlineError();
-    let response;
-    try { response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body)}); }
-    catch { askHilait(); throw offlineError(); }
-    const data = await response.json().catch(() => ({}));
+    if (method !== 'GET' && offline && !stops) throw offlineError();
+    let response, data;
+    try {
+      response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body), keepalive: path === '/api/auth/logout' /* the page is left; for others, giving up after 10 seconds must be final */,
+        signal: stops || path === '/api/state' ? AbortSignal.timeout(10000) : undefined});
+      data = await response.json().catch(error => { if (error.name === 'SyntaxError') return {}; throw error; });
+      if (stops && response.status >= 502) throw new Error('Something between this page and Hilait answered.');
+    } catch { askHilait(); throw offlineError(); }
     if (!response.ok) { const error = new Error(data.error || data.detail?.message || data.detail || `Request failed (${response.status})`); error.details = data; error.status = response.status; throw error; }
     return data;
   }
@@ -50,9 +54,64 @@
   async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !state.sessions.some(s => s.id === selectedSession)) selectedSession = null; render(); }
   let failedStatus = '';
   async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { if (error.details?.fingerprint) { showHostKey(error.details, task); return; } toast(error.message, true); status(error.message); failedStatus = error.message; } }
+  // ---- Taking access away. These buttons stay on without the live channel, and a press without an answer says so. ----
+  const stop = (path, method = 'POST') => rawApi(path, method, method === 'POST' ? {} : undefined, true);
+  const {write, name, plain} = window.HilaitRequests;
+  const notAnswered = (about, label) => ['Hilait did not answer, so ', ...about, `. Press ${label} again.`];
+  async function stopRefused(error) { if (error.status === 401 || error.status === 423) await showSignIn(); else toast(error.message, true); }
+  let unseen = null;  // {gone, finish} of a dialog whose press was not answered, until the state shows that it happened
+  /** Make `button` of a dialog send its request. gone() tells from the state whether it happened, finish() goes on after it. */
+  function stopButton(button, {path, method, about = ['this may not have happened'], gone, finish}) {
+    const problem = document.createElement('p'); problem.className = 'form-error'; problem.setAttribute('role', 'alert');
+    button.closest('.actions').after(problem); button.dataset.stops = '';
+    button.onclick = async () => {
+      unseen = null;
+      try { await stop(path, method); }
+      catch (error) {
+        if (!error.offline) await refresh().catch(() => {});
+        if (!gone()) {
+          if (!error.offline) { problem.textContent = ''; await stopRefused(error); return; }
+          const text = notAnswered(about, button.textContent);
+          if (button.isConnected) { problem.textContent = ''; write(problem, text); problem.scrollIntoView({block: 'nearest'}); unseen = {gone, finish}; } else toast(plain(text), true);
+          return;
+        }
+      }
+      if (button.isConnected) await finish(); else await refresh().catch(() => {});
+    };
+  }
+  function stopDialog(title, message, label, request, after, cancelLabel) {
+    confirmDialog(title, message, label, null, null, true, cancelLabel);
+    stopButton($('#confirm-action'), {...request, finish: async () => { closeModal(); await refresh().catch(() => {}); await after?.(); }});
+  }
+  const unanswered = new Map();  // a press in the strip of an agent without an answer: access → {kind, label}
+  const stopHappened = (kind, grant) => kind === 'revoke' ? !['Approved', 'Paused'].includes(grant.state) : grant.state !== 'Approved';
+  const stillWorking = (agent, label) => notAnswered([name(agent), ' may still be working'], label);
+  function paintUnanswered(grant) {
+    const press = unanswered.get(grant.access), line = $('#agent-strip [role="alert"]');
+    line.textContent = ''; if (press) write(line, stillWorking(grant.agent, press.label));
+  }
+  async function stopAgent({access, agent}, kind, label) {
+    const now = () => state.grants.find(grant => grant.access === access);
+    let answer = null, refused = null;
+    try { answer = await stop(`/api/grants/${access}/${kind}`); }
+    catch (error) {
+      if (error.offline) {
+        if (!now() || stopHappened(kind, now())) return;
+        unanswered.set(access, {kind, label});
+        if (selectedConnection()?.id === now().session) paintUnanswered(now()); else toast(plain(stillWorking(agent, label)), true);
+        return;
+      }
+      refused = error;
+    }
+    unanswered.delete(access);
+    if (answer && now()) Object.assign(now(), answer);  // true already, also if the state cannot be read now
+    render(); await refresh().catch(() => {});
+    if (refused && now() && !stopHappened(kind, now())) await stopRefused(refused);
+    if (kind === 'revoke' && answer?.authorization) authorizationRemains(answer);
+  }
   let modalReturnFocus = null;
-  function openModal(markup, narrow = false, size = '') { const modal = $('#modal'); if ($('#modal-backdrop').classList.contains('hidden')) modalReturnFocus = document.activeElement; modal.innerHTML = markup; modal.className = 'modal' + (narrow ? ' narrow' : '') + (size ? ' ' + size : ''); modal.tabIndex = -1; $('#modal-backdrop').classList.remove('hidden'); document.body.classList.add('modal-open'); modal.scrollTop = 0; modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal)); requestAnimationFrame(() => { const field = modal.querySelector('.decision-body') || modal.querySelector('input:not([type="hidden"]):not([type="checkbox"]), textarea'); (field && !matchMedia('(pointer: coarse)').matches ? field : modal).focus({preventScroll: true}); }); }
-  function closeModal() { if (logsPage) { leaveLogsDialog(); return; } $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
+  function openModal(markup, narrow = false, size = '') { unseen = null; const modal = $('#modal'); if ($('#modal-backdrop').classList.contains('hidden')) modalReturnFocus = document.activeElement; modal.innerHTML = markup; modal.className = 'modal' + (narrow ? ' narrow' : '') + (size ? ' ' + size : ''); modal.tabIndex = -1; $('#modal-backdrop').classList.remove('hidden'); document.body.classList.add('modal-open'); modal.scrollTop = 0; modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal)); requestAnimationFrame(() => { const field = modal.querySelector('.decision-body') || modal.querySelector('input:not([type="hidden"]):not([type="checkbox"]), textarea'); (field && !matchMedia('(pointer: coarse)').matches ? field : modal).focus({preventScroll: true}); }); }
+  function closeModal() { unseen = null; if (logsPage) { leaveLogsDialog(); return; } $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
   document.addEventListener('keydown', event => { if ($('#modal-backdrop').classList.contains('hidden')) return; if (event.key === 'Escape') { event.preventDefault(); closeModal(); return; } if (event.key !== 'Tab' || logsPage) return; const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')].filter(el => el.getClientRects().length); if (!controls.length) return; const first = controls[0], last = controls.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } });
   function head(title, subtitle = '') { return `<div class="modal-header"><div><h2 id="modal-title">${escaped(title)}</h2>${subtitle ? `<p>${escaped(subtitle)}</p>` : ''}</div><button class="text-button" data-close aria-label="Close">×</button></div>`; }
   function confirmDialog(title, message, buttonLabel, task, after, refreshState=true, cancelLabel='Cancel') { openModal(head(title) + `<p class="confirm-copy">${escaped(message)}</p><div class="actions"><button data-close>${escaped(cancelLabel)}</button><button id="confirm-action" class="danger">${escaped(buttonLabel)}</button></div>`, true); $('#confirm-action').onclick = async () => { const button=$('#confirm-action');button.disabled=true;try{await task();closeModal();if(refreshState)await refresh();await after?.();}catch(error){toast(error.message,true);if(button.isConnected)button.disabled=false;} }; }
@@ -79,6 +138,8 @@
   function render() {
     if (logsPage) return;
     drawn = JSON.stringify(state);
+    for (const [access, {kind}] of unanswered) { const grant = state.grants.find(item => item.access === access); if (!grant || stopHappened(kind, grant)) unanswered.delete(access); }
+    if (unseen?.gone()) { const {finish} = unseen; unseen = null; finish(); }
     renderMachines(); renderOpenSessions(); renderSessions(); renderSelected();
     $('#workspace').dataset.view = selectedConnection() ? 'session' : state.profiles.length ? 'list' : 'welcome';
     renderWaiting();
@@ -228,11 +289,11 @@
     $('#waiting').classList.toggle('hidden', items.length === 0);
     const count = $('#waiting-count'); count.classList.toggle('hidden', items.length === 0); count.textContent = items.length;
     $('#back-to-list').setAttribute('aria-label', 'Back to connections' + (items.length ? ` · Waiting for you: ${items.length}` : ''));
-    const markup = items.map(item => `<button type="button" class="waiting-request" data-waiting="${escaped(item.id)}"><strong>${escaped(item.text)}</strong><small>${escaped(window.HilaitRequests.asked(item.since))}</small></button>`).join('');
-    if (list.dataset.markup === markup) return;  // drawing it again would take the focus away
+    const shown = JSON.stringify(items.map(item => [item.id, item.parts, window.HilaitRequests.asked(item.since)]));
+    if (list.dataset.shown === shown) return;  // drawing it again would take the focus away
     const focused = document.activeElement?.dataset?.waiting;
-    list.dataset.markup = list.innerHTML = markup;
-    for (const item of items) { const row = list.querySelector(`[data-waiting="${CSS.escape(item.id)}"]`); row.onclick = () => item.kind === 'agent' ? settings('agents') : location.assign(item.url); if (item.id === focused) row.focus({preventScroll: true}); }
+    list.dataset.shown = shown; list.replaceChildren();
+    for (const item of items) { const row = document.createElement('button'); row.type = 'button'; row.className = 'waiting-request'; row.dataset.waiting = item.id; window.HilaitRequests.write(window.HilaitRequests.add(row, 'strong'), item.parts); window.HilaitRequests.add(row, 'small', window.HilaitRequests.asked(item.since)); list.append(row); row.onclick = () => item.kind === 'agent' ? settings('agents') : location.assign(item.url); if (item.id === focused) row.focus({preventScroll: true}); }
   }
   setInterval(() => { if (state && !logsPage) renderWaiting(); }, 20000);
   function renderSessions() {
@@ -247,8 +308,8 @@
   function authorizationRemains(grant) {
     const {id, permanent, expires_utc: expires} = grant.authorization;
     const lasts = permanent ? 'has no end date' : `lasts until ${new Date(expires).toLocaleString()}`;
-    confirmDialog('Session revoked', `${grant.agent} can still open new sessions on ${grant.connection} (${(grant.account||tierLabel(grant.privilege))}) without asking you. Its authorization ${lasts}. Revoking it also ends any other sessions it allows.`,
-      'Revoke authorization', () => api(`/api/authorizations/${id}/revoke`, 'POST', {}), () => toast('Authorization revoked'), true, 'Keep authorization');
+    stopDialog('Session revoked', `${grant.agent} can still open new sessions on ${grant.connection} (${(grant.account||tierLabel(grant.privilege))}) without asking you. Its authorization ${lasts}. Revoking it also ends any other sessions it allows.`,
+      'Revoke authorization', {path: `/api/authorizations/${id}/revoke`, gone: () => !state.authorizations.some(item => item.id === id)}, () => toast('Authorization revoked'), 'Keep authorization');
   }
   function renderSelected() {
     const session = selectedConnection();
@@ -258,12 +319,13 @@
     $('#terminal-subtitle').textContent = session.owner + ' · ' + session.purpose;
     const grant = state.grants.find(g => g.session === session.id);
     const strip = $('#agent-strip'); strip.classList.toggle('hidden', !grant);
-    if (grant) { strip.innerHTML = `<span>${escaped(grant.agent)} · ${escaped(grant.state)}</span><div class="actions"></div>`; const actions = strip.querySelector('.actions'); for (const [label, kind] of [['Pause','pause'], ['Take over','takeover'], ['Resume','resume'], ['Revoke','revoke']]) { if (kind === 'resume' && grant.state !== 'Paused' || ['pause','takeover'].includes(kind) && grant.state !== 'Approved' || kind === 'revoke' && ['Revoked','Closed'].includes(grant.state)) continue; const button = document.createElement('button'); button.textContent = label; button.onclick = () => action(() => api(`/api/grants/${grant.access}/${kind}`, 'POST', {}), result => { if (kind === 'revoke' && result.authorization) authorizationRemains(result); }); actions.appendChild(button); }
+    if (grant) { strip.innerHTML = `<span>${escaped(grant.agent)} · ${escaped(grant.state)}</span><div class="actions"></div><p class="form-error" role="alert"></p>`; const actions = strip.querySelector('.actions'); for (const [label, kind] of [['Pause','pause'], ['Take over','takeover'], ['Resume','resume'], ['Revoke','revoke']]) { if (kind === 'resume' && grant.state !== 'Paused' || ['pause','takeover'].includes(kind) && grant.state !== 'Approved' || kind === 'revoke' && ['Revoked','Closed'].includes(grant.state)) continue; const button = document.createElement('button'); button.textContent = label; if (kind === 'resume') button.onclick = () => action(() => api(`/api/grants/${grant.access}/resume`, 'POST', {})); else { button.dataset.stops = ''; button.onclick = () => stopAgent(grant, kind, label); } actions.appendChild(button); }
       const approvals = state.secretApprovals.filter(item => item.session === session.id);
-      if (approvals.length) { const button = document.createElement('button'); button.textContent = `Secrets · ${approvals.length}`; button.onclick = () => secretApprovals(approvals); actions.prepend(button); } }
+      if (approvals.length) { const button = document.createElement('button'); button.textContent = `Secrets · ${approvals.length}`; button.dataset.stops = ''; button.onclick = () => secretApprovals(approvals); actions.prepend(button); }
+      paintUnanswered(grant); }
     $('#sudo-password').classList.toggle('hidden', !session.sudoPassword);
     if (!terminal || terminal.sessionId !== session.id) openTerminal(session.id);
-    if (!$('#files-pane').classList.contains('hidden')) loadFiles();
+    if (!offline && !$('#files-pane').classList.contains('hidden')) loadFiles();
   }
   // Generated sudo passwords are known only to Hilait, so it types them for you at sudo's prompt
   // (after a passkey check). The password never reaches the browser.
@@ -391,7 +453,7 @@
     };
     form.onsubmit = event => { event.preventDefault(); if (form.reportValidity()) openSession(); };
   }
-  function disconnect(sessionId) { confirmDialog('Disconnect session', 'A running foreground command or file operation may be interrupted.', 'Disconnect', () => api(`/api/sessions/${sessionId}`, 'DELETE')); }
+  function disconnect(sessionId) { stopDialog('Disconnect session', 'A running foreground command or file operation may be interrupted.', 'Disconnect', {path: `/api/sessions/${sessionId}`, method: 'DELETE', about: ['this session may still be open'], gone: () => !state.sessions.some(item => item.id === sessionId)}); }
   function deleteProfile(profile) { confirmDialog('Delete ' + profile.name, 'Saved credentials and permissions for this machine will be removed.', 'Delete connection', () => api(`/api/profiles/${profile.id}`, 'DELETE')); }
   /** The one question about a fingerprint. Approving a request never asks it. */
   function showHostKey(details, retry, profile, account) {
@@ -715,22 +777,22 @@
           <li>Open <code>${escaped(location.origin)}/health</code> in a browser on the agent’s computer. If that page does not open, the agent cannot reach Hilait either.${location.hostname.endsWith('.ts.net')?' That computer needs Tailscale, signed in to your network.':''}</li>
           <li>Agents that run in the cloud need an address the internet can reach. If yours is different from this one, enter it here, and the message changes:</li></ul>
           <label>Address for this agent<input id="agent-address" type="url" autocomplete="off" spellcheck="false"></label></details></div>
-      ${state.agents.length?state.agents.map(a=>`<div class="setting-row" data-agent="${escaped(a.id)}"><strong>${escaped(a.name)} ${a.active?'':'· revoked'}</strong>${a.active?`<small data-agent-seen="${escaped(a.id)}">${seenText(a)}</small>`:''}<div class="actions"><button data-agent-action="permissions">Allowed connections</button><button data-agent-action="revoke">Revoke token</button><button class="danger" data-agent-action="delete">Delete agent access</button></div></div>`).join(''):'<p class="empty-message">No agent access configured.</p>'}`;
+      ${state.agents.length?state.agents.map(a=>`<div class="setting-row" data-agent="${escaped(a.id)}"><strong>${escaped(a.name)} ${a.active?'':'· revoked'}</strong>${a.active?`<small data-agent-seen="${escaped(a.id)}">${seenText(a)}</small>`:''}<div class="actions"><button data-agent-action="permissions">Allowed connections</button><button data-agent-action="revoke">Revoke token</button><button class="danger" data-stops data-agent-action="delete">Delete agent access</button></div></div>`).join(''):'<p class="empty-message">No agent access configured.</p>'}`;
     for(const old of kept){const row=[...box.querySelectorAll('[data-token-request]')].find(item=>item.dataset.tokenRequest===old.id);if(!row)continue;row.querySelector('[data-token-code]').value=old.code;row.querySelectorAll('.token-machine-choices input').forEach(input=>{input.checked=old.machines.includes(input.value);});if(old.focused)row.querySelector('[data-token-code]').focus();}
     box.querySelectorAll('[data-token-code]').forEach(input=>input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();input.closest('[data-token-request]').querySelector('[data-enrollment-action="approve"]').click();}});
     paintSetupMessage();
     box.onclick=e=>{
       const enrollment=e.target.closest('[data-enrollment-action]');
       if(enrollment){const row=enrollment.closest('[data-token-request]'),id=row.dataset.tokenRequest,kind=enrollment.dataset.enrollmentAction;
-        if(kind==='reject'){confirmDialog('Reject agent request','The agent will not receive a token or machine access.','Reject request',()=>api(`/api/agent-enrollment/${id}/reject`,'POST',{}),()=>settings('agents'));return;}
+        if(kind==='reject'){stopDialog('Reject agent request','The agent will not receive a token or machine access.','Reject request',{path:`/api/agent-enrollment/${id}/reject`,gone:()=>!state.tokenRequests.some(item=>item.id===id)},()=>settings('agents'));return;}
         const connection_ids=[...row.querySelectorAll('.token-machine-choices input:checked')].map(input=>input.value),field=row.querySelector('[data-token-code]'),code=field.value.replace(/\s/g,'');
         if(!/^\d{6}$/.test(code)){toast('Type the six-digit code your agent gave you.',true);field.focus();return;}
         action(()=>api(`/api/agent-enrollment/${id}/approve`,'POST',{connection_ids,code}),()=>{settingsTab('agents');toast('Approved. Now tell the agent to go on.');});return;}
       const button=e.target.closest('[data-agent-action]');if(!button)return;
       const id=button.closest('[data-agent]').dataset.agent,kind=button.dataset.agentAction;
       if(kind==='permissions')showPermissions(id);
-      if(kind==='revoke')confirmDialog('Revoke agent token','This also ends the agent’s active access.','Revoke token',()=>api(`/api/agents/${id}/revoke`,'POST',{}),()=>settings('agents'));
-      if(kind==='delete')confirmDialog('Delete agent access','The token and its permissions will be removed. Recorded logs remain.','Delete agent',()=>api(`/api/agents/${id}`,'DELETE'),()=>settings('agents'));
+      if(kind==='revoke')stopDialog('Revoke agent token','This also ends the agent’s active access.','Revoke token',{path:`/api/agents/${id}/revoke`,gone:()=>!state.agents.some(item=>item.id===id&&item.active)},()=>settings('agents'));
+      if(kind==='delete')stopDialog('Delete agent access','The token and its permissions will be removed. Recorded logs remain.','Delete agent access',{path:`/api/agents/${id}`,method:'DELETE',gone:()=>!state.agents.some(item=>item.id===id)},()=>settings('agents'));
     };
   }
   function settingsTab(tab) { $('#modal .settings-nav').querySelectorAll('button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');if(b.dataset.tab===tab)b.scrollIntoView({block:'nearest',inline:'nearest'});}); $('#settings-content').scrollTop=0; const box=$('#settings-content'); if(tab==='appearance'){appearanceSettings();}
@@ -742,7 +804,7 @@
       if(!agents.some(agent=>agent.id===authorizationFilters.agent))authorizationFilters.agent='';
       if(!machines.some(machine=>machine.id===authorizationFilters.machine))authorizationFilters.machine='';
       box.innerHTML=`<div class="actions"><button id="add-authorization" class="primary">＋ New authorization</button><button id="show-revocation-settings">Automatic revocation settings</button></div>
-        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Permanent until revoked':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><small>File tools: ${escaped(fileAccessDescription(a.file_access))}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button data-file-access="${escaped(a.id)}">Change file access</button><button class="danger" data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No authorizations match these filters.</p>`:'<p class="empty-message">No active authorizations.</p>'}`;
+        ${authorizations.length?`<div class="authorization-filters"><label>Agent<select id="authorization-agent-filter"><option value="">All agents</option>${agents.map(agent=>`<option value="${escaped(agent.id)}">${escaped(agent.name)}</option>`).join('')}</select></label><label>Machine<select id="authorization-machine-filter"><option value="">All machines</option>${machines.map(machine=>`<option value="${escaped(machine.id)}">${escaped(machine.name)}</option>`).join('')}</select></label><label>Account<select id="account-filter"><option value="">All accounts</option>${[...new Set(authorizations.map(a=>a.account))].map(n=>`<option>${escaped(n)}</option>`).join('')}</select></label></div><p class="authorization-filter-count" id="authorization-filter-count" role="status"></p><div id="authorization-list">${authorizations.map(a=>`<div class="setting-row authorization-row" data-account="${escaped(a.account)}" data-agent-id="${escaped(a.agent_id)}" data-machine-id="${escaped(a.profile_id)}"><strong>${escaped(state.agents.find(x=>x.id===a.agent_id)?.name||a.agent_id)} · ${escaped(a.connection)} · ${escaped((a.account||tierLabel(a.privilege)))}</strong><small>${a.permanent?'Permanent until revoked':'Expires '+new Date(a.expires_utc).toLocaleString()}</small><small>File tools: ${escaped(fileAccessDescription(a.file_access))}</small><div class="actions">${a.permanent?'':`<button data-extend="${escaped(a.id)}">Extend</button>`}<button data-file-access="${escaped(a.id)}">Change file access</button><button class="danger" data-stops data-revoke="${escaped(a.id)}">Revoke</button></div></div>`).join('')}</div><p class="empty-message hidden" id="authorization-filter-empty">No authorizations match these filters.</p>`:'<p class="empty-message">No active authorizations.</p>'}`;
       $('#add-authorization').onclick=authorizationDialog;
       $('#show-revocation-settings').onclick=()=>{settingsTab('review');$('#review-revocation-heading').scrollIntoView({block:'start'});};
       if(authorizations.length){
@@ -751,7 +813,7 @@
         const applyFilters=()=>{authorizationFilters.agent=agentFilter.value;authorizationFilters.machine=machineFilter.value;let visible=0;box.querySelectorAll('.authorization-row').forEach(row=>{const match=(!$('#account-filter').value||row.dataset.account===$('#account-filter').value)&&(!authorizationFilters.agent||row.dataset.agentId===authorizationFilters.agent)&&(!authorizationFilters.machine||row.dataset.machineId===authorizationFilters.machine);row.classList.toggle('hidden',!match);if(match)visible++;});$('#authorization-filter-count').textContent=`Showing ${visible} of ${authorizations.length} active authorizations`;$('#authorization-filter-empty').classList.toggle('hidden',visible!==0);};
         $('#account-filter').onchange=applyFilters;agentFilter.onchange=applyFilters;machineFilter.onchange=applyFilters;applyFilters();
       }
-      box.onclick=e=>{const button=e.target.closest('[data-extend],[data-file-access],[data-revoke]');if(!button)return;const id=button.dataset.extend||button.dataset.fileAccess||button.dataset.revoke;if(button.dataset.extend)extendAuthorizationDialog(id);else if(button.dataset.fileAccess)changeAuthorizationFileAccessDialog(id);else {const a=authorizations.find(x=>x.id===id);confirmDialog(`Revoke access to ${a.account} on ${a.connection}?`,`This ends ${state.agents.find(x=>x.id===a.agent_id)?.name}’s authorization and active access to ${a.account}. Other accounts keep their authorizations.`, 'Revoke access',()=>api(`/api/authorizations/${id}/revoke`,'POST',{}),()=>settings('authorizations'));}};
+      box.onclick=e=>{const button=e.target.closest('[data-extend],[data-file-access],[data-revoke]');if(!button)return;const id=button.dataset.extend||button.dataset.fileAccess||button.dataset.revoke;if(button.dataset.extend)extendAuthorizationDialog(id);else if(button.dataset.fileAccess)changeAuthorizationFileAccessDialog(id);else {const a=authorizations.find(x=>x.id===id);stopDialog(`Revoke access to ${a.account} on ${a.connection}?`,`This ends ${state.agents.find(x=>x.id===a.agent_id)?.name}’s authorization and active access to ${a.account}. Other accounts keep their authorizations.`, 'Revoke access',{path:`/api/authorizations/${id}/revoke`,gone:()=>!state.authorizations.some(item=>item.id===id)},()=>settings('authorizations'));}};
     }
     else if(tab==='secrets'){secretSettings(box);}
     else if(tab==='passkeys'){passkeySettings();}
@@ -766,7 +828,7 @@
   const day=value=>new Date(value).toLocaleDateString();
   function secretSettings(box){
     const names=(ids,items)=>ids.map(id=>items.find(item=>item.id===id)?.name).filter(Boolean);
-    box.innerHTML=`<h3 class="settings-heading">Secrets</h3><p class="setting-hint">Tokens, passwords and keys that an agent may use in a command that you approve. The agent never gets the value, and nobody can see it again here. Hilait also hides it in every terminal, file that an agent reads, and log.</p>
+    box.innerHTML=`<h3 class="settings-heading">Secrets</h3><p class="setting-hint">Tokens, passwords and keys that an agent may use in a command that you approve. Hilait hides the value in every terminal, file that an agent reads, and log, but a command can still give it away. Read each command before you approve it. Nobody can see the value again here.</p>
       <div class="actions secret-add"><button type="button" class="primary" id="add-secret">Add secret</button></div>
       ${state.secrets.map(item=>{const agents=names(item.agent_ids,state.agents.filter(agent=>agent.active)),machines=item.profile_ids?names(item.profile_ids,state.profiles):null,expired=item.expires&&item.expires<new Date().toISOString().slice(0,10);
         return `<div class="setting-row" data-secret="${escaped(item.id)}"><strong class="secret-name">${escaped(item.name)}</strong><p>${escaped(item.service)}${item.account?` · ${escaped(item.account)}`:''}</p>${item.description?`<p>${escaped(item.description)}</p>`:''}
@@ -1203,7 +1265,7 @@
 
   function secretApprovals(approvals){
     openModal(head('Secrets approved for this connection','Each approval covers exactly this command, and ends when the connection closes.')+approvals.map(item=>`<div class="setting-row" data-approval="${escaped(item.id)}"><strong class="secret-name">${escaped(item.secrets.map(secret=>secret.name).join(', '))}</strong><div class="code">${escaped(item.command)}</div><div class="actions"><button type="button" class="danger">Revoke</button></div></div>`).join(''),true);
-    for(const row of document.querySelectorAll('[data-approval]'))row.querySelector('button').onclick=()=>action(()=>api(`/api/secret-approvals/${row.dataset.approval}/revoke`,'POST',{}),()=>{const left=state.secretApprovals.filter(item=>item.session===selectedSession);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');});
+    for(const row of document.querySelectorAll('[data-approval]'))stopButton(row.querySelector('button'),{path:`/api/secret-approvals/${row.dataset.approval}/revoke`,gone:()=>!state.secretApprovals.some(item=>item.id===row.dataset.approval),finish:async()=>{await refresh().catch(()=>{});const left=state.secretApprovals.filter(item=>item.session===selectedSession&&item.id!==row.dataset.approval);if(left.length)secretApprovals(left);else closeModal();toast('Approval revoked');}});
   }
   // ---- Live reviews: "Review all pending" runs on the server and reports each step to every open page ----
   let reviewJob=null,reviewDetail='',reviewTimer=null;
@@ -1534,7 +1596,8 @@
 
   // ---- The connection to Hilait. Only an answer counts: on a phone that was asleep, a dead socket still looks open. ----
   const ANSWER_WITHIN = 4000, ASK_EVERY = 4000, TRY_EVERY = 1500;
-  const SENDS = ['.primary', '.danger', '[type="submit"]', '.agent-strip button', '#sudo-password', '#terminal-close', '.new-session', '.waiting-request'].map(part => `${part}:not(:disabled):not(.update-overlay *)`).join(',');
+  // What sends something is off without a connection. What takes access away never is: [data-stops] and Disconnect.
+  const SENDS = ['.primary', '.danger', '[type="submit"]', '.agent-strip button', '#sudo-password', '.new-session', '.waiting-request'].map(part => `${part}:not(:disabled):not([data-stops]):not(.update-overlay *)`).join(',');
   let offline = false, heartbeat = null;
   function switchOff() { document.querySelectorAll(SENDS).forEach(button => { button.disabled = true; button.dataset.offline = ''; }); }
   const buttonsWhileOffline = new MutationObserver(switchOff);
@@ -1604,7 +1667,7 @@
   async function showSignIn(message=''){
     clearTimeout(heartbeat);const old=eventsSocket;eventsSocket=null;old?.close();
     // A form that is open comes back after the sign-in, without what is secret in it.
-    if(!logsPage){$('#modal-backdrop').classList.add('signed-out');$('#modal').querySelectorAll('input[type="password"],.masked,input[type="file"]').forEach(box=>{box.value='';});}
+    if(!logsPage){$('#modal-backdrop').classList.add('signed-out');window.HilaitReveal.empty($('#modal'));}
     let mode=null;try{mode=await rawApi('/api/auth/mode');}catch(error){
       if(error.offline){if(!shownPage())showPage('login');$('#passkey-login').classList.add('hidden');setOffline(true);heartbeat=setTimeout(()=>showSignIn(message),TRY_EVERY);return;}
       message=error.message;}
@@ -1646,7 +1709,7 @@
       catch(error){$('#setup-error').textContent=error.message;button.disabled=false;}};
   }
   $('#back-to-list').onclick=()=>{selectedSession=null;render();};
-  $('#sign-out').onclick=async()=>{try{await rawApi('/api/auth/logout','POST',{});}catch{}sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
+  $('#sign-out').onclick=async()=>{window.HilaitReveal.empty(document);await Promise.race([rawApi('/api/auth/logout','POST',{},true).catch(()=>{}),new Promise(done=>setTimeout(done,2000))]);sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
   $('#new-profile').onclick=()=>profileDialog();$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=()=>profileDialog();$('#open-settings').onclick=()=>settings();$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#welcome-restore').onclick=()=>settings('backup');
   $('#search-profiles').oninput=()=>state&&renderMachines();
   $('#terminal-close').onclick=()=>selectedSession&&disconnect(selectedSession);

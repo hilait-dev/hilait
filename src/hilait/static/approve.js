@@ -3,7 +3,7 @@
 (() => {
   'use strict';
   const $ = selector => document.querySelector(selector);
-  const {waiting, show, add, target} = window.HilaitRequests;
+  const {waiting, show, add, write, target} = window.HilaitRequests;
   const parts = location.pathname.split('/');
   const id = parts.at(-1), kind = parts.length === 3 ? 'access' : parts[2];
   const CHECK_EVERY = 3000, ANSWER_WITHIN = 4000, DECIDE_WITHIN = 90000;
@@ -171,7 +171,7 @@
     if (!more) return;
     try {
       const next = waiting(await rawApi('/api/state')).find(other => other.id !== id);
-      if (next) { link('Next request: ' + next.short, next.url); if (!watch) first.remove(); }
+      if (next) { write(link('Next request: ', next.url, 'next'), next.short); if (!watch) first.remove(); }
     } catch { /* the buttons that are there still work */ }
   }
 

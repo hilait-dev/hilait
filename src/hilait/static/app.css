@@ -100,8 +100,10 @@ a { color: var(--accent); }
 .welcome p { max-width: 430px; margin: 0; color: var(--muted); font-size: 14px; }
 .welcome button { margin-top: 26px; }
 .session-view { display: flex; flex-direction: column; gap: 10px; height: 100%; }
-.agent-strip { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: var(--accent-soft); border: 1px solid var(--line); border-radius: var(--radius); }
+.agent-strip { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; background: var(--accent-soft); border: 1px solid var(--line); border-radius: var(--radius); }
 .agent-strip .actions { display: flex; gap: 6px; margin: 0; }
+.agent-strip > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.agent-strip > .form-error { flex: 1 0 100%; font-size: 14px; }
 .agent-strip button { min-height: 32px; padding: 5px 9px; }
 .terminal-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 0 2px; }
 .terminal-top > .terminal-title { flex: 1; min-width: 0; }
@@ -208,6 +210,8 @@ body.modal-open { overflow: hidden; }
 .connect-form .setting-hint { margin: -7px 0 0; }
 .elevated-confirm { align-items: flex-start; padding: 12px; color: var(--text); background: var(--danger-soft); border: 1px solid var(--danger); border-radius: var(--radius); }
 .elevated-confirm input { margin-top: 2px; }
+.form-error:empty { display: none; }
+.actions + .form-error { margin-top: 8px; }
 .form-error { margin: 0; color: var(--danger) !important; font-size: 13px; }
 .confirm-copy { margin: 0; }
 .context-menu { position: fixed; z-index: var(--z-menu); min-width: 190px; padding: 5px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); }
@@ -366,7 +370,8 @@ body.modal-open { overflow: hidden; }
   .terminal-top { align-items: flex-start; flex-wrap: wrap; }
   .terminal-top .toolbar { width: 100%; }
   .terminal-top .toolbar button { flex: 1; }
-  .agent-strip { align-items: flex-start; flex-wrap: wrap; }
+  .agent-strip { align-items: flex-start; }
+  .agent-strip > span { flex-basis: 100%; }
   .agent-strip .actions { width: 100%; justify-content: flex-start; }
   .modal .actions button { flex: 1 1 auto; }
 }
@@ -442,7 +447,8 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 #waiting-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
 .waiting-request { display: grid; gap: 2px; width: 100%; height: auto; min-height: var(--control); padding: 12px; text-align: left; white-space: normal; overflow-wrap: anywhere; color: var(--text); background: var(--warning-soft); border-color: var(--warning); border-radius: var(--radius-lg); }
 .waiting-request:hover { background: var(--warning-soft); border-color: var(--text); }
-.waiting-request strong { font-size: 14px; font-weight: 650; }
+.waiting-request strong { font-size: 14px; font-weight: 400; }
+.waiting-request bdi { color: var(--accent); font-weight: 650; }
 .waiting-request small { color: var(--muted); font-size: 13px; font-weight: 400; }
 .waiting-count { min-width: 20px; padding: 0 5px; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: var(--radius-sm); font-size: 13px; font-weight: 650; line-height: 20px; }
 .machine small.machine-problem, .modal .machine-problem { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }

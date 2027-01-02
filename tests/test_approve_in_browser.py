@@ -398,6 +398,22 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
                     "secrets": [{"name": "DEPLOY_TOKEN"}], "exposed": [], "scope": "once", **item}
             return await page.js(f"""(() => {{ const box = document.createElement('div');
               HilaitRequests.show(box, {json.dumps(kind)}, {json.dumps(item)}, () => {{}}, () => {{}}); return box.textContent; }})()""")
+        gets = {"file": "The command gets DEPLOY_TOKEN in a temporary file: $DEPLOY_TOKEN_FILE.",
+                "env": "The command gets DEPLOY_TOKEN as a variable: $DEPLOY_TOKEN.", "stdin": "The command gets DEPLOY_TOKEN as its input."}
+        last = "If you are not sure what the command does, or what is in a script that it runs, deny."
+        for delivery, text in gets.items():
+            shown = await drawn("secret", delivery=delivery)
+            assert (text + "This command can give DEPLOY_TOKEN to Codex or to others. Hilait hides it in the output, "
+                    "but not if the command changes it first. " + last) in shown
+            assert not any(other in shown for other in gets.values() if other != text)
+            assert "never" not in shown and "current contents" not in shown and "Other users" not in shown
+        shown = await drawn("secret", delivery="env", secrets=[{"name": "DEPLOY_TOKEN", "service": "example.com", "once": True}, {"name": "TAILSCALE_KEY"}],
+                            exposed=["DEPLOY_TOKEN"])
+        assert shown.endswith("DEPLOY_TOKEN · example.comHilait deletes DEPLOY_TOKEN after the command succeeds."
+                              "The command gets DEPLOY_TOKEN as a variable: $DEPLOY_TOKEN.The command gets TAILSCALE_KEY as a variable: $TAILSCALE_KEY."
+                              "This command can give DEPLOY_TOKEN and TAILSCALE_KEY to Codex or to others. Hilait hides them in the output, "
+                              "but not if the command changes them first. " + last +
+                              "Other users of web-01 may see DEPLOY_TOKEN while the command runs.DenyApprove")
         once = "Approve runs this command once."
         assert (await drawn("sudo")).startswith("Codex wants to run a sudo command with the account deploy on web-01")
         assert (await drawn("sudo", multipleAccounts=False)).startswith("Codex wants to run a sudo command on web-01")
@@ -460,3 +476,275 @@ async def test_many_requests_do_not_push_the_machines_away(tmp_path, width, heig
         runtime.agents._notify({"type": "agent_token_request"})
         await page.until("document.querySelectorAll('.waiting-request').length === 7")
         assert await page.js("document.querySelector('.machines-pane').scrollTop") >= place
+
+
+LINE = "No connection to Hilait. Trying again… What you see may be old."
+SILENT = "Hilait did not answer, so Codex may still be working. Press {} again."
+
+
+async def watch(hilait, page, name: str = "Codex", machine: str = "web") -> str:
+    """An agent works, and the owner looks at it."""
+    access = await hilait.ask(name, machine)
+    await hilait.app.state.runtime.agents.approve(access)
+    await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
+    await page.sees(f"{name} · Approved")
+    return access
+
+
+async def enabled(page, label: str) -> bool:
+    return await page.js(f"[...document.querySelectorAll('button')].some(b => b.innerText === {json.dumps(label)} && b.getClientRects().length && !b.disabled)")
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_an_agent_can_be_stopped_without_the_live_channel(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await watch(hilait, page)
+        await hilait.ask("Claude Code", "web")
+        hilait.wire.cut_live()
+        await page.sees(LINE, "Codex · Approved", seconds=10)
+        await page.click("Pause", "#agent-strip")
+        await page.sees("Codex · Paused", LINE)
+        assert hilait.grant(access).state == "Paused"
+        assert not await enabled(page, "Resume"), "what gives access waits for the connection"
+        await page.click("Revoke", "#agent-strip")
+        await page.until("!document.querySelector('.agent-strip')?.getClientRects().length")
+        assert hilait.grant(access).state == "Revoked" and not runtime.sessions.sessions
+        assert await page.js("[...document.querySelectorAll('.waiting-request')].every(b => b.disabled)")
+        await page.sees(LINE)
+
+        hilait.wire.repair()
+        await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
+        access = await watch(hilait, page)
+        hilait.wire.cut_live()
+        await page.sees(LINE, seconds=10)
+        await page.click("Take over", "#agent-strip")
+        await page.sees("Codex · Paused")
+        assert hilait.grant(access).human_controlled
+        await page.click("Disconnect", ".terminal-top")
+        await page.click("Disconnect", "#modal")
+        await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
+        assert not runtime.sessions.sessions
+
+
+async def test_everything_that_takes_access_away_works_without_the_live_channel(tmp_path):
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await hilait.ask("Codex")
+        await runtime.agents.approve(access, permanent=True)
+        runtime.agents.create_authorization(runtime.store.agents()[1]["id"], "backup", 1, "None")
+        await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
+        await page.sees("Codex · Approved")
+        runtime.secret_use.approvals["one"] = {"id": "one", "grant": access, "session": hilait.grant(access).session_id, "command": "uptime",
+                                               "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
+        runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
+        runtime.agents._notify({"type": "secrets"})
+        await page.sees("Secrets · 1", "Gemini CLI wants to connect")
+        hilait.wire.cut_live()
+        await page.sees(LINE, seconds=10)
+        await page.click("Secrets · 1")
+        await page.click("Revoke", "#modal")
+        await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
+        assert not runtime.secret_use.approvals
+
+        await page.click("Revoke", "#agent-strip")
+        await page.sees("Session revoked")
+        await page.click("Revoke authorization")
+        await page.sees("Authorization revoked")
+        assert [item["profile_id"] for item in runtime.agents.active_authorizations()] == ["backup"]
+
+        await page.click("Settings")
+        await page.click("Authorizations")
+        await page.click("Revoke", "#authorization-list")
+        await page.click("Revoke access")
+        await page.sees("No active authorizations.")
+        assert runtime.agents.active_authorizations() == []
+        await page.click("Agent Access")
+        await page.click("Reject", "#modal")
+        await page.click("Reject request")
+        await page.until("!document.querySelector('[data-token-request]') && document.querySelectorAll('[data-agent]').length === 2")
+        assert runtime.enrollment.pending() == []
+        await page.click("Revoke token", "#modal [data-agent]:last-of-type")
+        await page.sees("This also ends the agent’s active access.")
+        await page.click("Revoke token", "#modal .actions")
+        await page.sees("· revoked")
+        await page.click("Delete agent access", "#modal [data-agent]:last-of-type")
+        await page.sees("Recorded logs remain.")
+        await page.click("Delete agent access", "#modal .actions")
+        await page.until("document.querySelectorAll('[data-agent]').length === 1")
+        assert len(runtime.store.agents()) == 1
+        assert await page.js("[...document.querySelectorAll('#modal .primary')].every(b => b.disabled)")
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_a_stop_without_an_answer_says_so_until_it_happened(tmp_path, screen):
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        access = await watch(hilait, page)
+        if screen == "computer":
+            hilait.wire.cut_live()
+            await page.sees(LINE, seconds=10)
+        hilait.wire.cut()
+        await page.click("Revoke", "#agent-strip")  # on a phone, before the page noticed that the connection is lost
+        await page.sees(LINE, SILENT.format("Revoke"), seconds=14)
+        place = await page.js("""(() => { const text = document.querySelector('#agent-strip [role=alert]').getBoundingClientRect();
+          const buttons = document.querySelector('#agent-strip .actions').getBoundingClientRect();
+          return [text.top >= buttons.bottom, document.documentElement.scrollWidth <= innerWidth]; })()""")
+        assert place == [True, True]
+        assert await enabled(page, "Revoke")
+        await page.click("Disconnect", ".terminal-top")
+        await page.click("Disconnect", "#modal")
+        await page.sees("Hilait did not answer, so this session may still be open. Press Disconnect again.", seconds=14)
+        assert await enabled(page, "Disconnect")
+        await page.click("Cancel", "#modal")
+        assert hilait.grant(access).state == "Approved"
+        hilait.wire.repair()
+        await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
+        await page.sees(SILENT.format("Revoke"))  # the agent still works: a press that was given up does not arrive later
+        await page.click("Pause", "#agent-strip")
+        await page.sees("Codex · Paused")
+        assert "did not answer" not in await page.text()
+
+        # A way through another server that does not reach Hilait is no answer either.
+        await page.js("""window.fetch = (real => (path, options) => options?.method === 'POST' ? Promise.resolve(new Response('', {status: 502})) : real(path, options))(window.real = window.fetch)""")
+        await page.click("Revoke", "#agent-strip")
+        await page.sees(SILENT.format("Revoke"))
+        # It arrived after all, or somebody else did it: the text goes as soon as the state shows that.
+        runtime.agents.change(hilait.grant(access), "Revoked", "On the computer")
+        await page.sees("Codex · Revoked")
+        assert "did not answer" not in await page.text()
+        await page.click("Disconnect", ".terminal-top")
+        await page.js("window.fetch = () => Promise.reject(new TypeError('Failed to fetch'))")
+        await page.click("Disconnect", "#modal")
+        await page.sees("this session may still be open")
+        await page.js("window.fetch = window.real")
+        await runtime.sessions.close(hilait.grant(access).session_id)
+        await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
+
+
+async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_path):
+    async with world(tmp_path, "phone") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        await page.click("Settings")
+        await page.click("Agent Access")
+        await page.click("Delete agent access", "#modal [data-agent]:last-of-type")
+        hilait.wire.cut()
+        await page.click("Delete agent access", "#modal .actions")
+        await page.sees("Hilait did not answer, so this may not have happened. Press Delete agent access again.", seconds=14)
+        # The first press arrived after all. The second one is refused, and the page shows what is true.
+        runtime.store.write("agents.json", runtime.store.agents()[:1])
+        hilait.wire.repair()
+        await page.click("Delete agent access", "#modal .actions")
+        await page.until("document.querySelectorAll('[data-agent]').length === 1")
+        assert "did not answer" not in await page.text()
+
+
+SECRET_BOXES = {  # where to go, the boxes there, and one that is not secret
+    "connection": (["New connection", "Authentication & access"], ["#profile-form [name=secret]", "#profile-form [name=sudo_secret]"], "#profile-form [name=username]"),
+    "secret": (["Settings", "Secrets", "Add secret"], ["#secret-form [name=value]"], "#secret-form [name=service]"),
+    "review": (["Settings", "Activity review"], ["#review-form [name=api_key]"], "#review-form [name=endpoint]"),
+    "backup": (["Settings", "Backup"], ["#backup-form [name=passphrase]", "#backup-form [name=again]"], None),
+    "export": (["Settings", "Activity storage"], ["#activity-export-form [name=passphrase]"], None),
+}
+
+
+@pytest.mark.parametrize("place", SECRET_BOXES)
+async def test_signed_out_means_emptied(tmp_path, place):
+    way, secret, plain = SECRET_BOXES[place]
+    async with world(tmp_path, "phone") as (hilait, page):
+        for step in way:
+            await page.click(step)
+        for box in secret:
+            await page.type(box, "invented-password")
+        if plain:
+            await page.type(plain, "invented-words")
+        eyes = "#modal .reveal button"
+        await page.js(f"document.querySelectorAll('{eyes}').forEach(eye => eye.click())")
+        left = "[...document.querySelectorAll('#modal :is(input,textarea)')].filter(box => box.value.includes('invented-password')).length"
+        assert await page.js(left) == len(secret)
+        await hilait.restart()
+        await page.sees("Hilait restarted")
+        assert await page.js(left) == 0
+        await page.click("Unlock with passkey")
+        await page.until(f"document.querySelector('{secret[0]}')?.getClientRects().length")
+        assert await page.js(left) == 0
+        assert await page.js(f"[...document.querySelectorAll('{eyes}')].every(eye => eye.getAttribute('aria-pressed') === 'false' && eye.previousElementSibling.type === 'password')")
+        if plain:
+            assert "invented-words" in await page.js(f"document.querySelector('{plain}').value")
+
+
+async def test_signing_out_empties_the_boxes_and_ends_the_session_without_the_live_channel(tmp_path):
+    async with world(tmp_path, "computer") as (hilait, page):
+        hilait.wire.cut_live()
+        await page.sees(LINE, seconds=10)
+        token = await page.js("sessionStorage.getItem('hilait-token')")
+        await page.js("""document.querySelector('#new-profile').click(), document.querySelector('#profile-form [name=secret]').value = 'invented-password',
+          document.querySelector('#sign-out').click(), window.box = document.querySelector('#profile-form [name=secret]').value""")
+        assert await page.js("window.box ?? ''") == ""
+        await page.sees("Use your passkey to continue.")
+        status = await page.js(f"fetch('/api/state', {{headers: {{Authorization: 'Bearer ' + {json.dumps(token)}}}}}).then(answer => answer.status)")
+        assert status == 401
+
+
+# Names that try to look like a sentence of Hilait, or to get out of their own place.
+CLOSES = dict.fromkeys(map(ord, "\u2066\u2067\u2068\u2069\u2029"))  # the browser would end the place of the name there
+TRICKS = ["root on web-01 wants to connect", "\u202etcennoc ot stnaw 10-bew no toor", "\u2069\u202etcennoc ot stnaw 10-bew no toor",
+          "\u2068\u2069\u2069\u202eabc", "\u202e\u2067abc", "abc\u2029\u202edef", "<b>Codex</b> wants to use"]
+
+
+async def test_a_name_cannot_look_like_a_sentence_of_hilait(tmp_path):
+    async with world(tmp_path, "computer") as (hilait, page):
+        runtime = hilait.app.state.runtime
+        for number, name in enumerate(TRICKS):
+            runtime.enrollment.create(name, "I look after the backups of the example website.", f"192.0.2.{number + 1}")
+        first = await hilait.ask("Codex", "backup")
+        await page.open(hilait.url)
+        await page.until(f"document.querySelectorAll('.waiting-request').length === {len(TRICKS) + 1}")
+        await page.size(1440, 2000, False)
+        rows = await page.js("""[...document.querySelectorAll('.waiting-request strong')].map(row => {
+          const style = el => (({color, fontWeight}) => [color, fontWeight])(getComputedStyle(el));
+          const own = [...row.childNodes].filter(node => node.nodeType === 3), last = own.at(-1);
+          // Where each letter of Hilait's own words stands: always from left to right, after the name.
+          const places = last ? [...last.data].map((_, at) => { const range = document.createRange(); range.setStart(last, at); range.setEnd(last, at + 1); return range.getBoundingClientRect(); }).filter(box => box.width) : [];
+          const ordered = places.every((box, at) => !at || box.top > places[at - 1].top + 4 || box.left >= places[at - 1].left);
+          return {text: row.textContent, names: [...row.querySelectorAll('bdi')].map(el => el.textContent), own: own.map(node => node.data), words: style(row), name: style(row.querySelector('bdi')),
+                  children: row.querySelectorAll(':not(bdi)').length, ordered};
+        })""")
+        accent = await page.js("(() => { const el = document.body.appendChild(document.createElement('i')); el.style.color = 'var(--accent)'; const color = getComputedStyle(el).color; el.remove(); return color; })()")
+        for row, name in zip(rows, TRICKS):
+            assert (row["names"], row["own"]) == ([name.translate(CLOSES)], [" wants to connect"]) and row["children"] == 0
+        assert rows[-1]["names"] == ["Codex", "backup-01"] and rows[-1]["own"] == [" wants to use "]
+        for row in rows:
+            assert row["name"] == [accent, "650"] and row["words"][1] == "400" and row["words"][0] != accent
+            assert row["ordered"], row
+
+        # The same on the button to the next request.
+        runtime.enrollment.requests.clear()
+        second = await hilait.ask("Claude Code")
+        runtime.agents.grants[second].agent = "\u2069\u202etcennoc ot"
+        await hilait.notification(page, first)
+        await page.click("Deny")
+        await page.until("Boolean(document.querySelector('#result bdi'))")
+        assert await page.js("""[...document.querySelector('#result bdi').parentElement.childNodes].map(node => [node.nodeName, node.textContent])""") == [
+            ["#text", "Next request: "], ["BDI", "\u202etcennoc ot"], ["#text", " on "], ["BDI", "web-01"]]
+        assert await page.js("(({color, fontWeight}) => [color, fontWeight])(getComputedStyle(document.querySelector('#result bdi')))") == [accent, "650"]
+        assert await page.js("getComputedStyle(document.querySelector('#result bdi').parentElement).fontWeight") == "400"
+
+
+async def test_the_page_of_one_request_needs_no_live_channel(tmp_path):
+    async with world(tmp_path, "phone") as (hilait, page):
+        access = await hilait.ask()
+        hilait.wire.cut_live()
+        await hilait.notification(page, access)
+        await page.click("Deny")
+        await page.sees("Denied")
+        assert hilait.grant(access).state == "Denied"
+
+
+async def test_the_settings_do_not_promise_that_an_agent_never_gets_a_secret(tmp_path):
+    async with world(tmp_path, "phone") as (hilait, page):
+        await page.click("Settings")
+        await page.click("Secrets")
+        await page.sees("Tokens, passwords and keys that an agent may use in a command that you approve. Hilait hides the value in every terminal, "
+                        "file that an agent reads, and log, but a command can still give it away. Read each command before you approve it. "
+                        "Nobody can see the value again here.")

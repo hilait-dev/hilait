@@ -26,6 +26,7 @@ LONG_AGENT = "Nightly maintenance agent of the example website for backups and c
 COMMAND = "systemctl reload nginx"
 LONG_COMMAND = ("for site in /srv/sites/*/; do tar --create --gzip --file \"/srv/backup/$(basename \"$site\").tar.gz\" --exclude=cache "
                 "--exclude=node_modules \"$site\" || exit 1; done\n") * 6
+TRICK = "\u202etcennoc ot stnaw 10-bew no toor"  # reads as "root on web-01 wants to connect"
 OTHER = "SHA256:Ex4mpleEx4mpleEx4mpleEx4mpleEx4mpleEx4mple0"
 
 
@@ -158,8 +159,9 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             sudo, sudo_id = await job(hilait, "Codex", "request_sudo", "sudo", access=working, command=COMMAND,
                                       reason="The corrected configuration is only used after a reload.")
             secret, secret_id = await job(hilait, "Claude Code", "use_secret", "secret", access=other, secrets=["DEPLOY_TOKEN"],
-                                          command="./deploy.sh --site example.com --token \"$DEPLOY_TOKEN\"",
-                                          purpose="Publish the corrected website. The script needs the token to sign in.")
+                                          command="/srv/app/update.sh --token-file \"$DEPLOY_TOKEN_FILE\"",
+                                          purpose="Get the corrected version of the website.")
+            runtime.enrollment.create(TRICK, "I look after the certificates of the example website.", "192.0.2.8")
             runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
             await page.open(hilait.url)
             await page.sees("Gemini CLI wants to connect")
@@ -173,11 +175,27 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.until("Boolean(document.querySelector('#terminal .xterm'))")
             await asyncio.sleep(1)
             await take("terminal-with-waiting")
+            if not only or only & {"stop-without-live-channel", "stop-no-answer", "disconnect-no-answer"}:
+                hilait.wire.cut_live()
+                await page.sees("No connection to Hilait.")
+                await take("stop-without-live-channel")
+                hilait.wire.cut()
+                await page.click("Revoke", "#agent-strip")
+                await page.sees("Press Revoke again.")
+                await take("stop-no-answer")
+                await page.click("Disconnect", ".terminal-top")
+                await page.click("Disconnect", "#modal")
+                await page.sees("Press Disconnect again.")
+                await take("disconnect-no-answer")
+                hilait.wire.repair()
             await page.open(hilait.url)
             await page.sees("Gemini CLI wants to connect")
             await page.click("Gemini CLI wants to connect", "#waiting")
             await page.sees("I look after the backups")
             await take("new-agent")
+            await page.click("Secrets", "#modal")
+            await page.sees("Read each command before you approve it.")
+            await take("settings-secrets")
 
             # ---- One request ----
             await show(first)
@@ -196,6 +214,14 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.click("Deny")
             await page.sees("Denied", "Next request")
             await take("denied-secret")
+            await asyncio.gather(secret, return_exceptions=True)
+            secret, secret_id = await job(hilait, "Claude Code", "use_secret", "secret", access=other, secrets=["DEPLOY_TOKEN", "TAILSCALE_KEY"],
+                                          delivery="env", command="deploy --token \"$DEPLOY_TOKEN\" --key \"$TAILSCALE_KEY\" --site example.com",
+                                          purpose="Get the corrected version of the website.")
+            await show(secret_id, "secret/")
+            await take("approve-secret-two")
+            await page.click("Deny")
+            await page.sees("Denied")
             await asyncio.gather(secret, return_exceptions=True)
             await hilait.agent("Claude Code", "release_access", access=other)
             await show(first)

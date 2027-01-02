@@ -5,18 +5,31 @@
   const name = value => ({name: String(value ?? '')});
   const target = item => item.multipleAccounts ? ['the account ', name(item.account), ' on ', name(item.connection)] : [name(item.connection)];
   const plain = parts => parts.map(part => part.name ?? part).join('');
+  /** "A", "A and B", "A, B and C": one part for each name. */
+  const list = (names, last = ', ') => names.flatMap((text, at) => [...(at ? [at === names.length - 1 ? last : ', '] : []), name(text)]);
+  /** Write a sentence. Each name stands in a place of its own, so that it cannot look like words of Hilait or move them.
+   *  The browser ends that place at a character in the name that closes an isolate or a paragraph, so those are left out. */
+  function write(el, parts) {
+    for (const part of parts) {
+      if (part.name === undefined) { el.append(part); continue; }
+      const own = document.createElement('bdi');
+      own.textContent = part.name.replace(/[\u0000-\u001f\u0085\u2028\u2029\u2066-\u2069]/g, '');
+      el.append(own);
+    }
+    return el;
+  }
   function sentence(kind, item) {
     if (kind === 'agent') return [name(item.name), ' wants to connect'];
     if (kind === 'access') return [name(item.agent), ' wants to use ', ...target(item)];
     const on = item.multipleAccounts ? 'with ' : 'on ';
     if (kind === 'sudo') return [name(item.agent), ' wants to run a sudo command ', on, ...target(item)];
-    return [name(item.agent), ' wants to use ', name(item.secrets.map(secret => secret.name).join(', ')),
+    return [name(item.agent), ' wants to use ', ...list(item.secrets.map(secret => secret.name)),
       !item.sudo ? ' ' + on : item.multipleAccounts ? ' with sudo and ' : ' with sudo on ', ...target(item)];
   }
   /** Everything that waits for the owner, the oldest first. */
   function waiting(state) {
-    const entry = (kind, id, since, item, url) => ({kind, id, since: since || '', url, text: plain(sentence(kind, item)),
-      short: kind === 'agent' ? item.name : `${item.agent} on ${item.connection}`});
+    const entry = (kind, id, since, item, url) => ({kind, id, since: since || '', url, parts: sentence(kind, item),
+      short: kind === 'agent' ? [name(item.name)] : [name(item.agent), ' on ', name(item.connection)]});
     return [
       ...state.grants.filter(item => item.state === 'Pending').map(item => entry('access', item.access, item.requestedUtc, item, '/approve/' + item.access)),
       ...state.sudoRequests.map(item => entry('sudo', item.id, item.requestedUtc, item, '/approve/sudo/' + item.id)),
@@ -76,8 +89,12 @@
       if (service) add(body, 'small', secret.name + ' · ' + service);
       if (secret.once) add(body, 'p', 'Hilait deletes ' + secret.name + ' after the command succeeds.', 'caution');
     }
-    add(body, 'small', item.agent + ' never sees the secret itself. It sees the result of the command. ' +
-      'If this runs a script, you approve its current contents.');
+    const names = item.secrets.map(secret => secret.name), one = names.length === 1;
+    for (const secret of names) add(body, 'small', `The command gets ${secret} ` + {file: `in a temporary file: $${secret}_FILE.`,
+      env: `as a variable: $${secret}.`, stdin: 'as its input.'}[item.delivery]);
+    write(add(body, 'p', '', 'caution'), ['This command can give ', ...list(names, ' and '), ' to ', name(item.agent),
+      ` or to others. Hilait hides ${one ? 'it' : 'them'} in the output, but not if the command changes ${one ? 'it' : 'them'} first. ` +
+      'If you are not sure what the command does, or what is in a script that it runs, deny.']);
     if (item.exposed.length) add(body, 'p', 'Other users of ' + item.connection + ' may see ' + item.exposed.join(', ') +
       ' while the command runs.', 'caution');
     if (!item.secrets.some(secret => secret.once)) choices(body, [['once','This once'],
@@ -90,8 +107,7 @@
     const panel = add(container, 'section', '', 'decision');
     const body = add(panel, 'div', '', 'decision-body');
     body.tabIndex = 0;
-    const title = add(body, 'h1');
-    for (const part of sentence(kind, item)) if (part.name === undefined) title.append(part); else add(title, 'bdi', part.name);
+    write(add(body, 'h1'), sentence(kind, item));
     const dismiss = add(body, 'button', '×', 'dismiss');
     dismiss.setAttribute('aria-label', 'Close');
     dismiss.onclick = close;
@@ -122,5 +138,5 @@
     update();
     return update;
   }
-  window.HilaitRequests = {waiting, asked, show, add, target: item => plain(target(item))};
+  window.HilaitRequests = {waiting, asked, show, add, write, name, plain, target: item => plain(target(item))};
 })();

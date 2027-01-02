@@ -10,7 +10,7 @@
 .decision-body > * { flex:none; margin:0; }
 .decision-body:focus-visible { outline:2px solid var(--focus); outline-offset:-3px; }
 .decision h1 { font-size:22px; font-weight:650; line-height:1.28; letter-spacing:-.028em; }
-.decision bdi { color:var(--accent); }
+.decision h1 bdi { color:var(--accent); }
 .decision p { white-space:pre-wrap; font-size:15px; color:var(--text); line-height:1.48; unicode-bidi:plaintext; }
 .decision small, .decision strong { font-size:13px; color:var(--muted); line-height:1.5; }
 .decision code { display:block; border:1px solid var(--line); padding:12px; border-radius:8px; margin-top:4px;

@@ -73,7 +73,7 @@ src/hilait/
   setup_scripts.py Setup scripts for generated keys (POSIX sh / PowerShell: new or existing account, sudo choice) and sha512_crypt
   sessions.py      SSH sessions (Paramiko PTY), host-key trust policy, output buffer, screen snapshots
   groups.py        Groups that sort the connection list (one per connection); no effect on access
-  saved_secrets.py Secrets that agents may use but never get: rules, who may ask, values only through payload() and backups
+  saved_secrets.py Secrets that agents may use in approved commands: rules, who may ask, values only through payload() and backups
   secret_use.py    Requests and approvals to run one exact command with secrets (memory only)
   remote_exec.py   Commands beside the terminal: managed sudo, and the script that hands values to a command
   hiding.py        Removes saved values, and their usual encodings, from output, answers and records
@@ -101,7 +101,8 @@ src/hilait/
     qr-entry.js    Source for vendor/qr.js (qrcode-generator); exposes window.HilaitQR(text, label), an SVG drawn in the browser
     terminal.css   Terminal pane styling
     passkey.js     Shared WebAuthn helper: maps approval API calls to step-up actions, runs navigator.credentials
-    reveal.js      Eye button for every password box on both pages (a MutationObserver finds new ones); shows typed text only
+    reveal.js      Eye button for every password box on both pages (a MutationObserver finds new ones); shows typed text only.
+                   `HilaitReveal.empty()` empties every box for something secret, shown or not
     approve.html/.js/.css  The page of one request (/approve/…), from a notification or the waiting list
     decision.js/.css  The sentences of requests, the waiting list, and how one request is drawn
     vendor/        Built xterm.js + xterm.css and qr.js (committed; rebuilt with `npm run build`)
@@ -762,9 +763,18 @@ model.
   once when it becomes visible, because on a phone that was asleep a dead socket still looks open. Without an answer within 4 s it shows
   `#connection-lost`, switches off the buttons in `SENDS`, and tries again. `--offline` on the body is the height of that line; anything
   that fills the window must subtract it. Nothing that changes something is sent while offline, or repeated by itself.
-* **Sign-in hides an open form** (`.signed-out`) and brings it back afterwards, without the passwords in it. Nothing may cover the sign-in page.
+* **Taking access away never waits for that connection.** `stop()` sends it as an ordinary request, also while offline, and gives up
+  after 10 s; what was given up must not arrive later, so no `keepalive` except for signing out. The buttons have `data-stops`, which keeps
+  them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` in the strip for every new one, never `action(() => api(…))`. Without an
+  answer (also a 502 to 504 from a proxy) a red text with `role="alert"` stays until a press is answered or the state shows that it
+  happened. A proxy that passes requests but no WebSockets is the case to think of.
+* **Sign-in hides an open form** (`.signed-out`) and brings it back afterwards, without what is secret in it: `HilaitReveal.empty()` empties
+  passwords, passphrases, keys, secrets, API keys and chosen files before the sign-in page appears, also when signing out. A new box for
+  something secret must be found by its selector. Nothing may cover the sign-in page.
 * `approve.*` is the page of one request, on every device. `decision.js` has the sentences of all requests, shared with the
-  waiting list. The page asks every 3 s how the request stands. If the answer to a decision is lost, it reads the state instead of
+  waiting list. A sentence is a list of parts, and `write()` puts each name in a `bdi` of its own, without the characters that would end it
+  (isolates and paragraph separators), so that a name cannot move or imitate Hilait's words. Write every sentence with a name that way.
+  Requests for secrets always warn that the command can give the secret away: never promise that an agent does not get it. The page asks every 3 s how the request stands. If the answer to a decision is lost, it reads the state instead of
   deciding again. Each link selects exactly one request.
   Notifications carry an ID, never a session token. The service worker opens
   the requested page without navigating a terminal or editor away. Decisions
