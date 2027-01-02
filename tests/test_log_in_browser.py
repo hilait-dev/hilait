@@ -199,6 +199,40 @@ async def test_connect_a_model_and_see_what_it_finds(tmp_path, screen, monkeypat
         assert not runtime.reviewer.settings()["model"] and not runtime.reviewer.settings()["api_key"]
 
 
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+async def test_what_was_not_reviewed_is_said(tmp_path, screen, monkeypatch):
+    """Sessions that are too long, and a review that was on demand up to 1.3.5."""
+    async def models(self, endpoint, key="", provider="local"):
+        return ["example-model"]
+    monkeypatch.setattr(Reviewer, "models", models)
+    async with world(tmp_path, screen) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        runtime.store.write("review-settings.json", {"provider": "local", "endpoint": "http://localhost:11434", "model": "example-model", "mode": "on_demand"})
+        await page.open(hilait.url)
+        await page.click("Settings")
+        await page.sees("Off. Nobody checks what agents do, except you.")
+        await page.click("Change: AI review")
+        await page.sees("example-model", "Off. Nobody checks what agents do, except you.", "When it is on, it reviews every session by itself. The model gets the commands and the terminal output")
+        assert await page.js(FITS) and "Stop the agent when" not in await page.text()
+        await page.click("Turn on", "#settings-page")
+        await page.sees("Connected to example-model", "No review yet")
+        assert runtime.reviewer.on
+
+        whole, other = history(runtime), happened(runtime, 2, "Codex", OPENED + WORK + STOPPED)
+        runtime.store.write_secure("reviews.enc", {whole: {"too_long": True}, other: {"too_long": True, "summary": "The commands fit the purpose.", "reviewed_utc": datetime.now(timezone.utc).isoformat()}})
+        runtime.reviewer.forget()
+        runtime.agents._notify({"type": "review"})
+        await page.sees("no problem", "2 sessions were not reviewed completely: too much text for the AI review. The log says which.")
+        assert await page.js(FITS)
+        await page.click("Log", ".nav")
+        await page.sees("Not reviewed: too much text for the AI review.", "Only the beginning was reviewed: too much text for the AI review.")
+        assert await page.js(FITS)
+        await page.open(f"{hilait.url}/#log={whole}")
+        await page.sees("AI review Not reviewed: too much text for the AI review.")
+        await page.open(f"{hilait.url}/#log={other}")
+        await page.sees("The commands fit the purpose. Only the beginning was reviewed: too much text for the AI review.")
+
+
 def test_the_outcome_of_a_review_is_one_of_the_words():
     """The page and the log use the same reason."""
     assert STOPPED_BY_REVIEW == "Review score at or below configured revocation threshold", "older logs have it too"

@@ -143,7 +143,9 @@ async def logs(hilait, page, take) -> None:
     """The log with each way in which the work can end, one entry, and the AI review."""
     runtime = hilait.app.state.runtime
     reviewer, log_page = runtime.reviewer, "document.querySelector('#page')"
+    reviewer.provider_ready = lambda: False  # there is no model: nothing is sent while the pictures are taken
     whole = log.history(runtime)
+    other = next(item["grant"] for item in runtime.audit.log_summaries() if item["agent"] == "Claude Code" and item["outcome"] == "finished")
     await page.open(f"{hilait.url}/#log")
     await page.sees("Yesterday")
     await take("log")
@@ -159,12 +161,30 @@ async def logs(hilait, page, take) -> None:
     await page.click("Set up: AI review")
     await page.sees("It is off until you connect a model.")
     await take("ai-review-off")
-    reviewer.save_settings({"model": "example-model"})
+    runtime.store.write("review-settings.json", {"provider": "local", "model": "example-model", "mode": "on_demand"})  # from 1.3.5
+    runtime.agents._notify({"type": "review"})
+    await page.sees("Turn on")
+    await take("ai-review-turn-on")
+    reviewer.save_settings({"model": "example-model", "off": False, "stop": True})
     runtime.store.write_secure("reviews.enc", {whole: {"safety": 9, "reviewed_utc": utc_now(), "summary": "The commands fit the purpose.", "findings": []}})
-    reviewer._last = None
+    reviewer.forget()
     runtime.agents._notify({"type": "review"})
     await page.sees("no problem")
     await take("ai-review-on")
+    saved = runtime.store.read_secure("reviews.enc", {})
+    runtime.store.write_secure("reviews.enc", {whole: {**saved[whole], "too_long": True}, other: {"too_long": True}})
+    reviewer.forget()
+    runtime.agents._notify({"type": "review"})
+    await page.sees("The log says which.")
+    await take("ai-review-too-long")
+    await page.click("Log", ".nav")
+    await page.sees("Only the beginning was reviewed")
+    await take("log-not-reviewed")
+    runtime.store.write_secure("reviews.enc", saved)
+    reviewer.forget()
+    await page.click("Settings", ".nav")
+    await page.click("Change: AI review")
+    await page.sees("no problem")
     reviewer.record_failure("x", ValueError("Could not reach the model provider (ConnectError)."))
     runtime.agents._notify({"type": "review"})
     await page.sees("Not working")
@@ -369,7 +389,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             store.write_secure("secrets.enc", secrets)
             await page.open(hilait.url)
             await page.click("Settings")
-            if not only or only & {"log", "log-entry", "log-entry-middle", "log-entry-end", "ai-review-off", "ai-review-on", "ai-review-not-working"}:
+            if not only or only & {"log", "log-entry", "log-entry-middle", "log-entry-end", "log-not-reviewed", "ai-review-off", "ai-review-turn-on", "ai-review-on", "ai-review-too-long", "ai-review-not-working"}:
                 await logs(hilait, page, take)
                 await page.open(hilait.url)
                 await page.click("Settings")

@@ -169,7 +169,7 @@ async def test_connect_and_disconnect_a_model(hilait, provider):
     assert (await connect(provider="openai", api_key="private-key")).json() == {"models": ["one", "two"]}
     assert not runtime.reviewer.settings()["model"], "not before the owner has chosen one"
     done = await connect(provider="openai", api_key="private-key", model="two")
-    assert done.json() == {"provider": "openai", "model": "two", "stop": True, "problem": None, "last": None}
+    assert done.json() == {"provider": "openai", "model": "two", "stop": True, "off": False, "problem": None, "last": None, "tooLong": 0}
     assert runtime.reviewer.pending() == [], "only what happens from now on goes to the model"
     _seed_sessions(runtime, 1)
     await app.state.review_batch()
@@ -204,6 +204,59 @@ async def test_agents_hear_of_the_review_only_while_it_works(hilait):
     assert not runtime.reviewer.working, "the switch does not repair the model"
     runtime.reviewer.record_success("x")
     assert runtime.reviewer.working and await told() == AGENT_WARNING, "a review that stops nobody is no threat"
+
+
+async def test_a_session_that_is_too_long_says_so(hilait, provider, monkeypatch):
+    app, runtime, client = hilait
+    _seed_sessions(runtime, 3)
+    runtime.reviewer.save_settings({"model": "example-model"})
+    monkeypatch.setattr(review_module, "MAX_EVIDENCE", 20_000)
+
+    def prints(grant):
+        runtime.audit.write("terminal_output", {"grant": grant, "agentId": "agent-1", "agent": "Agent", "profile": "m1", "connection": "Machine", "purpose": PURPOSE},
+                            {"base64": base64.b64encode(b"x" * 30_000).decode()})
+
+    async def shown():
+        listed = {item["grant"]: item["notReviewed"] for item in (await client.get("/api/logs")).json()["sessions"]}
+        for grant, what in listed.items():
+            assert (await client.get(f"/api/logs/{grant}")).json()["notReviewed"] == what
+        return listed, (await client.get("/api/state")).json()["reviewSettings"]["tooLong"]
+    prints("grant-0")
+    for _ in range(2):
+        await app.state.review_batch()
+    assert provider["count"] == 2 and await shown() == ({"grant-0": "all", "grant-1": None, "grant-2": None}, 1)
+    prints("grant-1")
+    await app.state.review_batch()
+    assert await shown() == ({"grant-0": "all", "grant-1": "rest", "grant-2": None}, 2)
+    assert runtime.reviewer.results()["grant-1"]["summary"] == "Fine." and runtime.reviewer.pending() == [], "it is not tried again and again"
+    runtime.reviewer.disconnect()
+    assert await shown() == (dict.fromkeys(("grant-0", "grant-1", "grant-2")), 0), "without a model nothing mentions a review"
+
+
+async def test_who_reviewed_on_demand_turns_the_review_on_first(hilait, provider):
+    app, runtime, client = hilait
+    saved = {"provider": "openai", "endpoint": "https://api.openai.com/v1", "model": "example-model", "mode": "on_demand", "review_level": "light",
+             "api_key": runtime.store.encrypt("private-key"), "revoke_thresholds": {"safety": 5}, "alert_thresholds": {"correctness": 2}}
+    runtime.store.write("review-settings.json", saved)
+    _seed_sessions(runtime, 2)
+    await app.state.review_batch()
+    with pytest.raises(ValueError, match="is off"):
+        await app.state.run_review("grant-0")
+    shown = (await client.get("/api/state")).json()["reviewSettings"]
+    assert shown["off"] and shown["model"] == "example-model" and not runtime.reviewer.working and runtime.reviewer.pending() == []
+    assert provider["count"] == 0 and not provider["keys"], "nothing at all was sent"
+    await client.post("/api/review/stop", json={"stop": True})
+    assert not runtime.reviewer.on
+    provider["status"] = 401
+    assert (await client.post("/api/review/connect", json={})).status_code == 400 and not runtime.reviewer.on
+    provider["status"] = 200
+    assert (await client.post("/api/review/connect", json={})).json()["off"] is False
+    assert provider["keys"][-1] == "Bearer private-key" and runtime.reviewer.pending() == [], "only what happens from now on"
+    settings = runtime.reviewer.settings()
+    assert all(settings[key] == saved[key] for key in ("provider", "endpoint", "model", "review_level", "alert_thresholds")) and settings["revoke_thresholds"]["safety"] == 5
+    _seed_sessions(runtime, 1)
+    await app.state.review_batch()
+    assert provider["count"] == 1
 
 
 @pytest.mark.parametrize("saved, stop, everything", [

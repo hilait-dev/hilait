@@ -362,7 +362,7 @@ class Reviewer:
         self.score = review_worker.score  # in a process of its own: a review that dies must not take Hilait with it
         self._locks: dict[str, asyncio.Lock] = {}
         self._evidence_hash_cache: dict[tuple[str, str], tuple[tuple[str, int], str]] = {}
-        self._last: dict | None = None
+        self._known: tuple[dict, dict[str, str]] | None = None
         self._fresh_start()
 
     def _fresh_start(self) -> None:
@@ -372,7 +372,13 @@ class Reviewer:
 
     @property
     def working(self) -> bool:
-        return bool(self.settings()["model"]) and not self.problem
+        return self.on and not self.problem
+
+    @property
+    def on(self) -> bool:
+        """Only then a session may be sent to the model."""
+        settings = self.settings()
+        return bool(settings["model"]) and not settings["off"]
 
     def provider_ready(self) -> bool:
         return time.time() >= self.provider_retry
@@ -403,7 +409,7 @@ class Reviewer:
         if saved and "stop" not in saved:
             saved = self._modern(saved)
             self.store.write(SETTINGS, saved)
-        return {"provider": "local", "endpoint": "", "model": "", "api_key": "", "review_level": "deep", "stop": True, "since": None,
+        return {"provider": "local", "endpoint": "", "model": "", "api_key": "", "review_level": "deep", "stop": True, "since": None, "off": False,
                 "alert_thresholds": {}, "revoke_thresholds": {}, "revoke_all_tiers_on_safety": False, **saved}
 
     @staticmethod
@@ -413,8 +419,8 @@ class Reviewer:
         merged = {axis: max((limit[axis] for limit in limits if limit.get(axis) is not None), default=None) for axis in AXES}
         return {**{key: value for key, value in saved.items() if key not in {"mode", "elevated_revoke_thresholds"}}, "revoke_thresholds": merged,
                 "stop": not saved.get("model") or any(limit is not None for limit in merged.values()),
-                # Whoever reviewed on demand does not get all the old sessions sent to the model.
-                "since": None if saved.get("mode") == "automatic" else utc_now()}
+                # Whoever reviewed on demand sent only what they chose: nothing goes to the model before they turn the review on.
+                "off": bool(saved.get("model")) and saved.get("mode") != "automatic"}
 
     def limits(self) -> dict:
         """The scores that stop an agent: a saved limit counts only if it is stricter."""
@@ -425,16 +431,34 @@ class Reviewer:
 
     def public_settings(self) -> dict:
         settings = self.settings()
-        return {**{key: settings[key] for key in ("provider", "model", "stop")}, "problem": self.problem, "last": self.last() if self.working else None}
+        return {**{key: settings[key] for key in ("provider", "model", "stop", "off")}, "problem": self.problem,
+                "last": self.last() if self.working else None, "tooLong": len(self.too_long())}
 
     def last(self) -> dict | None:
         """When the newest review was made, and what it says if it found a problem."""
-        if self._last is None:
-            self._last = max(self.results().values(), key=lambda result: result.get("reviewed_utc") or "", default={})
-        found = self._last
+        found = self._read()[0]
         bad = any(type(found.get(axis)) is int and found[axis] <= limit for axis, limit in STOP_AT.items()) or any(
             finding["label"] in {"problematic", "dangerous"} for finding in found.get("findings") or [])
         return {"utc": found["reviewed_utc"], "problem": found.get("summary") if bad else None} if found.get("reviewed_utc") else None
+
+    def too_long(self) -> dict[str, str]:
+        """The sessions with more text than a model gets: "all" if nothing of it was reviewed, "rest" if only its beginning was."""
+        return self._read()[1] if self.working else {}
+
+    def _read(self) -> tuple[dict, dict[str, str]]:
+        if self._known is None:
+            results = self.results()
+            self._known = (max(results.values(), key=lambda result: result.get("reviewed_utc") or "", default={}),
+                           {grant: "rest" if result.get("summary") else "all" for grant, result in results.items() if result.get("too_long")})
+        return self._known
+
+    def forget(self) -> None:
+        """The saved reviews have changed."""
+        self._known = None
+
+    def _save(self, grant_id: str, result: dict) -> None:
+        self.store.write_secure("reviews.enc", {**self.results(), grant_id: result})
+        self.forget()
 
     def save_settings(self, values: dict) -> dict:
         """Save these values beside the others. Another model deserves a fresh attempt; the switch alone says nothing about the model."""
@@ -467,13 +491,15 @@ class Reviewer:
             raise FieldError(box, "There is no model at this address.")
         if model not in found:
             return {"models": found}
+        if again and saved["off"]:
+            return self.save_settings({"off": False, "since": utc_now()})
         if again:
             self._fresh_start()
             return self.public_settings()
-        return self.save_settings({"provider": provider, "endpoint": endpoint, "model": model, "api_key": key, "review_level": "deep", "since": utc_now()})
+        return self.save_settings({"provider": provider, "endpoint": endpoint, "model": model, "api_key": key, "review_level": "deep", "since": utc_now(), "off": False})
 
     def disconnect(self) -> dict:
-        return self.save_settings({"provider": "local", "endpoint": "", "model": "", "api_key": ""})
+        return self.save_settings({"provider": "local", "endpoint": "", "model": "", "api_key": "", "off": False})
 
     async def models(self, endpoint: str, api_key: str = "", provider: str = "local") -> list[str]:
         if provider not in ENDPOINTS:
@@ -518,6 +544,8 @@ class Reviewer:
         return digest
 
     def pending(self) -> list[str]:
+        if not self.on:
+            return []
         grants = self.audit.grant_ids()
         settings, results = self.settings(), self.results()
         since = settings["since"]
@@ -529,6 +557,8 @@ class Reviewer:
         if (not result or result.get("level") != settings["review_level"] or
                 result.get("provider") != settings["provider"] or result.get("model") != settings["model"]):
             return True
+        if result.get("too_long"):  # it can only get longer
+            return False
         if self.audit.last_sequence(grant_id) <= result.get("through", 0):
             return False
         try:
@@ -543,8 +573,8 @@ class Reviewer:
 
     async def _review(self, grant_id: str) -> dict:
         settings = self.settings()
-        if not settings["model"]:
-            raise ValueError("No model is connected.")
+        if not self.on:
+            raise ValueError("The AI review is off.")
         if not await asyncio.to_thread(lambda: any(record["kind"] in INPUT_KINDS for record in self.audit.iter_session(grant_id))):
             if not self.audit.last_sequence(grant_id):
                 raise KeyError("Session log not found.")
@@ -558,16 +588,18 @@ class Reviewer:
         job = {"level": level, "known": saved.get("evidence_hash") if reusable else None,
                "settings": {**{name: settings[name] for name in ("provider", "endpoint", "model", "review_level")},
                             "api_key": self.store.decrypt(settings.get("api_key"))}}
-        scored = await self.score(job, self.audit.iter_session(grant_id))
+        about = {"level": level, "provider": settings["provider"], "model": settings["model"]}
+        try:
+            scored = await self.score(job, self.audit.iter_session(grant_id))
+        except ValueError as exc:
+            if str(exc) == TOO_LONG:
+                self._save(grant_id, {**(saved or {}), **about, "too_long": True})
+            raise
         if scored is None:  # nothing changed since the saved review
             return saved
-        result = {**scored, "schema_version": REVIEW_SCHEMA_VERSION, "level": level, "provider": settings["provider"],
-                  "model": settings["model"], "reviewed_utc": utc_now(), "through": through}
-        all_results = self.results()
-        all_results[grant_id] = result
-        self.store.write_secure("reviews.enc", all_results)
+        result = {**scored, "schema_version": REVIEW_SCHEMA_VERSION, **about, "reviewed_utc": utc_now(), "through": through}
+        self._save(grant_id, result)
         self.audit.write("activity_reviewed", {"grant": grant_id}, {
             "scores": {axis: result[axis] for axis in _axes(level)}, "level": level,
             "provider": settings["provider"], "model": settings["model"]})
-        self._last = result
         return result

@@ -817,13 +817,13 @@
   }
   const firstAnd = names => names.length > 2 ? `${names[0]} and ${names.length - 1} more` : names.join(' and ');
   function renderOverview() {
-    const {push, update} = learned, {model, problem} = state.reviewSettings, secrets = state.secrets.map(item => item.name), days = state.retentionDays, wait = ['Checking…'];
+    const {push, update} = learned, {model, problem, off} = state.reviewSettings, secrets = state.secrets.map(item => item.name), days = state.retentionDays, wait = ['Checking…'];
     const mine = push?.devices.find(device => device.endpoint_sha256 === push.here), devices = push ? [...(mine ? [touch() ? 'this phone' : 'this computer'] : []), ...push.devices.filter(device => device !== mine).map(device => device.name)] : [];
     const rows = [
       ['Notifications', ...!push ? [wait, 'Change'] : devices.length ? [[`On for ${firstAnd(devices)}`], 'Change'] : [['Off. You only see requests while Hilait is open.', 'caution-text'], 'Turn on', () => openSettings('notifications', true)], 'notifications'],
       ['Passkeys', ...state.passkeys === 1 ? [['You have only one. If you lose it, nobody can open Hilait again.', 'caution-text'], 'Add a second'] : [[`${state.passkeys} passkeys`], 'Change'], 'passkeys'],
       ['Secrets', ...secrets.length ? [[`${firstAnd(secrets)}${secrets.length > 1 ? ' that' : ', which'} agents may use in commands that you approve`], 'Change'] : [['None'], 'Add', () => openSecret()], 'secrets'],
-      ['AI review', ...!model ? [['Off. Nobody checks what agents do, except you.'], 'Set up'] : [problem ? ['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'] : [`On, with ${visibleText(model)}`], 'Change'], 'review'],
+      ['AI review', ...!model || off ? [['Off. Nobody checks what agents do, except you.'], model ? 'Change' : 'Set up'] : [problem ? ['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'] : [`On, with ${visibleText(model)}`], 'Change'], 'review'],
       ['Log', [days === null ? 'Kept forever' : `Kept for ${counted(days, 'day')}`], 'Change', 'log'],
       ['Backup', ['Saves machines, agents and settings in one encrypted file'], 'Create', 'backup'],
       ['Update', ...!update ? [wait, 'What is new'] : update.releases[0]?.newer ? [[`Version ${update.latest} is ready`], 'Update'] : [[update.error ? `Hilait ${update.current}. ${update.error}` : `Hilait ${update.current} is the newest version`], 'What is new'], 'updates'],
@@ -984,14 +984,21 @@
   }
   const MODELS_FROM = [['local', 'Ollama, on your own computer'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['google', 'Google (Gemini)'], ['grok', 'Grok (xAI)']];
   function reviewSettings() {
-    const box = settingsBox('review'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last]), shown = box.querySelector('[data-review]');
-    if (saved.model && shown?.dataset.review === key) { shown.querySelector('input').checked = saved.stop; return; }  // drawing it again would take it away from under the finger
+    const box = settingsBox('review'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last, saved.off, saved.tooLong]), shown = box.querySelector('[data-review]');
+    if (saved.model && shown?.dataset.review === key) { const stop = shown.querySelector('input'); if (stop) stop.checked = saved.stop; return; }  // drawing it again would take it away from under the finger
     if (!saved.model && box.querySelector('form')) return;  // nor what was typed
     const hint = text => make('p', 'setting-hint', text);
     const change = (path, body) => action(() => api(`/api/review/${path}`, 'POST', body));
+    const privacy = 'The model gets the commands and the terminal output, which can contain private data.';
+    if (saved.off) {  // up to 1.3.5 it reviewed only on demand
+      const turnOn = press('Turn on', () => { turnOn.disabled = true; change('connect', {}).then(() => { turnOn.disabled = false; }); }, 'primary'), off = card([name(saved.model)], [['Off. Nobody checks what agents do, except you.']], [turnOn, press('Disconnect', () => change('disconnect', {}))]);
+      off.classList.add('long'); off.dataset.review = key; box.replaceChildren(off, hint(`When it is on, it reviews every session by itself. ${privacy}`));
+      return;
+    }
     if (saved.model) {
       const lines = saved.problem ? [['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'], [visibleText(saved.problem)]]
-        : [[saved.last ? `Last review ${moment(saved.last.utc)}: ${visibleText(saved.last.problem || 'no problem')}` : 'No review yet']];
+        : [[saved.last ? `Last review ${moment(saved.last.utc)}: ${visibleText(saved.last.problem || 'no problem')}` : 'No review yet'],
+          ...(saved.tooLong ? [[`${counted(saved.tooLong, 'session')} ${saved.tooLong === 1 ? 'was' : 'were'} not reviewed completely: too much text for the AI review. The log says which.`, 'caution-text']] : [])];
       const row = toggleRow('Stop the agent when the review finds something dangerous', 'stop', saved.stop), switches = make('div', 'switches'); switches.append(row); switches.dataset.review = key;
       row.lastChild.onchange = ({target}) => { target.disabled = true; change('stop', {stop: target.checked}).then(() => { target.disabled = false; target.checked = state.reviewSettings.stop; }); };
       box.replaceChildren(card(['Connected to ', name(saved.model)], lines, [...(saved.problem ? [press('Check again', event => { event.target.disabled = true; change('connect', {}).then(() => { event.target.disabled = false; }); })] : []), press('Disconnect', () => change('disconnect', {}))]),
@@ -1006,7 +1013,7 @@
       input.oninput = () => { model.replaceChildren(); clear(form, input.name); }; where.replaceChildren(labelled(local ? 'Address' : 'API key', input)); model.replaceChildren();
     };
     from.onchange = ask; ask();
-    form.append(labelled('Model from', from), where, model, general, hint('The model gets the commands and the terminal output, which can contain private data.'), end);
+    form.append(labelled('Model from', from), where, model, general, hint(privacy), end);
     form.onsubmit = async event => {
       event.preventDefault(); send.disabled = true; send.textContent = 'Connecting…'; form.querySelectorAll('[data-problem]').forEach(text => clear(form, text.dataset.problem));
       try {
@@ -1140,6 +1147,7 @@
   const outcome = item => item.outcome === 'idle' ? [`Ended after ${item.idleMinutes ?? 10} minutes without activity`] : OUTCOMES[item.outcome];
   const outcomeTag = item => outcome(item) ? [make('span', `tag ${outcome(item)[1] || ''}`, outcome(item)[0])] : [];
   const who = item => [name(item.agent || 'An agent'), ' on ', name(item.connection || 'a machine'), ...(item.account ? [', ', name(item.account)] : [])];
+  const notReviewed = item => ({all: 'Not reviewed: too much text for the AI review.', rest: 'Only the beginning was reviewed: too much text for the AI review.'})[item.notReviewed];
   const counted = (number, what) => `${number} ${what}${number === 1 ? '' : 's'}`;
   function facts(item) {
     const end = ['working', 'waiting'].includes(item.outcome) ? Date.now() : new Date(item.lastUtc);
@@ -1188,7 +1196,7 @@
     for (const item of sessions) {
       if (dayName(item.startUtc) !== day) box.append(make('h2', '', day = dayName(item.startUtc)));
       const row = press('', () => action(() => openEntry(item.grant)), 'card'), purpose = make('small', 'start', visibleText(item.purpose || '')); row.dataset.entry = item.grant;
-      row.append(...card(who(item), [[facts(item)]], outcomeTag(item)).childNodes); row.firstElementChild.append(purpose); box.append(row);
+      row.append(...card(who(item), [[facts(item)]], outcomeTag(item)).childNodes); row.firstElementChild.append(purpose, ...(notReviewed(item) ? [make('small', 'caution-text', notReviewed(item))] : [])); box.append(row);
     }
     if (loading) { const note = make('p', 'hint', `Older entries are still being read: ${Math.floor(loading.read / loading.total * 100)}%. They appear here by themselves.`); note.setAttribute('role', 'status'); box.append(note); }
     else if (!sessions.length) box.append(make('p', 'hint', 'Nothing has happened yet.'));
@@ -1196,12 +1204,12 @@
     if (focused) box.querySelector(`[data-entry="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
   }
   function renderEntry() {
-    const box = $('#entry-page'), key = JSON.stringify([entry.grant, entry.events.length, entry.outcome, entry.review?.reviewed_utc, state.reviewSettings.problem]);
+    const box = $('#entry-page'), key = JSON.stringify([entry.grant, entry.events.length, entry.outcome, entry.review?.reviewed_utc, entry.notReviewed, state.reviewSettings.problem]);
     if (box.dataset.drawn === key) return;
     box.dataset.drawn = key; box.replaceChildren(backTo('Log', backToLog));
     const top = make('div', 'page-top'); top.append(heading(''), ...outcomeTag(entry)); write(top.firstChild, who(entry)); box.append(top);
     box.append(make('p', 'hint', `${dayName(entry.startUtc)} · ${facts(entry)}`), make('p', 'entry-purpose', visibleText(entry.purpose || '')));
-    if (entry.review) box.append(make('h2', '', 'AI review'), make('p', 'entry-purpose', visibleText(entry.review.summary || '')));
+    if (entry.review) box.append(make('h2', '', 'AI review'), ...(entry.review.summary ? [make('p', 'entry-purpose', visibleText(entry.review.summary))] : []), ...(notReviewed(entry) ? [make('p', 'caution-text', notReviewed(entry))] : []));
     box.append(make('h2', '', 'What happened'), entryEvents(entry));
   }
   function decoded(values) {

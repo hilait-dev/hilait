@@ -160,6 +160,7 @@ class Runtime:
                     records.pop(grant_id, None)
                 if secure:
                     self.store.write_secure(name, records)
+                    self.reviewer.forget()
                 else:
                     self.store.write(name, records)
         return {"sessions_deleted": len(expired)}
@@ -267,7 +268,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def review_batch() -> None:
         """Review some of the sessions that did something new, without letting a failing provider overwhelm the server."""
         reviewer = runtime.reviewer
-        if not reviewer.settings()["model"] or not reviewer.provider_ready():
+        if not reviewer.on or not reviewer.provider_ready():
             return
         pending = await asyncio.to_thread(reviewer.pending)  # decrypts audit records; keep the event loop free
         before = reviewer.public_settings()
@@ -1035,7 +1036,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise ValueError("Unknown access action.")
         return grant.public()
 
-    def log_item(item: dict, profiles: list[dict]) -> dict:
+    def log_item(item: dict, profiles: list[dict], too_long: dict[str, str]) -> dict:
         """One entry of the log as the owner sees it. Old entries keep the names that they were written with."""
         several = item.pop("multipleAccounts")
         if several is None:
@@ -1045,7 +1046,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         grant = runtime.agents.grants.get(item["grant"])
         if grant and grant.state not in ENDED:
             item["outcome"] = "waiting" if grant.state == "Pending" else "working"
-        return {**item, "account": account if several else None}
+        return {**item, "account": account if several else None, "notReviewed": too_long.get(item["grant"])}
 
     @app.get("/api/logs", dependencies=[Depends(admin)])
     async def logs(limit: int = 25, before: str | None = None):
@@ -1053,14 +1054,14 @@ def create_app(root: Path | None = None) -> FastAPI:
         return await asyncio.to_thread(log_page, max(1, min(limit, 100)), before)
 
     def log_page(limit: int, before: str | None) -> dict:
-        audit, profiles = runtime.audit, runtime.store.profiles()
+        audit, profiles, too_long = runtime.audit, runtime.store.profiles(), runtime.reviewer.too_long()
         order = lambda item: f"{item['startUtc']} {item['grant']}"
         found = sorted(audit.log_summaries(), key=order, reverse=True)
         older = [item for item in found if before is None or order(item) < before]
         left = audit.unread + audit.uncounted
         for item in older[:limit]:
             item["purpose"] = (item["purpose"] or "")[:300]  # the page of the entry shows the rest
-        return {"sessions": [log_item(item, profiles) for item in older[:limit]], "next": order(older[limit - 1]) if len(older) > limit else None,
+        return {"sessions": [log_item(item, profiles, too_long) for item in older[:limit]], "next": order(older[limit - 1]) if len(older) > limit else None,
                 "loading": {"read": audit.sequence - left, "total": audit.sequence} if left else None}
 
     @app.put("/api/activity/settings", dependencies=[Depends(admin)])
@@ -1141,7 +1142,7 @@ def create_app(root: Path | None = None) -> FastAPI:
         item = next((item for item in audit.log_summaries() if item["grant"] == grant_id), None)
         if item is None:
             raise HTTPException(404, "This entry is not in the log.")
-        return {**log_item(item, runtime.store.profiles()), "events": audit.session(grant_id),
+        return {**log_item(item, runtime.store.profiles(), runtime.reviewer.too_long()), "events": audit.session(grant_id),
                 "review": runtime.reviewer.results().get(grant_id) if runtime.reviewer.working else None}
 
     def review_changed() -> dict:

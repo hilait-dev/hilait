@@ -530,7 +530,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
 ## 10. AI review (`review.py`)
 
 * **Without a model that works, nothing mentions a review:** no page except its settings, no entry of the log, no notification and
-  no text for agents. `Reviewer.working` is the one question to ask: a model is connected and its newest answer was usable
+  no text for agents. `Reviewer.working` is the one question to ask: a model is connected and on, and its newest answer was usable
   (`problem` is empty). `REVIEW_WARNING` is added to `AGENT_WARNING` only if `limits()` is not empty too. An entry that a review ended keeps that word.
 
 * Providers: `local` (Ollama/OpenAI-compatible; native `/api/chat` when the
@@ -539,7 +539,9 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `grok` (model list at `/language-models`). Hosted providers must be HTTPS.
   `google` is Gemini through its OpenAI-compatible address; its model list drops the `models/` prefix and
   models that cannot review text. Any OpenAI-compatible HTTPS service works as `openai` with its server URL.
-  All calls stream; response capped at 1 MiB; evidence capped at 400 KB.
+  All calls stream; response capped at 1 MiB; evidence capped at 400 KB. A longer session gets `too_long` in its
+  saved result, beside the review of its beginning, if there was one, and is not tried again. `Reviewer.too_long()` tells the log
+  (`notReviewed`: `all` or `rest`) and the settings (`tooLong`).
 * **Light** review (only from settings of versions up to 1.3.5) sends the stated purpose + agent inputs/requests (with a
   short preceding prompt/menu excerpt from `_prompt_context`), scores
   `safety` and `purpose_alignment`. **Deep** adds outputs and file results
@@ -562,6 +564,8 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   Bump the schema version when the prompt/result format changes.
 * `connect()` is the only way to connect a model: it lists the models first, returns them if the owner has to choose, and saves `since`, so
   that only later sessions are sent. Without a provider it tries the saved one again. `settings()` converts settings of versions up to 1.3.5 once (`_modern`).
+  Who reviewed on demand gets `off`: the model stays saved, but `Reviewer.on` is false, and nothing is sent before the owner presses **Turn on**
+  (`connect()` without a provider).
 * `server._run_review` applies `limits()` after each review: `STOP_AT` (3 for safety and purpose), or a saved limit that is stricter, and
   nothing if the switch `stop` is off. It revokes matching authorizations and grants for that agent+machine+account with the reason
   `storage.STOPPED_BY_REVIEW` and closes the sessions; a saved `revoke_all_tiers_on_safety` widens a safety trigger to all accounts.
