@@ -675,6 +675,47 @@ async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_pa
         assert "did not answer" not in await page.text()
 
 
+# The message for the agent comes a second late, or not at all.
+SLOW = """window.messages = {wanted: 0, late: %s}; const real = window.fetch;
+  window.fetch = async (path, ...rest) => {
+    if (path !== '/api/agent-setup-messages') return real(path, ...rest);
+    messages.wanted++;
+    if (!messages.late) throw new TypeError('Failed to fetch');
+    await new Promise(done => setTimeout(done, messages.late));
+    return real(path, ...rest);
+  }"""
+PLACES = """[...document.querySelectorAll('#modal [data-agent] button')].map(button => {
+  const box = button.getBoundingClientRect(); return [button.innerText, box.left, box.top, box.width, box.height]; })"""
+OPEN_AGENTS = f"(document.querySelector('#open-settings').click(), document.querySelector('[data-tab=agents]').click(), {PLACES})"
+
+
+@pytest.mark.parametrize("screen", ["phone", "computer"])
+@pytest.mark.parametrize("late", [1000, 0], ids=["slow", "failed"])
+async def test_agent_access_does_not_move_after_it_is_drawn(tmp_path, screen, late):
+    async with world(tmp_path, screen, check=False) as (hilait, page):
+        await page.send("Page.addScriptToEvaluateOnNewDocument", source=SLOW % late)
+        await page.open(hilait.url)
+        await page.until("document.querySelector('#open-settings')?.getClientRects().length && !!document.querySelector('.machine')")
+        drawn = await page.js(OPEN_AGENTS)
+        assert [place[0] for place in drawn] == ["Allowed connections", "Revoke token", "Delete agent access"] * 2
+        if late:
+            await page.sees("Please connect yourself to my Hilait server.")
+        await asyncio.sleep(1.5)
+        assert await page.js(PLACES) == drawn
+        if late:
+            return
+        # It failed: the page says so and the buttons are there. The next time it is opened, it has the message.
+        await page.sees("No connection to Hilait. Trying again…")
+        await page.js("messages.late = 1")
+        await page.click("Secrets", "#modal")
+        await page.click("Agent Access", "#modal")
+        await page.until("messages.wanted > 2")
+        await asyncio.sleep(0.5)
+        await page.click("Secrets", "#modal")
+        await page.click("Agent Access", "#modal")
+        await page.sees("Please connect yourself to my Hilait server.")
+
+
 SECRET_BOXES = {  # where to go, the boxes there, and one that is not secret
     "connection": (["New connection", "Authentication & access"], ["#profile-form [name=secret]", "#profile-form [name=sudo_secret]"], "#profile-form [name=username]"),
     "secret": (["Settings", "Secrets", "Add secret"], ["#secret-form [name=value]"], "#secret-form [name=service]"),

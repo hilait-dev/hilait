@@ -42,7 +42,7 @@
     let response, data;
     try {
       response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body), keepalive: path === '/api/auth/logout' /* the page is left; for others, giving up after 10 seconds must be final */,
-        signal: stops || path === '/api/state' ? AbortSignal.timeout(10000) : undefined});
+        signal: stops || ['/api/state', '/api/agent-setup-messages'].includes(path) ? AbortSignal.timeout(10000) : undefined});
       data = await response.json().catch(error => { if (error.name === 'SyntaxError') return {}; throw error; });
       if (stops && response.status >= 502) throw new Error('Something between this page and Hilait answered.');
     } catch { askHilait(); throw offlineError(); }
@@ -757,22 +757,23 @@
     agent.lastSeenUtc=data.utc;
     const line=$(`[data-agent-seen="${agent.id}"]`);if(line)line.textContent=seenText(agent);
   }
-  async function paintSetupMessage(){
+  // The messages for an agent are there before the page that shows them: one that arrives later would move the buttons below it.
+  let setupMessages=null,setupProblem='';
+  async function loadSetupMessages(){try{setupMessages=await api('/api/agent-setup-messages');}catch(error){setupProblem=error.message;}}
+  function paintSetupMessage(){
     const select=$('#agent-message-client'),text=$('#agent-message-text'),copy=$('#copy-agent-message'),address=$('#agent-address');
-    try{
-      const {url,messages}=await api('/api/agent-setup-messages');
-      if(!select.isConnected)return;
-      select.innerHTML=messages.map(item=>`<option value="${escaped(item.id)}">${escaped(item.name)}</option>`).join('');
-      select.value=setupClient;address.value=url;
-      // The address is in every message exactly as in url, so another one can take its place.
-      const paint=()=>{
-        setupClient=select.value;
-        const other=address.value.trim(),usable=address.validity.valid&&/^https?:\/\//.test(other);
-        text.textContent=messages.find(item=>item.id===select.value).text.replaceAll(url,usable?other:url);
-      };
-      select.onchange=paint;address.oninput=paint;paint();copy.disabled=false;
-      copy.onclick=()=>navigator.clipboard.writeText(text.textContent).then(()=>toast('Copied. Send it to your agent.'),()=>toast('Copy failed; select the text instead',true));
-    }catch(error){text.textContent=error.message;}
+    if(!setupMessages){text.textContent=setupProblem;loadSetupMessages();return;}  // for the next time that the page is opened
+    const {url,messages}=setupMessages;
+    select.innerHTML=messages.map(item=>`<option value="${escaped(item.id)}">${escaped(item.name)}</option>`).join('');
+    select.value=setupClient;address.value=url;
+    // The address is in every message exactly as in url, so another one can take its place.
+    const paint=()=>{
+      setupClient=select.value;
+      const other=address.value.trim(),usable=address.validity.valid&&/^https?:\/\//.test(other);
+      text.textContent=messages.find(item=>item.id===select.value).text.replaceAll(url,usable?other:url);
+    };
+    select.onchange=paint;address.oninput=paint;paint();copy.disabled=false;
+    copy.onclick=()=>navigator.clipboard.writeText(text.textContent).then(()=>toast('Copied. Send it to your agent.'),()=>toast('Copy failed; select the text instead',true));
   }
   function agentAccessSettings(box) {
     const requests=state.tokenRequests||[];
@@ -781,7 +782,7 @@
     box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${escaped(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${escaped(request.reason)}</p><div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the default account on each selected machine can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped(profile.accounts.find(a=>a.id===profile.default_account).name):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
       <div class="setting-row connect-agent"><strong>Connect an agent</strong><p>Send this message to your agent. It connects itself and tells you a six-digit code. Its request appears here, and you type the code to approve it.</p>
         <label>Your agent<select id="agent-message-client"></select></label>
-        <div class="code config-snippet" id="agent-message-text">Loading…</div>
+        <div class="code config-snippet" id="agent-message-text"></div>
         <div class="actions"><button type="button" class="primary" id="copy-agent-message" disabled>Copy message</button></div>
         <details class="config-alternative"><summary>My agent cannot reach Hilait</summary><ul class="setting-hint">
           <li>Open <code>${escaped(location.origin)}/health</code> in a browser on the agent’s computer. If that page does not open, the agent cannot reach Hilait either.${location.hostname.endsWith('.ts.net')?' That computer needs Tailscale, signed in to your network.':''}</li>
@@ -1695,7 +1696,7 @@
   }
   async function login(){
     if(!token){await showSignIn();return;}
-    try{await refresh();if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
+    try{await Promise.all([refresh(),!logsPage&&loadSetupMessages()]);if(logsPage){showPage('');eventStream();await showLogsView();return;}showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
     catch(error){if(error.offline){setOffline(true);clearTimeout(heartbeat);heartbeat=setTimeout(login,TRY_EVERY);return;}await showSignIn(error.status===401||error.status===423?'':error.message);}
   }
   function openPendingPlace(){

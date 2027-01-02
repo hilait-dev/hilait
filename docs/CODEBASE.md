@@ -680,7 +680,8 @@ token, only the enrollment tools without one; the SDK session manager runs insid
 refusals are raised as MCP `ToolError` so agents see the reason.
 `GET /api/agent-setup-messages` returns `{url, messages: [{id, name, text}]}` from `setup_messages()` in `clients.py`: the text
 the owner sends to an agent, one per client plus a neutral "Any agent". It is the only way the page offers to connect an agent;
-`paintSetupMessage` in `app.js` draws it and can replace `url`. A message names only its own client. `client_setups()` there has
+`paintSetupMessage` in `app.js` draws it and can replace `url`. `login()` loads it together with the state: Settings → Agent Access
+then has its final height when it is drawn, and no button moves under a finger. A message names only its own client. `client_setups()` there has
 the same setups with a token, which `agent_token_status` returns after the approval. Add a client there and in
 `tests/test_clients.py`, and try it in the real program first, from the message to a call with the token: documentation of other programs has been wrong.
 `replace` removes an old entry where adding over it fails; `reload` is what the owner does so that the agent sees the tools.

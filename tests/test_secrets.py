@@ -216,7 +216,8 @@ async def test_a_command_can_give_a_secret_away_as_the_owner_is_told(world):
     await world.save()
     access = await world.connect()
     result = await world.use(access, 'printf %s "$TOKEN" | rev', delivery="env")
-    assert result["output"][::-1] == VALUE, "hiding knows the usual forms only: that is why the approval page warns for every command"
+    # `rev` of macOS ends the line, the one of Linux does not.
+    assert result["output"].strip()[::-1] == VALUE, "hiding knows the usual forms only: that is why the approval page warns for every command"
     assert world.asked["delivery"] == "env"  # the page says how the command gets it
 
 
