@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import asyncio
 import base64
 import json
 import logging
 import os
 import re
-import secrets
 import sys
 import threading
 import time
@@ -21,11 +19,11 @@ from typing import Any
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.routing import Route
 
-from . import __version__, backup, log_export
+from . import __version__, backup
 from . import remote_exec
 from .clients import setup_messages
 from . import accounts as logins
@@ -33,9 +31,7 @@ from .agents import AGENT_WARNING, ENDED, REVIEW_WARNING, IDLE_MINUTES, AgentRun
 from .admin_auth import AdminAuth
 from .enrollment import AgentEnrollment
 from .files import FileService
-from .groups import Groups
 from .push import WebPush
-from .ntfy import NtfyNotifier
 from .review import AUTO_BATCH, AXES, STOP_AT, NothingToReview, Reviewer
 from .hiding import Hiding
 from .keys import KeyPassphraseNeeded, KeyPassphraseWrong, describe_private_key
@@ -52,8 +48,9 @@ from .visible import check_and_record, reason as one_line
 
 STATIC = Path(__file__).parent / "static"
 ENROLLMENT_WAIT_SECONDS = 20
-EXPORT_COOKIE = "hilait-export"
 OLD_FILES = "transfer-settings.json"
+# Groups of machines, and ntfy: up to 1.3.5.
+GONE = ("connection-groups.json", "ntfy.enc", "review-alerts.enc")
 LOG = logging.getLogger(__name__)
 
 
@@ -75,7 +72,6 @@ def build_id() -> str:
 class Runtime:
     def __init__(self, root: Path | None = None) -> None:
         self.store = Store(root)
-        self.groups = Groups(self.store)
         self.auth = AdminAuth()
         self.audit = Audit(self.store)
         self.hiding = self.audit.hiding = Hiding()
@@ -85,9 +81,8 @@ class Runtime:
         self.passkeys = Passkeys(self.store, self.audit)
         self.agents = AgentRuntime(self.store, self.audit, self.sessions, self.files)
         self.enrollment = AgentEnrollment(self.store, self.audit)
-        self.ntfy = NtfyNotifier(self.store, self.audit)
         self.push = WebPush(self.store, self.audit)
-        self.agents.on_pending = self.notify_pending
+        self.agents.on_pending = self.push.notify_pending
         self.agents.on_ended = self.access_ended
         self.secret_use = SecretUse(self)
         self.reviewer = Reviewer(self.store, self.audit)
@@ -108,8 +103,12 @@ class Runtime:
         with self.unlocking:
             if self.ready:
                 return
-            self.secrets.load()  # first: whatever is recorded or shown from here on must not contain them
+            over = self.secrets.load()  # first: whatever is recorded or shown from here on must not contain them
             self.audit.open()
+            for name in over:
+                self.audit.write("secret_deleted", {}, {"name": name, "reason": "Its end date was over"})
+            for name in GONE:
+                self.store.path(name).unlink(missing_ok=True)
             self.enrollment.load()
             self.audit.write("unlocked", {}, {"version": __version__})
             for username, path, problem in self.store.update_profiles():
@@ -144,10 +143,6 @@ class Runtime:
         while len(self.answers) > 200:
             del self.answers[next(iter(self.answers))]
 
-    async def notify_pending(self, grant) -> None:
-        """Pending access request: tell ntfy and every browser that turned notifications on."""
-        await asyncio.gather(self.ntfy.notify_pending(grant), self.push.notify_pending(grant), return_exceptions=True)
-
     def prune_activity(self, reviewing: set[str] | None = None) -> dict:
         if not self.audit.indexed:  # still reading the log; without its list, every review would look stale
             return {"sessions_deleted": 0}
@@ -156,8 +151,7 @@ class Runtime:
         expired = self.audit.prune(active)
         if self.audit.retention_days is not None:
             remaining = set(self.audit.grant_ids())
-            for name, secure in (("reviews.enc", True), ("review-alerts.enc", True),
-                                 ("push-review-alerts.enc", True), ("review-revocations.json", False)):
+            for name, secure in (("reviews.enc", True), ("push-review-alerts.enc", True), ("review-revocations.json", False)):
                 records = self.store.read_secure(name, {}) if secure else self.store.read(name, {})
                 stale = (set(records) - remaining) | expired
                 if not stale.intersection(records):
@@ -170,11 +164,10 @@ class Runtime:
                     self.store.write(name, records)
         return {"sessions_deleted": len(expired)}
 
-    def save_activity_settings(self, directory: str, retention_days: int | None,
-                               reviewing: set[str] | None = None) -> dict:
-        settings = self.audit.update_settings(directory, retention_days)
-        self.audit.write("activity_settings_changed", {}, settings)
-        return {**settings, **self.prune_activity(reviewing)}
+    def save_retention(self, days: int | None, reviewing: set[str] | None = None) -> dict:
+        self.audit.set_retention(days)
+        self.audit.write("activity_settings_changed", {}, {"retention_days": days})
+        return {"retention_days": days, **self.prune_activity(reviewing)}
 
     def identify_agent(self, token: str) -> dict:
         """The agent with this token. Its first contact, and then one a minute, is shown to the owner as "connected"."""
@@ -187,20 +180,14 @@ class Runtime:
 
     def state(self) -> dict:
         profiles, hosts = self.store.profiles(), self.store.read("known-hosts.json", {})
-        saved_sudo = {(p["id"], a["id"]) for p in profiles for a in logins.accounts(p) if logins.sudo_available(p, a)}
         return {
             "profiles": [{**self.store.public_profile(profile), "check": self.sessions.readiness(profile, hosts=hosts)}
-                         for profile in profiles],
-            "groups": self.groups.all(),
+                         for profile in sorted(profiles, key=lambda profile: profile["name"].casefold())],
             "sessions": [{"id": session.id, "profile": session.profile["id"],
                           "connection": session.profile["name"], "owner": session.owner,
                           "purpose": session.purpose, "createdUtc": session.created_utc,
                           "state": session.state, "grant": session.grant_id,
-                          "account": session.profile.get("account"), "privilege": session.profile.get("privilege", "legacy"),
-                          # Your own session whose account has a saved sudo password: Hilait can type it for you.
-                          "sudoPassword": session.grant_id is None and session.owner == "You"
-                                          and bool(session.profile.get("sudo_secret"))
-                                          and (session.profile["id"], session.profile.get("privilege", "legacy")) in saved_sudo}
+                          "account": session.profile.get("account"), "privilege": session.profile.get("privilege", "legacy")}
                          for session in self.sessions.sessions.values()],
             "agents": [{**{k: v for k, v in agent.items() if k not in {"token", "token_hash"}},
                         "lastSeenUtc": self.agents_seen.get(agent["id"])}
@@ -216,6 +203,7 @@ class Runtime:
             "secretApprovals": self.secret_use.approved(),
             "passkeys": len(self.passkeys.vault.passkeys()),
             "activityProblems": self.audit.problems,
+            "retentionDays": self.audit.retention_days,
             "canRestore": backup.is_fresh(self.store),
             "oldFiles": self.old_files,
         }
@@ -354,7 +342,6 @@ def create_app(root: Path | None = None) -> FastAPI:
             if not previous or previous.get("reviewed_utc") != result["reviewed_utc"]:
                 thresholds = {axis: max((limit for limit in (STOP_AT.get(axis), limits.get(axis), settings["alert_thresholds"].get(axis))
                                          if limit is not None), default=None) for axis in AXES}
-                await runtime.ntfy.notify_review(grant_id, result, thresholds, context, changed)
                 await runtime.push.notify_review(grant_id, result, thresholds, context, changed)
             return result
 
@@ -378,10 +365,8 @@ def create_app(root: Path | None = None) -> FastAPI:
             runtime.agents.pending(target)
         elif action == "sudo_approve" and target not in runtime.sudo_requests:
             raise KeyError("Sudo request not found.")
-        elif action == "sudo_password":
-            runtime.sessions.get(target)
         elif action == "hilait_update" and not VERSION_PATTERN.fullmatch(target):
-            raise ValueError("Choose a version from the list.")
+            raise ValueError("This is not a version of Hilait.")
         elif action == "secret_save" and target != "new":
             runtime.secrets.get(target)
         elif action == "secret_use":
@@ -497,7 +482,6 @@ def create_app(root: Path | None = None) -> FastAPI:
             "updater": runtime.updates.updater(), "supported": sys.platform.startswith("linux"),
             "setup_command": f"sudo {Path(sys.executable).with_name('hilait')} updater install",
             "status": runtime.updates.status(),
-            "open_sessions": len(runtime.sessions.sessions),
             "active_grants": sum(1 for g in runtime.agents.grants.values() if g.state not in ENDED),
         }
 
@@ -572,57 +556,6 @@ def create_app(root: Path | None = None) -> FastAPI:
             runtime.auth.logout(authorization[7:])
         return {"signed_out": True}
 
-    @app.get("/api/notifications/ntfy", dependencies=[Depends(admin)])
-    async def ntfy_settings(response: Response):
-        response.headers["Cache-Control"] = "no-store"
-        return runtime.ntfy.public_settings()
-
-    @app.put("/api/notifications/ntfy", dependencies=[Depends(admin)])
-    async def save_ntfy_settings(payload: dict):
-        return runtime.ntfy.save(payload)
-
-    @app.post("/api/notifications/ntfy/test", dependencies=[Depends(admin)])
-    async def test_ntfy():
-        await runtime.ntfy.test()
-        return {"sent": True}
-
-    def own_sudo_session(session_id: str):
-        """Your own terminal (not an agent's grant session) and the sudo password saved for its account."""
-        session = runtime.sessions.get(session_id)
-        if session.grant_id is not None or session.owner != "You":
-            raise PermissionError("Hilait types the sudo password only in your own sessions. Agents use request_sudo.")
-        secret = session.profile.get("sudo_secret")
-        if secret:
-            current = runtime.store.profile(session.profile["id"])
-            if login_profile(current, session.profile.get("privilege", "legacy")).get("sudo_secret") != secret:
-                secret = None
-        if not secret:
-            raise ValueError("No sudo password is saved for this account.")
-        return session, secret
-
-    @app.get("/api/sessions/{session_id}/sudo-password", dependencies=[Depends(admin)])
-    async def sudo_password_status(session_id: str):
-        try:
-            own_sudo_session(session_id)
-        except (PermissionError, ValueError) as exc:
-            return {"available": False, "reason": str(exc)}
-        return {"available": True, "prompt": runtime.sessions.waiting_for_password(session_id)}
-
-    @app.post("/api/sessions/{session_id}/sudo-password")
-    async def type_sudo_password(session_id: str, payload: dict, session: str = Depends(admin_session)):
-        """Type the account's saved sudo password at the password prompt of your own session.
-
-        The password is never shown to the browser; Hilait writes it to the terminal only while
-        a password prompt is waiting (so it is not echoed), after a passkey check.
-        """
-        target, secret = own_sudo_session(session_id)
-        if not runtime.sessions.waiting_for_password(session_id):
-            raise ValueError("Run the command with sudo first, then use this while it asks for the password.")
-        require_passkey(session, "sudo_password", session_id, payload)
-        await runtime.sessions.write(session_id, (runtime.store.decrypt(secret) + "\n").encode(), human=True)
-        runtime.audit.write("sudo_password_typed", target.context(), {})
-        return {"typed": True}
-
     @app.get("/api/push", dependencies=[Depends(admin)])
     async def push_settings(response: Response):
         response.headers["Cache-Control"] = "no-store"
@@ -652,7 +585,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         runtime.require_ready()
         result = runtime.enrollment.create(name, reason, request.client.host if request.client else "unknown")
         runtime.agents._notify({"type": "agent_token_request"})
-        asyncio.create_task(runtime.ntfy.notify_agent_token(result))
         asyncio.create_task(runtime.push.notify_agent_token(result))
         return result
 
@@ -958,55 +890,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         keys = [row["id"] for row in rows if row.get("unchecked")] or [old.get("default_account") or rows[0]["id"]]
         return await check_and_save(request, session, payload, old, new, keys, None, {"kind": "connection_checked"})
 
-    @app.post("/api/profiles/order", dependencies=[Depends(admin)])
-    async def reorder_profiles(payload: dict):
-        order = payload.get("ids", [])
-        profiles = runtime.store.profiles()
-        if len(order) != len(profiles) or set(order) != {p["id"] for p in profiles}:
-            raise ValueError("Order must include each connection exactly once.")
-        if "groups" in payload:  # a drag can also move a connection to another group
-            move_connections(payload["groups"])
-            profiles = runtime.store.profiles()
-        index = {value: i for i, value in enumerate(order)}
-        profiles.sort(key=lambda item: index[item["id"]])
-        runtime.store.save_profiles(profiles)
-        runtime.agents._notify({"type": "profiles"})
-        return {"ids": order}
-
-    def move_connections(places: dict) -> None:
-        names = {group["id"]: group["name"] for group in runtime.groups.all()}
-        for profile in runtime.groups.place(places):
-            runtime.audit.write("connection_moved", {"profile": profile["id"], "connection": profile["name"]},
-                                {"group": names.get(profile["group_id"])})
-
-    @app.post("/api/groups", dependencies=[Depends(admin)])
-    async def save_group(payload: dict):
-        """Add or rename a group. `connection_ids`, if sent, are then all the connections in it."""
-        group_id = payload.get("id") or None
-        members = payload.get("connection_ids")
-        profiles = runtime.store.profiles()
-        if members is not None and (not isinstance(members, list) or not set(members) <= {p["id"] for p in profiles}):
-            raise ValueError("Unknown connection in the group.")
-        group = runtime.groups.save(payload.get("name"), group_id)
-        runtime.audit.write("connection_group_changed" if group_id else "connection_group_added", {}, {"group": group["name"]})
-        if members is not None:
-            move_connections({**{p["id"]: None for p in profiles if p.get("group_id") == group["id"]},
-                              **{profile_id: group["id"] for profile_id in members}})
-        runtime.agents._notify({"type": "profiles"})
-        return group
-
-    @app.post("/api/groups/order", dependencies=[Depends(admin)])
-    async def reorder_groups(payload: dict):
-        runtime.groups.reorder(payload.get("ids"))
-        runtime.agents._notify({"type": "profiles"})
-        return {"ids": payload["ids"]}
-
-    @app.delete("/api/groups/{group_id}", dependencies=[Depends(admin)])
-    async def delete_group(group_id: str):
-        runtime.audit.write("connection_group_deleted", {}, {"group": runtime.groups.delete(group_id)})
-        runtime.agents._notify({"type": "profiles"})
-        return {"deleted": group_id}
-
     @app.delete("/api/profiles/{profile_id}", dependencies=[Depends(admin)])
     async def delete_profile(profile_id: str):
         profiles = runtime.store.profiles()
@@ -1019,30 +902,6 @@ def create_app(root: Path | None = None) -> FastAPI:
         await end_access(profile_id, "Machine removed", lambda uid, key: True, {a["id"] for a in logins.accounts(old)})
         runtime.agents._notify({"type": "profiles"})
         return {"deleted": profile_id}
-
-    @app.post("/api/sessions", dependencies=[Depends(admin)])
-    async def connect_manual(payload: dict):
-        profile = runtime.store.profile(payload["profile"])
-        session = await runtime.sessions.open(login_profile(profile, payload.get("privilege")))
-        runtime.agents._notify({"type": "session_opened", "session": session.id, "profile": profile["id"]})
-        return {"session": session.id}
-
-    @app.delete("/api/sessions/{session_id}", dependencies=[Depends(admin)])
-    async def close_session(session_id: str):
-        session = runtime.sessions.sessions.get(session_id)
-        if session and (grant := runtime.agents.grants.get(session.grant_id)):
-            await runtime.agents.stop(grant.agent_id, grant.profile_id, grant.privilege)
-        await runtime.sessions.close(session_id)
-        return {"closed": session_id}
-
-    @app.post("/api/sessions/{session_id}/files", dependencies=[Depends(admin)])
-    async def human_files(session_id: str, payload: dict):
-        return await runtime.files.operate(session_id, payload["action"], payload["path"],
-                                           **{k: v for k, v in payload.items() if k not in {"action", "path"}})
-
-    @app.post("/api/sessions/{session_id}/copy", dependencies=[Depends(admin)])
-    async def human_copy(session_id: str, payload: dict):
-        return await runtime.files.copy(session_id, payload["path"], payload["destination"], destination_id=payload.get("destinationSession"))
 
     @app.post("/api/agents", dependencies=[Depends(admin)])
     async def create_agent(payload: dict, response: Response):
@@ -1204,56 +1063,10 @@ def create_app(root: Path | None = None) -> FastAPI:
         return {"sessions": [log_item(item, profiles) for item in older[:limit]], "next": order(older[limit - 1]) if len(older) > limit else None,
                 "loading": {"read": audit.sequence - left, "total": audit.sequence} if left else None}
 
-    @app.get("/api/activity/settings", dependencies=[Depends(admin)])
-    async def activity_settings():
-        return runtime.audit.settings()
-
     @app.put("/api/activity/settings", dependencies=[Depends(admin)])
     async def save_activity_settings(payload: dict):
         async with activity_lock:
-            return await asyncio.to_thread(runtime.save_activity_settings,
-                                           payload.get("directory"), payload.get("retention_days"), set(reviewing))
-
-    # The browser saves the download itself, so a large log never sits in the page's memory. A plain navigation
-    # cannot send the session, so a one-time cookie that lasts a minute stands in for it.
-    export_ticket: dict = {}
-
-    @app.post("/api/activity/export")
-    async def prepare_activity_export(payload: dict, request: Request, response: Response,
-                                      session: str = Depends(admin_session)):
-        days, encrypted = payload.get("days"), payload.get("encrypted") is not False
-        if days is not None and (type(days) is not int or not 1 <= days <= 3650):
-            raise ValueError("Export everything, or the last 1–3650 days.")
-        runtime.audit.require_index()
-        passphrase = backup.check_passphrase(payload.get("passphrase")) if encrypted else None
-        require_passkey(session, "activity_export", "", payload)
-        ticket = secrets.token_urlsafe(32)
-        export_ticket.clear()
-        export_ticket.update(hash=hashlib.sha256(ticket.encode()).hexdigest(), expires=time.monotonic() + 60,
-                             days=days, passphrase=passphrase)
-        response.headers["Cache-Control"] = "no-store"
-        response.set_cookie(EXPORT_COOKIE, ticket, max_age=60, path="/api/activity/export", httponly=True,
-                            samesite="strict", secure=public_url(request).startswith("https"))
-        return {"url": "/api/activity/export/download"}
-
-    @app.get("/api/activity/export/download")
-    async def download_activity_export(request: Request):
-        digest = hashlib.sha256(request.cookies.get(EXPORT_COOKIE, "").encode()).hexdigest()
-        if not export_ticket or time.monotonic() > export_ticket["expires"] or not secrets.compare_digest(
-                digest, export_ticket["hash"]):
-            raise HTTPException(401, "This download has expired. Start the export again.")
-        wanted = dict(export_ticket)
-        export_ticket.clear()
-        runtime.require_ready()
-        runtime.audit.write("activity_exported", {}, {"days": wanted["days"], "encrypted": bool(wanted["passphrase"])})
-        pieces = log_export.export(runtime.audit, runtime.reviewer.results(), wanted["days"])
-        name, kind = f"hilait-activity-{utc_now()[:10]}.jsonl", "application/x-ndjson"
-        if wanted["passphrase"]:
-            pieces, name, kind = log_export.seal(pieces, wanted["passphrase"]), name + ".hilait", "application/octet-stream"
-        result = StreamingResponse(pieces, media_type=kind, headers={
-            "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="{name}"'})
-        result.delete_cookie(EXPORT_COOKIE, path="/api/activity/export")
-        return result
+            return await asyncio.to_thread(runtime.save_retention, payload.get("retention_days"), set(reviewing))
 
     @app.post("/api/backup")
     async def create_backup(payload: dict, session: str = Depends(admin_session)):
@@ -1270,7 +1083,7 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def restore_backup(request: Request):
         """Body: one JSON line with the passphrase, then the backup file. Nothing is written to disk before it opens."""
         if not backup.is_fresh(runtime.store):
-            raise ValueError("A backup can be restored only on a new installation, before any connection, agent or secret is added.")
+            raise ValueError("A backup can be restored only on a new installation, before any machine, agent or secret is added.")
         body = bytearray()
         async for chunk in request.stream():
             body.extend(chunk)
@@ -1359,10 +1172,18 @@ def create_app(root: Path | None = None) -> FastAPI:
     async def save_secret(payload: dict, session: str = Depends(admin_session)):
         """Add a secret, or change one. The value is accepted here and never returned by any address."""
         require_passkey(session, "secret_save", str(payload.get("id") or "new"), payload)
-        item, change = await asyncio.to_thread(runtime.secrets.save, payload)
-        ended = runtime.secret_use.forget(item["id"]) if payload.get("end_approvals") else 0
-        runtime.audit.write(change["event"], {}, {**{key: item[key] for key in (
-            "name", "description", "service", "account", "profile_ids", "agent_ids", "expires", "once")}, "approvals_ended": ended})
+        item, event = await asyncio.to_thread(runtime.secrets.save, payload)
+        ended = runtime.secret_use.forget(item["id"])
+        runtime.audit.write(event, {}, {**{key: item[key] for key in ("name", "profile_ids", "agent_ids")}, "approvals_ended": ended})
+        runtime.agents._notify({"type": "secrets"})
+        return item
+
+    @app.post("/api/secrets/{secret_id}/keep")
+    async def keep_secret(secret_id: str, payload: dict, session: str = Depends(admin_session)):
+        """The owner keeps a secret that an earlier version would have deleted by itself. Agents can use it again."""
+        require_passkey(session, "secret_save", secret_id, payload)
+        item = await asyncio.to_thread(runtime.secrets.keep, secret_id)
+        runtime.audit.write("secret_kept", {}, {"name": item["name"]})
         runtime.agents._notify({"type": "secrets"})
         return item
 
@@ -1496,9 +1317,9 @@ def create_app(root: Path | None = None) -> FastAPI:
 
 
 def _terminal_input(runtime: Runtime, session) -> bool:
-    """Whether the owner may type: in an own session, and in that of an agent only while it is paused."""
+    """The owner may type only while the agent is paused."""
     grant = runtime.agents.grants.get(session.grant_id)
-    return session.grant_id is None or bool(grant) and grant.state == "Paused"
+    return bool(grant) and grant.state == "Paused"
 
 
 def _valid_socket(websocket: WebSocket, runtime: Runtime, token: str) -> bool:
@@ -1582,9 +1403,9 @@ async def _run_agent_tool(runtime: Runtime, identity: dict, tool: str, payload: 
         if tool == "terminal_screen":
             return await sessions.screen(session_id)
         if tool == "files":
-            result = await files.operate(session_id, payload["action"].lower(), payload["path"], for_agent=True,
+            result = await files.operate(session_id, payload["action"].lower(), payload["path"],
                                        guard=lambda: agents.owned(identity, grant.id, active=True),
-                                       **{k: v for k, v in payload.items() if k not in {"access", "action", "path", "for_agent", "guard"}})
+                                       **{k: v for k, v in payload.items() if k not in {"access", "action", "path", "guard"}})
             note_file(payload["action"].lower(), payload.get("destination"))
             return result
         if tool == "copy":

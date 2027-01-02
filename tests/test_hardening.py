@@ -223,15 +223,7 @@ async def test_restart_notice_works_while_locked_and_says_nothing_private(tmp_pa
     store.write("push.json", {**push._data(), "subscriptions": [{"id": "d"}]})
     await push.notify_restarted()
     assert [kind for kind, _ in sent] == ["restarted"] * 2  # retried once, then delivered
-    assert "locked" in sent[0][1]["title"]
-
-
-def test_ntfy_token_is_not_sent_to_a_new_server(tmp_path, unlock):
-    runtime = create_app(tmp_path).state.runtime
-    unlock(runtime)
-    runtime.ntfy.save({"server_url": "https://a.example", "topic": "t", "token": "secret"})
-    assert runtime.ntfy.save({"server_url": "https://a.example", "topic": "t2"})["has_token"] is True
-    assert runtime.ntfy.save({"server_url": "https://b.example", "topic": "t2"})["has_token"] is False
+    assert sent[0][1]["title"] == "Hilait restarted" and sent[0][1]["body"] == "Unlock it, so that agents can ask again."
 
 
 async def test_clear_sudo_during_request(machine):

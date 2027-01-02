@@ -25,7 +25,6 @@ def test_responsive_shell_and_bundled_fonts():
         assert "viewport-fit=cover" in html, page
     css = (STATIC / "app.css").read_text(encoding="utf-8")
     assert "min-width: 740px" not in css  # the workspace must not force sideways scrolling on phones
-    assert '[data-view="session"]' in css and '[data-view="list"]' in css
     theme = (STATIC / "theme.css").read_text(encoding="utf-8")
     for font in ("inter-latin-wght-normal.woff2", "inter-latin-ext-wght-normal.woff2"):
         assert font in theme and (STATIC / "fonts" / font).is_file()

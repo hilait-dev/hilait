@@ -154,11 +154,7 @@ class SecretUse:
             raise
         finally:
             session.note({"type": "result", "exitCode": code})
-        deleted = runtime.secrets.used(ids, grant.agent, worked=code == 0)
-        for item in chosen:
-            if item["name"] in deleted:
-                runtime.audit.write("secret_deleted", grant.context(), {"name": item["name"], "reason": "Used once"})
-                self.forget(item["id"])
+        runtime.secrets.used(ids, grant.agent)
         runtime.audit.write("secret_output", grant.context(), {
             "secrets": names, "exitCode": code, "truncated": truncated, "base64": base64.b64encode(output).decode()})
         shown = [name for name in names if f"[secret {name}]".encode() in output]
@@ -166,8 +162,7 @@ class SecretUse:
             runtime.sessions.hidden(session, set(shown), "the output of a command that used it")
         session.append(output.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
         runtime.agents._notify({"type": "secrets"})
-        return {"approved": True, "exitCode": code, "output": output.decode("utf-8", "replace"), "truncated": truncated,
-                **({"deleted": deleted} if deleted else {})}
+        return {"approved": True, "exitCode": code, "output": output.decode("utf-8", "replace"), "truncated": truncated}
 
     async def _ask(self, grant, chosen: list[dict], record: dict, covers: tuple) -> dict | None:
         """The owner's decision, or None if there is none yet. The same call finds the same request again."""
@@ -202,7 +197,7 @@ class SecretUse:
                 "connection": grant.connection, "account": grant.account, "privilege": grant.privilege, "requestedUtc": utc_now(),
                 "command": runtime.hiding.text(record["command"]), "purpose": record["purpose"], "delivery": record["delivery"],
                 "sudo": record["sudo"],
-                "secrets": [{key: entry[key] for key in ("id", "name", "description", "service", "account", "once")} for entry in chosen],
+                "secrets": [{key: entry[key] for key in ("id", "name")} for entry in chosen],
                 "exposed": [entry["name"] for entry in chosen
                             if reaches_arguments(record["command"], entry["name"], record["delivery"])]}
         self.requests[request_id] = (item, future)

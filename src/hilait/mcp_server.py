@@ -186,7 +186,7 @@ def register_agent_tools(mcp: MCPServer, call: Callable[[str, dict], Awaitable[A
     async def request_sudo(access: str, command: str, reason: str) -> dict:
         return await call("request_sudo", locals())
 
-    @mcp.tool(description="List the saved secrets (tokens, passwords, keys) that this agent may ask to use, with their service, account and machines. Names and descriptions only: nobody can read a value, not even the owner. Use use_secret to run a command with one. Never ask the user to paste a secret into the chat; if one is missing, ask them to add it in Hilait under Settings, Secrets, and to allow this agent.",
+    @mcp.tool(description="List the saved secrets (tokens, passwords, keys) that this agent may ask to use, and on which machines. Names only: nobody can read a value, not even the owner. Use use_secret to run a command with one. Never ask the user to paste a secret into the chat; if one is missing, ask them to add it in Hilait under Settings, Secrets, and to allow this agent.",
               annotations=tool_kind("List secrets", read_only=True, destructive=False, idempotent=True))
     async def secrets() -> list[dict]:
         return await call("secrets", {})

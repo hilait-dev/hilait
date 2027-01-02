@@ -25,7 +25,7 @@ FOCUS = r"""(() => {
 CONTRAST = r"""(() => {
   const light = color => { const [r, g, b] = color.match(/[\d.]+/g).slice(0, 3).map(v => (v /= 255) <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4);
     return .2126 * r + .7152 * g + .0722 * b; };
-  return [...document.querySelectorAll('.machine-problem, .form-error, .waiting-request :is(strong, small)')].filter(el => el.innerText && el.getClientRects().length).map(el => {
+  return [...document.querySelectorAll('.caution-text, .form-error, .waiting-request :is(strong, small)')].filter(el => el.innerText && el.getClientRects().length).map(el => {
     let behind = el; while (behind.parentElement && /, 0\)$|transparent/.test(getComputedStyle(behind).backgroundColor)) behind = behind.parentElement;
     const [a, b] = [light(getComputedStyle(el).color), light(getComputedStyle(behind).backgroundColor)].sort();
     return [el.innerText, (b + .05) / (a + .05)]; });
@@ -77,10 +77,11 @@ async def walk(screen: str) -> list[str]:
             await go_to("Yes, it is my machine")
             await enter("refused this username and password")
             for theme in ("dark", "light"):
-                await page.js(f"HilaitTheme.set('{theme}'), new Promise(done => setTimeout(done, 350))")
+                await page.theme(theme)
+                await asyncio.sleep(0.35)
                 problems += [f"{screen}, {theme}: {text!r} has a contrast of {ratio:.1f}" for text, ratio in await page.js(CONTRAST) if ratio < 4.5]
             await press(page, "Escape", 27)
-            await page.until("document.querySelector('#page').classList.contains('hidden')")
+            await page.sees("Your machines")
             problems += page.errors
     return problems
 

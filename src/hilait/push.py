@@ -210,8 +210,8 @@ class WebPush:
             await asyncio.sleep(delay)
             if self.store.unlocked or not self._data().get("subscriptions"):
                 return
-            outcome = await self.notify("restarted", {}, title="Hilait restarted and is locked",
-                                        body="Sign in with your passkey to unlock it. Agents cannot connect until then.",
+            outcome = await self.notify("restarted", {}, title="Hilait restarted",
+                                        body="Unlock it, so that agents can ask again.",
                                         url="/", tag="hilait-locked", ttl=86400)
             if any(result in {"ok", "expired"} for result in outcome.values()):
                 return
@@ -222,10 +222,9 @@ class WebPush:
                           body=preview, url=f"/approve/{grant.id}", tag=f"request-{grant.id}")
 
     async def notify_agent_token(self, request: dict) -> None:
-        reason = request["reason"][:160].strip() + ("…" if len(request["reason"]) > 160 else "")
         await self.notify("agent_token_request", {"enrollment_id": request["id"]},
-                          title=f"Unverified token request: {request['name']}",
-                          body=f"Approve only if you started this agent, with the code it gives you. Reason: {reason}",
+                          title=f"A new agent named {request['name']} wants to connect",
+                          body="Only approve it if you started it. You need the code that it gives you.",
                           url=f"/#agent={request['id']}", tag=f"token-{request['id']}")
 
     @staticmethod
@@ -241,7 +240,7 @@ class WebPush:
         await self.notify("sudo_request", {"grant": item.get("grant"), "agent": item.get("agent"),
                                            "connection": item.get("connection")},
                           title=f"{item['agent']} wants to run a sudo command {self._target(item)}",
-                          body=(command[:200] + ("…" if len(command) > 200 else "")) + (f"\n{item['reason'][:160]}" if item.get("reason") else ""),
+                          body=command[:200] + ("…" if len(command) > 200 else ""),
                           url=f"/approve/sudo/{item['id']}", tag=f"sudo-{item['id']}")
 
     async def notify_secret(self, item: dict) -> None:

@@ -198,7 +198,7 @@ def modern(profile, store, agents, problems=None):
         if row["private_key_info"]:
             row["private_key_info"] = {k: row["private_key_info"].get(k) for k in ("type", "fingerprint", "encrypted")}
         rows.append(row)
-    return {**{k: profile[k] for k in ("id", "name", "host", "group_id") if k in profile}, "port": int(profile.get("port", 22)),
+    return {**{k: profile[k] for k in ("id", "name", "host") if k in profile}, "port": int(profile.get("port", 22)),
             "platform": profile.get("platform", "unix"), "credential_revisions": profile.get("credential_revisions", {}),
             "accounts": rows, "default_account": profile.get("default_account") or rows[0]["id"]}
 

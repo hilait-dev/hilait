@@ -76,7 +76,7 @@ def main() -> None:
                                   data_dir=data_dir, health_url=args.health_url or found["health_url"])
         print("Hilait updater installed:\n  " + "\n  ".join(written))
         print(f"Service {args.unit}, data {data_dir}, health {args.health_url or found['health_url']}.")
-        print("Open Settings → Updates in Hilait to install new versions.")
+        print("Open Settings → Update in Hilait to install new versions.")
         return
     if args.command == "mcp":
         from .mcp_server import build_mcp

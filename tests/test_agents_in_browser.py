@@ -81,7 +81,7 @@ async def test_a_notification_opens_its_request_and_deny_ends_it(tmp_path):
         await page.open(f"{hilait.url}/#agent={second['id']}")
         await page.sees("A new agent named Nice[U+202E] agent wants to connect", "Hidden characters")
         await page.click("Deny", "#page")
-        await page.sees("May ask to use web-01 and backup-01")
+        await page.sees("May ask to use backup-01 and web-01")
         assert [item["id"] for item in runtime.enrollment.pending()] == [first["id"]]
 
         # Who waits already when the page opens could be anybody: it is listed, and the page does not turn into it.
@@ -112,7 +112,7 @@ async def test_the_page_of_an_agent_replaces_the_authorizations(tmp_path):
         runtime.agents.create_authorization(claude, "backup", 24 * 30)
         last = (datetime.now(timezone.utc) + timedelta(hours=24 * 30)).astimezone().year
         await page.open(f"{hilait.url}/#settings=agents")  # a link of an earlier version
-        await page.sees("May ask to use web-01 and backup-01", "Without asking: the account admin on web-01, until you revoke it", "May not ask for any machine")
+        await page.sees("May ask to use backup-01 and web-01", "Without asking: the account admin on web-01, until you revoke it", "May not ask for any machine")
         await page.click("Claude Code", "#agents-page")
         await page.sees("May use without asking", "The account admin on web-01", "Until you revoke it", "Revoke")
         assert str(last) in await page.js("document.querySelector('#page form .card:last-child small').innerText"), "a month needs a date"
@@ -127,7 +127,7 @@ async def test_the_page_of_an_agent_replaces_the_authorizations(tmp_path):
         profiles[0]["accounts"][0]["allowed_agent_ids"] = []
         runtime.store.save_profiles(profiles)
         runtime.agents._notify({"type": "profiles"})
-        await page.until("[...document.querySelectorAll('#page form input')].map(box => box.checked).join() === 'false,false,true'")
+        await page.until("[...document.querySelectorAll('#page form input')].map(box => box.checked).join() === 'true,false,false'")
         await page.click("backup-01", "#page form")
         await page.sees("It cannot ask for any machine until you choose one.")
         await page.click("web-01 · deploy")
@@ -140,7 +140,7 @@ async def test_the_page_of_an_agent_replaces_the_authorizations(tmp_path):
         await page.click("web-01 · deploy")
         await page.click("Agents", "#page")
         await page.click("Claude Code", "#agents-page")
-        assert await page.js("document.querySelector('#page form input').checked")
+        assert await page.js("document.querySelectorAll('#page form input')[1].checked")
         await page.click("Remove Claude Code")
         await page.click("Remove Claude Code", "#modal")
         await page.until("document.querySelectorAll('#agents-page .card').length === 1")

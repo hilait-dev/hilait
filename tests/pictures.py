@@ -62,7 +62,8 @@ class Camera:
         if self.only and name not in self.only:
             return
         for theme in ("dark", "light"):
-            await page.js(f"HilaitTheme.set('{theme}'), new Promise(done => setTimeout(done, 350))")
+            await page.theme(theme)
+            await asyncio.sleep(0.35)
             path = self.folder / f"{name}-{SCREENS[self.screen][0]}-{theme}.png"
             await page.picture(path)
             self.taken.append(path)
@@ -155,7 +156,7 @@ async def logs(hilait, page, take) -> None:
     await take("log-entry-end")
     await page.open(hilait.url)
     await page.click("Settings")
-    await page.click("AI review", "#modal")
+    await page.click("Set up: AI review")
     await page.sees("It is off until you connect a model.")
     await take("ai-review-off")
     reviewer.save_settings({"model": "example-model"})
@@ -180,11 +181,23 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             runtime = hilait.app.state.runtime
             store = runtime.store
             take = lambda name: camera.take(page, name)  # noqa: E731
+            rows = store.profiles(), store.agents()
+            store.save_profiles([])
+            store.write("agents.json", [])
+            await page.open(hilait.url)
+            await page.sees("Add your first machine")
+            await take("machines-first")
+            await page.click("Restore a backup")
+            await page.sees("‹ Settings")
+            await take("settings-restore")
+            store.save_profiles(rows[0])
+            store.write("agents.json", rows[1])
+            await page.open(hilait.url)
             await machines(hilait)
             store.create_agent(LONG_AGENT)
             allow_all(store)
             for name, value in (("DEPLOY_TOKEN", "invented-value-1"), ("TAILSCALE_KEY", "invented-value-2")):
-                runtime.secrets.save({"name": name, "service": "example.com", "value": value, "profile_ids": [p["id"] for p in store.profiles()],
+                runtime.secrets.save({"name": name, "value": value, "profile_ids": [p["id"] for p in store.profiles()],
                                       "agent_ids": [a["id"] for a in store.agents()]})
 
             async def ask(agent="Claude Code", machine="web-01", purpose=PURPOSE, **more):
@@ -333,9 +346,29 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             runtime.enrollment.requests.update(requests)
             await page.open(hilait.url)
             await page.click("Settings")
-            await page.click("Secrets", "#modal")
+            await page.sees("DEPLOY_TOKEN and TAILSCALE_KEY that agents may use", "You have only one.", "newest version")
+            await take("settings")
+            await page.click("Change: Secrets")
             await page.sees("Read each command before you approve it.")
             await take("settings-secrets")
+            await page.click("Add a secret")
+            await take("settings-secret")
+            for place in ("Notifications", "Passkeys", "Log", "Backup", "Update"):
+                await page.open(hilait.url)
+                await page.click("Settings")
+                await page.sees("newest version")
+                await page.js(f"[...document.querySelectorAll('#settings-page .card button')].find(button => (button.getAttribute('aria-label') || button.innerText).includes('{place}')).click()")
+                await page.sees("‹ Settings")
+                await asyncio.sleep(0.5)
+                await take(f"settings-{place.lower()}")
+            secrets = store.read_secure("secrets.enc", [])
+            store.write_secure("secrets.enc", [{**row, "ask_keep": True} for row in secrets])
+            await page.open(hilait.url)
+            await page.sees("Keep DEPLOY_TOKEN?")
+            await take("keep-secrets")
+            store.write_secure("secrets.enc", secrets)
+            await page.open(hilait.url)
+            await page.click("Settings")
             if not only or only & {"log", "log-entry", "log-entry-middle", "log-entry-end", "ai-review-off", "ai-review-on", "ai-review-not-working"}:
                 await logs(hilait, page, take)
                 await page.open(hilait.url)
@@ -346,20 +379,23 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
                     runtime.push.subscribe({"endpoint": f"https://fcm.googleapis.com/fcm/send/{len(name)}", "name": name,
                                             "keys": {"p256dh": b64url(key), "auth": b64url(bytes(16))}})
                 set_up(runtime.passkeys, SoftAuthenticator(hilait.url, "localhost"), "Old laptop")
+                await page.open(hilait.url)
+                await page.click("Settings")
+                await page.sees("2 passkeys")
                 hilait.wire.cut_live()
                 await page.sees("No connection to Hilait.")
-                await page.click("Notifications", "#modal")
+                await page.click("Change: Notifications")
                 await page.sees("Windows · Edge")
                 await page.js(approve.FOREIGN % ("false", approve.PAGE))
                 await page.click("Remove", ".push-device")
                 await page.sees("Press Remove again.")
                 await take("notifications-no-answer")
-                await page.js("window.back()")
+                await page.click("Settings", "#page")
                 await page.js("""(() => { const here = {endpoint: 'https://fcm.googleapis.com/fcm/send/14', unsubscribe: async () => {}};
                   Object.defineProperty(Notification, 'permission', {configurable: true, get: () => 'granted'});
                   window.subscribed = PushManager.prototype.getSubscription; PushManager.prototype.getSubscription = async () => here; })()""")
                 await page.until("navigator.serviceWorker.getRegistration('/').then(Boolean)")
-                await page.click("Notifications", "#modal")
+                await page.click("Change: Notifications")
                 await page.sees("Notifications are on.")
                 await page.js(approve.FOREIGN % ("false", approve.PAGE))
                 await page.click("Turn off", "#push-area")
@@ -368,15 +404,16 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
                 await page.js("PushManager.prototype.getSubscription = window.subscribed; delete Notification.permission")
                 for device in runtime.push.public_settings()["devices"]:
                     runtime.push.remove(device["id"])  # later requests must not be sent to the addresses of invented devices
-                await page.js("window.back()")
-                await page.click("Passkeys", "#modal")
+                await page.click("Settings", "#page")
+                await page.click("Change: Passkeys")
                 await page.sees("Old laptop")
                 await page.js(approve.FOREIGN % ("false", approve.PAGE))
-                await page.click("Remove", "#modal .setting-list .setting-row:last-child")
+                await page.click("Remove", "#page .setting-list .setting-row:last-child")
                 await page.click("Remove passkey", "#modal")
                 await page.sees("Press Remove passkey again.")
                 await take("passkey-no-answer")
-                await page.js("window.back()")
+                await page.click("Cancel", "#modal")
+                await page.click("Settings", "#page")
                 hilait.wire.repair()
                 await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
 

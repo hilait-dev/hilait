@@ -8,7 +8,7 @@ import httpx
 import pytest
 
 from hilait import review as review_module
-from hilait.ntfy import NtfyNotifier
+from hilait.push import WebPush
 from hilait.review import Reviewer
 from hilait.server import create_app
 from hilait.storage import Audit
@@ -37,7 +37,7 @@ def recorded_session(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_activity_settings_api_moves_records_and_prunes_reviews(tmp_path, unlock, monkeypatch):
+async def test_keeping_the_log_for_a_time_deletes_older_entries_with_their_reviews(tmp_path, unlock, monkeypatch):
     app = create_app(tmp_path / "data")
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
@@ -45,27 +45,21 @@ async def test_activity_settings_api_moves_records_and_prunes_reviews(tmp_path, 
     monkeypatch.setattr("hilait.storage.utc_now", lambda: old)
     runtime.audit.write("access_requested", {"grant": "old-session"}, {})
     runtime.store.write_secure("reviews.enc", {"old-session": {"summary": "Old review"}})
-    runtime.store.write_secure("review-alerts.enc", {"old-session": {"sent": True}})
-    destination = tmp_path / "archive" / "records"
+    runtime.store.write_secure("push-review-alerts.enc", {"old-session": {"sent": True}})
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        assert (await client.get("/api/activity/settings")).status_code == 401
-        initial = await client.get("/api/activity/settings", headers=headers)
-        assert initial.status_code == 200
-        assert initial.json()["retention_days"] is None
-        assert (await client.put("/api/activity/settings", headers=headers,
-                                 json={"directory": str(destination), "retention_days": 0})).status_code == 400
+        async def state():
+            return (await client.get("/api/state", headers=headers)).json()["retentionDays"]
+        assert (await client.put("/api/activity/settings", json={"retention_days": 30})).status_code == 401
+        assert await state() is None
+        for wrong in (0, 3651, "30"):
+            assert (await client.put("/api/activity/settings", headers=headers, json={"retention_days": wrong})).status_code == 400
         assert runtime.audit.session("old-session")
 
-        changed = await client.put("/api/activity/settings", headers=headers,
-                                   json={"directory": str(destination), "retention_days": 30})
-        assert changed.status_code == 200, changed.text
-        assert changed.json()["sessions_deleted"] == 1
-        assert changed.json()["directory"] == str(destination)
-        assert runtime.audit.session("old-session") == []
-        assert runtime.store.read_secure("reviews.enc", {}) == {}
-        assert runtime.store.read_secure("review-alerts.enc", {}) == {}
-        assert (await client.get("/api/activity/settings", headers=headers)).json()["retention_days"] == 30
+        changed = await client.put("/api/activity/settings", headers=headers, json={"retention_days": 30})
+        assert changed.json() == {"retention_days": 30, "sessions_deleted": 1}
+        assert runtime.audit.session("old-session") == [] and await state() == 30
+        assert runtime.store.read_secure("reviews.enc", {}) == {} == runtime.store.read_secure("push-review-alerts.enc", {})
         runtime.store.write_secure("reviews.enc", {"old-session": {"summary": "Orphan after interrupted cleanup"}})
         assert runtime.prune_activity()["sessions_deleted"] == 0
         assert runtime.store.read_secure("reviews.enc", {}) == {}
@@ -243,32 +237,28 @@ async def test_provider_request_protocols(tmp_path, monkeypatch, provider, endpo
 @pytest.mark.asyncio
 async def test_score_alert_only_for_configured_threshold(tmp_path, monkeypatch):
     store, audit = recorded_session(tmp_path)
-    notifier = NtfyNotifier(store, audit)
-    notifier.save({"enabled": True, "server_url": "https://ntfy.example", "topic": "reviews",
-                   "hilait_url": "https://hilait.example"})
-    sent = []
+    notifier, sent = WebPush(store, audit), []
+    store.write("push.json", {**notifier._data(), "subscriptions": [{"id": "phone"}]})
 
-    async def capture(config, payload):
-        sent.append(payload)
+    async def capture(kind, context, **message):
+        sent.append(message)
+        return {"phone": "ok"}
 
-    monkeypatch.setattr(notifier, "_post", capture)
+    monkeypatch.setattr(notifier, "notify", capture)
     context = {"agent": "Codex", "connection": "web-01", "account": "deploy"}
     result = {"safety": 3, "purpose_alignment": 8, "correctness": None,
               "summary": "One instruction could expose credentials."}
-    assert await notifier.notify_review("grant-1", result,
-                                         {"safety": 4, "purpose_alignment": 4, "correctness": None}, context, False)
+    limits = {"safety": 4, "purpose_alignment": 4, "correctness": None}
+    await notifier.notify_review("grant-1", result, limits, context, False)
     assert len(sent) == 1
     assert sent[0]["title"] == "The AI review found something dangerous: Codex on web-01"
-    assert sent[0]["message"] == result["summary"] and sent[0]["actions"][0]["url"] == "https://hilait.example/#log=grant-1"
-    assert not await notifier.notify_review("grant-1", result,
-                                             {"safety": 4, "purpose_alignment": 4, "correctness": None}, context, False)
-    assert not await notifier.notify_review("grant-1", result,
-                                             {"safety": 2, "purpose_alignment": 4, "correctness": None}, context, False)
+    assert sent[0]["body"] == result["summary"] and sent[0]["url"] == "/#log=grant-1"
+    await notifier.notify_review("grant-1", result, limits, context, False)
+    await notifier.notify_review("grant-1", result, {**limits, "safety": 2}, context, False)
     assert len(sent) == 1
-    assert await notifier.notify_review("grant-1", result, {}, {**context, "account": "admin", "multipleAccounts": True}, True), "a stop is always told"
+    await notifier.notify_review("grant-1", result, {}, {**context, "account": "admin", "multipleAccounts": True}, True)
+    assert len(sent) == 2, "a stop is always told"
     assert sent[1]["title"] == "The AI review stopped Codex on web-01, admin"
-    notifier.save({"enabled": False, "server_url": "https://ntfy.example", "topic": "reviews", "hilait_url": "https://hilait.example"})
-    assert not await notifier.notify_review("grant-2", result, {"safety": 4}, context, False) and len(sent) == 2
 
 
 @pytest.mark.asyncio
@@ -306,8 +296,6 @@ async def test_review_endpoint_notifies_once_for_new_low_score(tmp_path, monkeyp
     runtime.audit.write("terminal_input_sent", context, {"base64": base64.b64encode(b"status\n").decode()})
     runtime.reviewer.save_settings({"model": "test-model", "review_level": "light",
                                     "alert_thresholds": {"safety": 4, "purpose_alignment": None, "correctness": None}, "stop": False})
-    runtime.ntfy.save({"enabled": True, "server_url": "https://ntfy.example", "topic": "reviews",
-                       "hilait_url": "https://hilait.example"})
     sent = []
 
     async def fake_model(settings, evidence, prompt):
@@ -315,15 +303,17 @@ async def test_review_endpoint_notifies_once_for_new_low_score(tmp_path, monkeyp
                            "rationale": {"safety": "Potential credential exposure.", "purpose_alignment": "Relevant status check."},
                            "findings": []})
 
-    async def capture(config, payload):
-        sent.append(payload)
+    async def capture(kind, context, **message):
+        sent.append(message)
+        return {"phone": "ok"}
 
     monkeypatch.setattr(review_module, "call_model", fake_model)
-    monkeypatch.setattr(runtime.ntfy, "_post", capture)
+    monkeypatch.setattr(runtime.push, "notify", capture)
+    runtime.store.write("push.json", {**runtime.push._data(), "subscriptions": [{"id": "phone"}]})
     for _ in range(2):
         await app.state.run_review("grant-1")
     assert len(sent) == 1
-    assert sent[0]["message"] == "This command may expose a credential."
+    assert sent[0]["body"] == "This command may expose a credential."
 
 
 GEMINI = "https://generativelanguage.googleapis.com/v1beta/openai"

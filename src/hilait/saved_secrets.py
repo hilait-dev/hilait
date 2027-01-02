@@ -8,13 +8,15 @@ from __future__ import annotations
 import re
 import threading
 import uuid
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
+from .accounts import FieldError
 from .hiding import SHORTEST, Hiding
 from .storage import Store, utc_now
 
 FILE = "secrets.enc"
 NAME = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+KEPT = ("id", "name", "value", "profile_ids", "agent_ids", "created_utc", "replaced_utc", "last_used_utc", "last_used_by")
 MAX_SECRETS, MAX_VALUE = 200, 64 * 1024
 # Variables that a shell or a program obeys; a secret with such a name would change how the command runs.
 RESERVED = {"PATH", "HOME", "IFS", "ENV", "SHELL", "USER", "LOGNAME", "PWD", "OLDPWD", "TERM", "LANG", "PS1", "PS2", "PS4", "CDPATH",
@@ -24,28 +26,36 @@ RESERVED = {"PATH", "HOME", "IFS", "ENV", "SHELL", "USER", "LOGNAME", "PWD", "OL
 RESERVED_STARTS = ("LD_", "DYLD_", "BASH", "LC_", "GIT_", "SUDO_", "XDG_", "HILAIT")
 
 
-def _line(value, what: str, limit: int, *, required: bool = False) -> str:
-    text = " ".join(str(value or "").split())
-    if required and not text:
-        raise ValueError(f"Fill in {what}.")
-    if len(text) > limit:
-        raise ValueError(f"Use at most {limit} characters for {what}.")
-    return text
+def modern(items: list[dict], profiles: list[dict]) -> tuple[list[dict], list[str]]:
+    """What versions up to 1.3.5 saved, in the form of today, and the names of those whose end date is over.
+
+    Hilait no longer deletes a secret by itself. One that had an end date, or was for one use, waits for the owner."""
+    today, found, over = datetime.now(timezone.utc).date().isoformat(), [], []
+    for item in items:
+        if (item.get("expires") or today) < today:
+            over.append(item["name"])
+            continue
+        row = {key: item.get(key) for key in KEPT}
+        if row["profile_ids"] is None:  # all machines, also future ones: those of today
+            row["profile_ids"] = sorted(profile["id"] for profile in profiles)
+        row["ask_keep"] = bool(item.get("ask_keep") or item.get("expires") or item.get("once"))
+        found.append(row)
+    return found, over
 
 
 def check_value(value) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ValueError("Enter the value of the secret.")
+        raise FieldError("value", "Enter the secret.")
     if "\0" in value:
-        raise ValueError("A secret can't contain a zero byte.")
+        raise FieldError("value", "A secret can't contain a zero byte.")
     value = value.replace("\r\n", "\n").strip()
     if "\n" in value:
         value += "\n"  # key and certificate files end with one, and some programs insist on it
     if len(value) < SHORTEST or len(set(value)) < 4:
-        raise ValueError(f"Use at least {SHORTEST} characters. Hilait hides the value wherever it appears, "
-                         "and a short one would also hide ordinary text.")
+        raise FieldError("value", f"Use at least {SHORTEST} characters. Hilait hides the value wherever it appears, "
+                                  "and a short one would also hide ordinary text.")
     if len(value.encode()) > MAX_VALUE:
-        raise ValueError("A secret can be at most 64 KB.")
+        raise FieldError("value", "A secret can be at most 64 KB.")
     return value
 
 
@@ -54,10 +64,15 @@ class Secrets:
         self.store, self.hiding = store, hiding
         self.lock = threading.RLock()
 
-    def load(self) -> None:
-        """After unlocking: from now on nothing may show these values."""
-        for item in self._all():
+    def load(self) -> list[str]:
+        """After unlocking: from now on nothing may show these values. Returns the names of those whose end date was over."""
+        items = self._all()
+        for item in items:
             self.hiding.add(item["name"], self.store.decrypt(item["value"]))
+        new, over = modern(items, self.store.profiles())
+        if new != items:
+            self.store.write_secure(FILE, new)
+        return over
 
     def _all(self) -> list[dict]:
         return self.store.read_secure(FILE, [])
@@ -76,7 +91,7 @@ class Secrets:
         """For the owner's page: everything except the value, and nothing that hints at it."""
         return [self._public(item) for item in sorted(self._all(), key=lambda item: item["name"])]
 
-    def save(self, payload: dict) -> tuple[dict, dict]:
+    def save(self, payload: dict) -> tuple[dict, str]:
         """Add a secret, or change the one with this id. Returns it and what happened, for the log."""
         with self.lock:
             items = self._all()
@@ -85,19 +100,15 @@ class Secrets:
                 raise KeyError("Secret not found.")
             name = str(payload.get("name") or "").strip()
             if not NAME.fullmatch(name):
-                raise ValueError("Use capital letters, digits and _ for the name, starting with a letter. Example: GITHUB_DEPLOY")
+                raise FieldError("name", "Use capital letters, digits and _ for the name, starting with a letter. Example: GITHUB_DEPLOY")
             if name in RESERVED or name.startswith(RESERVED_STARTS):
-                raise ValueError(f"{name} has a meaning of its own on the machines. Choose another name, such as MY_{name}.")
+                raise FieldError("name", f"{name} has a meaning of its own on the machines. Choose another name, such as MY_{name}.")
             if any(item["name"] == name and item is not current for item in items):
-                raise ValueError("There is already a secret with that name.")
+                raise FieldError("name", "There is already a secret with that name.")
             if current is None and len(items) >= MAX_SECRETS:
                 raise ValueError(f"Hilait keeps at most {MAX_SECRETS} secrets.")
-            details = {"name": name, "description": _line(payload.get("description"), "the description", 300),
-                       "service": _line(payload.get("service"), "the service", 200, required=True),
-                       "account": _line(payload.get("account"), "the account", 200),
-                       "profile_ids": self._chosen(payload.get("profile_ids"), self.store.profiles(), "machine", all_allowed=True),
-                       "agent_ids": self._chosen(payload.get("agent_ids") or [], self.store.agents(), "agent"),
-                       "expires": self._date(payload.get("expires")), "once": bool(payload.get("once"))}
+            details = {"name": name, "profile_ids": self._chosen(payload.get("profile_ids"), self.store.profiles()),
+                       "agent_ids": self._chosen(payload.get("agent_ids"), self.store.agents())}
             replaced = payload.get("value") not in (None, "")
             if current is None or replaced:
                 value = check_value(payload.get("value"))
@@ -107,7 +118,7 @@ class Secrets:
                 self.hiding.add(name, self.store.decrypt(current["value"]))
             if current is None:
                 current = {"id": str(uuid.uuid4()), "created_utc": utc_now(), "replaced_utc": None,
-                           "last_used_utc": None, "last_used_by": None}
+                           "last_used_utc": None, "last_used_by": None, "ask_keep": False}
                 items.append(current)
                 event = "secret_added"
             else:
@@ -116,26 +127,24 @@ class Secrets:
                     details["replaced_utc"] = utc_now()
             current.update(details)
             self.store.write_secure(FILE, items)
-            return self._public(current), {"event": event}
+            return self._public(current), event
 
     @staticmethod
-    def _chosen(ids, known: list[dict], what: str, *, all_allowed: bool = False) -> list[str] | None:
-        if ids is None and all_allowed:
-            return None
+    def _chosen(ids, known: list[dict]) -> list[str]:
         if not isinstance(ids, list) or not set(ids) <= {item["id"] for item in known}:
-            raise ValueError(f"Unknown {what} for this secret.")
-        if all_allowed and not ids:
-            raise ValueError("Choose at least one machine for this secret, or all of them.")
+            raise ValueError("Something else was changed in Hilait at the same time. Try again.")
         return sorted(set(ids))
 
-    @staticmethod
-    def _date(value) -> str | None:
-        if not value:
-            return None
-        try:
-            return date.fromisoformat(str(value)).isoformat()
-        except ValueError:
-            raise ValueError("Enter the expiry date as year-month-day.") from None
+    def keep(self, secret_id: str) -> dict:
+        """The owner answered: it stays until the owner deletes it."""
+        with self.lock:
+            self.get(secret_id)
+            items = self._all()
+            for item in items:
+                if item["id"] == secret_id:
+                    item["ask_keep"] = False
+            self.store.write_secure(FILE, items)
+            return self.get(secret_id)
 
     def delete(self, secret_id: str) -> dict:
         with self.lock:
@@ -144,20 +153,14 @@ class Secrets:
             return item
 
     # -- for agents ------------------------------------------------------------
-    @staticmethod
-    def expired(item: dict) -> bool:
-        return bool(item.get("expires")) and datetime.now(timezone.utc).date().isoformat() > item["expires"]
-
     def for_agent(self, agent_id: str, connections: list[dict]) -> list[dict]:
         """What this agent may ask for, and on which of the machines that it can see anyway."""
         found = []
         for item in self.public():
             machines = [{"id": machine["id"], "name": machine["name"]} for machine in connections
-                        if item["profile_ids"] is None or machine["id"] in item["profile_ids"]]
-            if agent_id in item["agent_ids"] and machines and not self.expired(item):
-                found.append({"name": item["name"], "description": item["description"], "service": item["service"],
-                              "account": item["account"], "connections": machines, "expires": item["expires"],
-                              "deletedAfterUse": item["once"]})
+                        if machine["id"] in item["profile_ids"]]
+            if agent_id in item["agent_ids"] and machines and not item["ask_keep"]:
+                found.append({"name": item["name"], "connections": machines})
         return found
 
     def allowed(self, names, agent_id: str, profile_id: str) -> list[dict]:
@@ -168,12 +171,11 @@ class Secrets:
         for name in names:
             item = items.get(name)
             # One answer for all cases, so that an agent does not learn which other secrets exist.
-            if (item is None or agent_id not in item["agent_ids"]
-                    or item["profile_ids"] is not None and profile_id not in item["profile_ids"]):
+            if (item is None or agent_id not in item["agent_ids"] or profile_id not in item["profile_ids"]):
                 raise PermissionError(f"The secret {str(name)[:64]} is not available to you on this machine. Call secrets to see "
                                       "what you may ask for; the owner can allow more in Settings, Secrets.")
-            if self.expired(item):
-                raise PermissionError(f"The secret {name} has expired. Its owner can change it in Settings, Secrets.")
+            if item["ask_keep"]:
+                raise PermissionError(f"The secret {name} is not ready. Its owner has to say in Hilait whether to keep it.")
             found.append(item)
         return found
 
@@ -183,22 +185,18 @@ class Secrets:
             items = {item["id"]: item for item in self._all()}
             return [self.store.decrypt(items[secret_id]["value"]) for secret_id in secret_ids]
 
-    def used(self, secret_ids: list[str], agent: str, *, worked: bool) -> list[str]:
-        """Note the use, and delete the ones meant for a single use if the command worked. Returns their names."""
+    def used(self, secret_ids: list[str], agent: str) -> None:
         with self.lock:
-            items, deleted = self._all(), []
+            items = self._all()
             for item in items:
                 if item["id"] in secret_ids:
                     item.update(last_used_utc=utc_now(), last_used_by=agent)
-                    if item["once"] and worked:
-                        deleted.append(item["id"])
-            self.store.write_secure(FILE, [item for item in items if item["id"] not in deleted])
-            return [item["name"] for item in items if item["id"] in deleted]
+            self.store.write_secure(FILE, items)
 
     # -- backup ----------------------------------------------------------------
     def export(self) -> list[dict]:
-        """With values, for the encrypted backup. One-time secrets stay out: a copy could be used again."""
-        return [{**item, "value": self.store.decrypt(item["value"])} for item in self._all() if not item["once"]]
+        """With values, for the encrypted backup."""
+        return [{**item, "value": self.store.decrypt(item["value"])} for item in self._all()]
 
     def restore(self, items: list[dict]) -> None:
         self.store.write_secure(FILE, [{**item, "value": self.store.encrypt(item["value"])} for item in items])

@@ -39,7 +39,7 @@ FAILURES_RECORDED = 20  # failed sign-ins written to the activity log per hour; 
 # These always ask: they approve something, expose credentials, change who can sign in, or replace the running code.
 # Denying, pausing, stopping and removing never ask.
 ACTIONS = {"grant_approve", "sudo_approve", "secret_use", "agent_token_approve", "secret_save", "connection_address", "account_change",
-           "sudo_password", "passkey_add", "passkey_delete", "backup_create", "activity_export", "hilait_update"}
+           "passkey_add", "passkey_delete", "backup_create", "hilait_update"}
 ALG_ES256, ALG_EDDSA, ALG_RS256 = -7, -8, -257
 FLAG_UP, FLAG_UV, FLAG_AT = 0x01, 0x04, 0x40
 

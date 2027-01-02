@@ -181,7 +181,7 @@ async def test_signing_in_does_not_wait_for_the_log(tmp_path, unlock, monkeypatc
     unlock(runtime)
     fill(runtime.audit, 100)
     runtime.store.write_secure("reviews.enc", {"g1": {"safety": 9}})
-    runtime.audit.update_settings(str(runtime.audit.path), 30)
+    runtime.audit.set_retention(30)
     go = paused(monkeypatch)
     app = create_app(tmp_path)
     restarted = app.state.runtime

@@ -26,9 +26,7 @@ The plugins work from this repository. Neither is in a public directory yet.
 
 - Secrets for jobs that run without the owner: approvals for a period or until revoked.
 - Hilait sends a web request itself and adds the token, so that the value never reaches a machine. The service then becomes a rule: only that address.
-- Typing a secret into the owner's own terminal at a hidden prompt, as with the sudo password. Secrets on Windows machines.
-- Pointing out when two secrets have the same service and account. It was in the design, and is not built.
-- Groups of connections decide which machines an agent sees. Today a group changes nothing for agents, and this needs a passkey check.
+- Secrets on Windows machines.
 - OAuth, so that apps which cannot send a fixed token can connect to Hilait.
 
 ## Documentation

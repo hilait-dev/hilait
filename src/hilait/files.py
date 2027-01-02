@@ -55,7 +55,7 @@ class FileService:
         self.sessions, self.audit = sessions, audit
 
     async def operate(self, session_id: str, action: str, path: str, *, guard: Callable[[], None] | None = None,
-                      for_agent: bool = False, **args) -> dict:
+                      **args) -> dict:
         session = self.sessions.get(session_id)
         path = remote_path(path, session.profile.get("platform") == "windows")
         if action in {"chmod", "symlink"} and session.profile.get("platform") == "windows":
@@ -67,7 +67,7 @@ class FileService:
             try:
                 if guard:
                     guard()
-                if for_agent and action == "read":
+                if action == "read":
                     result = await asyncio.to_thread(self._read_hidden, session, path, args)
                 else:
                     result = await asyncio.to_thread(self._operate_sync, session, action, path, args)
@@ -112,14 +112,6 @@ class FileService:
                         "nextOffset": offset + 200 if offset + 200 < len(entries) else None}
             if action == "stat":
                 return info(sftp.lstat(path), posixpath.basename(path))
-            if action == "read":
-                count = int(args.get("count", 65536))
-                if not 0 <= count <= MAX_CHUNK:
-                    raise ValueError("Read count must be at most 256 KiB.")
-                with sftp.open(path, "rb") as stream:
-                    stream.seek(max(0, int(args.get("offset", 0))))
-                    data = stream.read(count)
-                return {"base64": base64.b64encode(data).decode(), "count": len(data)}
             if action == "write":
                 data = base64.b64decode(args.get("base64", ""), validate=True)
                 if len(data) > MAX_CHUNK:

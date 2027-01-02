@@ -104,12 +104,6 @@ async def test_stop_closes_the_session_even_if_something_cannot_be_saved(world, 
     assert grant.state == "Revoked" and not world.runtime.sessions.sessions
 
 
-async def test_closing_the_session_of_an_agent_is_the_same_stop(world):
-    grant = await work(world, world.codex, permanent=True)
-    assert (await world.client.delete(f"/api/sessions/{grant.session_id}")).status_code == 200
-    assert grant.state == "Revoked" and world.agents.active_authorizations() == []
-
-
 async def test_stop_needs_the_owner(world):
     answer = await world.client.post(f"/api/agents/{world.codex['id']}/stop", json={}, headers={"Authorization": "Bearer no"})
     assert answer.status_code == 401
@@ -127,7 +121,7 @@ async def test_the_owner_types_only_while_the_agent_is_paused(world):
         world.agents.owned(world.codex, grant.id, active=True)
     await act("continue")
     assert grant.state == "Approved" and not _terminal_input(world.runtime, session)
-    assert _terminal_input(world.runtime, await world.runtime.sessions.open({}))
+    assert not _terminal_input(world.runtime, await world.runtime.sessions.open({}, owner="Codex")), "nor in a session without an agent"
     for old in ("takeover", "resume", "revoke"):
         assert (await act(old)).status_code == 400
 

@@ -10,6 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed25519, rsa
 
 from machines import add_machine
 from hilait.keys import KeyPassphraseNeeded, describe_private_key, load_private_key
+from hilait.agents import login_profile
 from hilait.server import create_app
 
 
@@ -133,6 +134,5 @@ async def test_uploaded_key_logs_in_over_ssh(tmp_path, key_server, unlock):
         assert needs.status_code == 400 and needs.json()["field"] == "passphrase"
         profile = await add_machine(client, **login, passphrase="unlock-me")  # asks for the fingerprint before the key is used
         assert [row["username"] for row in profile["accounts"]] == ["harbor-test"]
-        opened = await client.post("/api/sessions", json={"profile": profile["id"]})
-        assert opened.status_code == 200, opened.text
-        await runtime.sessions.close(opened.json()["session"], "test done")
+        opened = await runtime.sessions.open(login_profile(runtime.store.profile(profile["id"]), None), owner="Agent")
+        await runtime.sessions.close(opened.id, "test done")

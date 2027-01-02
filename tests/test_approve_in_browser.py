@@ -130,7 +130,7 @@ async def test_from_the_notification_to_the_working_agent(tmp_path, screen):
         await page.sees("Approved", "The command is running.")
         assert (await command)["exitCode"] == 0
         await page.click("Watch")
-        await page.until("document.querySelector('#terminal-title')?.innerText.startsWith('web-01')")
+        await page.sees("Claude Code is working on web-01")
 
 
 async def test_every_way_a_request_can_be_over(tmp_path):
@@ -268,14 +268,12 @@ async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
         runtime.agents._notify({"type": "agent_token_request"})
         await page.until("document.querySelector('#waiting-count').textContent === '2'")
         assert await page.js("document.querySelector('#modal-backdrop').classList.contains('hidden')"), "nothing opens by itself"
-        if screen == "phone":
-            await page.click("Machines · Waiting for you: 2")
+        await page.click("Machines · Waiting for you: 2", ".nav")
         await page.sees("Waiting for you Open a request to read it. Then approve or deny.", "Codex wants to use web-01", "A new agent named Gemini CLI wants to connect", "Asked just now")
         await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
         await page.sees("I look after the backups of the example website.", "Code that the agent gave you")
-        if screen == "phone":
-            await page.click("Agents", "#page")
-            await page.click("Machines", "#page")
+        await page.click("Agents", "#page")
+        await page.click("Machines · Waiting for you: 2", ".nav")
         await page.click("Codex wants to use web-01", "#waiting")
         await page.click("Close")
         await page.sees("Codex wants to use web-01", "Waiting for you")
@@ -377,7 +375,7 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
         assert await page.js("""getComputedStyle(document.querySelector('#machine-page .caution-text')).color
-          === getComputedStyle(document.querySelector('#machine-list .machine-problem')).color"""), "the caution color"
+          === getComputedStyle(document.querySelector('#machine-list .caution-text')).color"""), "the caution color"
 
         async def press_check() -> None:
             await page.click("Check now")
@@ -457,13 +455,12 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
                     "but not if the command changes it first. " + last) in shown
             assert not any(other in shown for other in gets.values() if other != text)
             assert "never" not in shown and "current contents" not in shown and "Other users" not in shown
-        shown = await drawn("secret", delivery="env", secrets=[{"name": "DEPLOY_TOKEN", "service": "example.com", "once": True}, {"name": "TAILSCALE_KEY"}],
+        shown = await drawn("secret", delivery="env", secrets=[{"name": "DEPLOY_TOKEN"}, {"name": "TAILSCALE_KEY"}],
                             exposed=["DEPLOY_TOKEN"])
-        assert shown.endswith("DEPLOY_TOKEN · example.comHilait deletes DEPLOY_TOKEN after the command succeeds."
-                              "The command gets DEPLOY_TOKEN as a variable: $DEPLOY_TOKEN.The command gets TAILSCALE_KEY as a variable: $TAILSCALE_KEY."
+        assert shown.endswith("The command gets DEPLOY_TOKEN as a variable: $DEPLOY_TOKEN.The command gets TAILSCALE_KEY as a variable: $TAILSCALE_KEY."
                               "This command can give DEPLOY_TOKEN and TAILSCALE_KEY to Codex or to others. Hilait hides them in the output, "
                               "but not if the command changes them first. " + last +
-                              "Other users of web-01 may see DEPLOY_TOKEN while the command runs." + MORE)
+                              "Other users of web-01 may see DEPLOY_TOKEN while the command runs.How longThis onceThis same command until Codex is finished" + MORE)
         assert (await drawn("sudo")).startswith("Codex wants to run a sudo command with the account deploy on web-01")
         assert (await drawn("sudo", multipleAccounts=False)).startswith("Codex wants to run a sudo command on web-01")
         assert "Approve runs this command once." in await drawn("sudo")
@@ -504,24 +501,25 @@ async def test_many_requests_do_not_push_the_machines_away(tmp_path, width, heig
         await page.until("document.querySelectorAll('.waiting-request').length === 6")
         if terminal:
             await page.until("Boolean(document.querySelector('#terminal .xterm'))")
-        # One column scrolls, and nothing in it has a scrolling box of its own.
-        assert await page.js("""[...document.querySelectorAll('.machines-pane *')].filter(el => el.getClientRects().length
+            await page.click("Machines · Waiting for you: 6", ".nav")
+        # One page scrolls, and nothing in it has a scrolling box of its own.
+        assert await page.js("""[...document.querySelectorAll('#page *')].filter(el => el.getClientRects().length
           && ['auto', 'scroll'].includes(getComputedStyle(el).overflowY)).map(el => el.id)""") == []
-        # Every row, the search and the notice can be brought in front, and nothing runs over its border.
-        hidden = await page.js("""[...document.querySelectorAll('.waiting-request,#search-profiles,#backup-notice,#machine-list .machine')].filter(el => {
+        # Every row and the search can be brought in front, and nothing runs over its border.
+        hidden = await page.js("""[...document.querySelectorAll('.waiting-request,#search-profiles,#machine-list .machine')].filter(el => {
           el.scrollIntoView({block: 'nearest'});
           const box = el.getBoundingClientRect(), top = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
           return !el.contains(top) || el.scrollHeight > el.clientHeight + 1 || box.bottom > innerHeight;
         }).map(el => el.innerText || el.id)""")
         assert hidden == []
-        assert await page.js("document.documentElement.scrollHeight <= innerHeight"), "the page around the column does not scroll"
+        assert await page.js("document.documentElement.scrollHeight <= innerHeight"), "the navigation stays where it is"
         # News does not throw the owner back to the top.
-        place = await page.js("document.querySelector('.machines-pane').scrollTop")
+        place = await page.js("document.querySelector('#page').scrollTop")
         assert place > 0
         runtime.enrollment.create("Another agent", "I look after the certificates of the example website.", "192.0.2.77")
         runtime.agents._notify({"type": "agent_token_request"})
         await page.until("document.querySelectorAll('.waiting-request').length === 7")
-        assert await page.js("document.querySelector('.machines-pane').scrollTop") >= place
+        assert await page.js("document.querySelector('#page').scrollTop") >= place
 
 
 LINE = "No connection to Hilait. Trying again… What you see may be old."
@@ -609,12 +607,9 @@ async def test_stop_from_the_list_takes_one_press(tmp_path, screen):
         runtime = hilait.app.state.runtime
         access = await hilait.ask("Codex")
         await runtime.agents.approve(access, permanent=True)
-        if screen == "computer":  # it follows the new session; go back to the machines
-            await page.sees(WORKS)
         await page.click("Stop", "#working")
         await page.until("document.querySelector('#working').classList.contains('hidden')")
-        if screen == "phone":
-            await page.sees("Codex is stopped. It has to ask you again before it can use web-01.")
+        await page.sees("Codex is stopped. It has to ask you again before it can use web-01.")
         assert hilait.grant(access).state == "Revoked" and runtime.agents.active_authorizations() == []
 
 
@@ -778,7 +773,7 @@ async def test_the_space_bar_is_a_press_too(tmp_path):
         runtime.agents._notify({"type": "agent_token_request"})
         await page.until("window.reads")
         await page.send("Input.dispatchKeyEvent", type="keyUp", **key)
-        await page.sees("A new agent named Gemini CLI wants to connect")
+        await page.until("document.querySelector('#waiting-count').textContent === '1'")
         await page.sees(STOPPED)
         assert hilait.grant(access).state == "Revoked"
 
@@ -795,7 +790,7 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
                                                "secrets": [{"id": "s", "name": "DEPLOY_TOKEN"}], "covers": ()}
         runtime.enrollment.create("Gemini CLI", "I look after the backups of the example website.", "192.0.2.7")
         runtime.agents._notify({"type": "secrets"})
-        await page.sees("Secrets · 1", "A new agent named Gemini CLI wants to connect")
+        await page.sees("Secrets · 1")
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=10)
         await page.click("Secrets · 1")
@@ -807,6 +802,7 @@ async def test_everything_that_takes_access_away_works_without_the_live_channel(
         await page.sees(STOPPED)
         assert [item["profile_id"] for item in runtime.agents.active_authorizations()] == ["backup"]
 
+        await page.click("Machines · Waiting for you: 1", ".nav")
         await page.click("A new agent named Gemini CLI wants to connect", "#waiting")
         await page.until("[...document.querySelectorAll('#page form:not(.hidden) .primary')].every(b => b.disabled)")
         await page.click("Deny", "#page")
@@ -871,17 +867,6 @@ async def test_a_stop_without_an_answer_is_sent_until_it_happened(tmp_path, scre
         await asyncio.sleep(3)
         assert hilait.grant(access).state == "Pending"
 
-        # Your own session keeps its Disconnect, with its question.
-        session = await runtime.sessions.open(login_profile(runtime.store.profile("web"), None))
-        await page.open(f"{hilait.url}/#watch={session.id}")
-        await page.click("Disconnect", ".terminal-top")
-        await page.js("window.fetch = (real => (path, options) => options?.method === 'DELETE' ? Promise.reject(new TypeError('Failed to fetch')) : real(path, options))(window.real = window.fetch)")
-        await page.click("Disconnect", "#modal")
-        await page.sees("Hilait did not answer, so this session may still be open. Press Disconnect again.")
-        await page.js("window.fetch = window.real")
-        await runtime.sessions.close(session.id)
-        await page.until("document.querySelector('#modal-backdrop').classList.contains('hidden')")
-
 
 @pytest.mark.parametrize("first", ["press", "page"])
 async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_path, first):
@@ -907,10 +892,9 @@ async def test_a_dialog_that_got_no_answer_stays_and_can_be_pressed_again(tmp_pa
 
 SECRET_BOXES = {  # where to go, the boxes there, and one that is not secret
     "machine": (["Add a machine", "Key", "Agents may ask to use sudo"], ["#page [name=private_key]", "#page [name=sudo_secret]"], "#page [name=username]"),
-    "secret": (["Settings", "Secrets", "Add secret"], ["#secret-form [name=value]"], "#secret-form [name=service]"),
-    "review": (["Settings", "AI review", "(box => { box.value = 'openai'; box.dispatchEvent(new Event('change')); })(document.querySelector('#review-form [name=provider]'))"], ["#review-form [name=api_key]"], None),
-    "backup": (["Settings", "Backup"], ["#backup-form [name=passphrase]", "#backup-form [name=again]"], None),
-    "export": (["Settings", "Activity storage"], ["#activity-export-form [name=passphrase]"], None),
+    "secret": (["Settings", "Add: Secrets"], ["#page form:not(.hidden) [name=value]"], "#page form:not(.hidden) [name=name]"),
+    "review": (["Settings", "Set up: AI review", "(box => { box.value = 'openai'; box.dispatchEvent(new Event('change')); })(document.querySelector('#review-form [name=provider]'))"], ["#review-form [name=api_key]"], None),
+    "backup": (["Settings", "Create: Backup"], ["#backup-form [name=passphrase]", "#backup-form [name=again]"], None),
 }
 
 
@@ -936,16 +920,17 @@ async def test_signed_out_means_emptied(tmp_path, place):
         assert await page.js(left) == 0
         assert await page.js(f"[...document.querySelectorAll('{eyes}')].every(eye => eye.getAttribute('aria-pressed') === 'false' && eye.previousElementSibling.type === 'password')")
         if plain:
-            assert "invented-words" in await page.js(f"document.querySelector('{plain}').value")
+            assert "invented-words" in (await page.js(f"document.querySelector('{plain}').value")).lower().replace("_", "-")
 
 
 async def test_signing_out_empties_the_boxes_and_ends_the_session_without_the_live_channel(tmp_path):
     async with world(tmp_path, "computer") as (hilait, page):
+        await page.click("Add a machine")
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=10)
         token = await page.js("sessionStorage.getItem('hilait-token')")
-        await page.js("""document.querySelector('#new-profile').click(), document.querySelector('#page [name=secret]').value = 'invented-password',
-          document.querySelector('#sign-out').click(), window.box = document.querySelector('#page [name=secret]').value""")
+        await page.js("""document.querySelector('#page [name=secret]').value = 'invented-password',
+          document.querySelector('.nav [data-go=settings]').click(), document.querySelector('.sign-out').click(), window.box = document.querySelector('#page [name=secret]').value""")
         assert await page.js("window.box ?? ''") == ""
         await page.sees("Use your passkey to continue.")
         status = await page.js(f"fetch('/api/state', {{headers: {{Authorization: 'Bearer ' + {json.dumps(token)}}}}}).then(answer => answer.status)")
@@ -1019,7 +1004,10 @@ async def test_the_page_of_one_request_needs_no_live_channel(tmp_path):
 async def test_the_settings_do_not_promise_that_an_agent_never_gets_a_secret(tmp_path):
     async with world(tmp_path, "phone") as (hilait, page):
         await page.click("Settings")
-        await page.click("Secrets")
+        await page.click("Add: Secrets")
+        await page.sees("An agent can use it in a command that you approve. Hilait hides it in the output, but a command can still give it away. "
+                        "You cannot see it again here.")
+        await page.click("Secrets", "#page")
         await page.sees("Tokens, passwords and keys that an agent may use in a command that you approve. Hilait hides the value in every terminal, "
                         "file that an agent reads, and log, but a command can still give it away. Read each command before you approve it. "
                         "Nobody can see the value again here.")
@@ -1089,7 +1077,7 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
         login, other = runtime.store.profiles()
         machine = with_accounts(login, "deploy", "admin")
         runtime.store.save_profiles([machine, other])
-        runtime.secrets.save({"name": "DEPLOY_TOKEN", "value": "invented-value-123", "service": "example.com",
+        runtime.secrets.save({"name": "DEPLOY_TOKEN", "value": "invented-value-123",
                               "agent_ids": [runtime.store.agents()[0]["id"]], "profile_ids": ["web"]})
         silent = "Hilait did not answer, so this may not have happened. Press {} again."
         await page.open(hilait.url)
@@ -1105,13 +1093,15 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
             await page.click(label, "#modal")
 
         await page.click("Settings")
-        await page.click("Secrets")
-        await page.click("Delete", "#modal")
-        await press("Delete secret")
+        await page.click("Change: Secrets")
+        await page.click("Change", "#settings-page")
+        assert not await enabled(page, "Save")
+        await page.click("Delete DEPLOY_TOKEN", "#page")
+        await press("Delete DEPLOY_TOKEN")
         await page.sees("No secrets saved.")
         assert runtime.secrets.public() == []
-        await page.click("Close", "#modal")
 
+        await page.click("Machines", ".nav")
         await page.click("web-01", "#machine-list")
         await page.js("[...document.querySelectorAll('#machine-page .card')].find(card => card.innerText.startsWith('admin')).querySelector('button').click()")
         await page.sees("Change admin on web-01")
@@ -1122,6 +1112,7 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
         await page.until("!document.querySelector('#machine-page').innerText.includes('admin')")
         assert [row["id"] for row in runtime.store.profile("web")["accounts"]] == ["deploy"]
 
+        await page.click("Machines", ".nav")
         await page.click("backup-01", "#machine-list")
         await page.click("Remove backup-01", "#page")
         await page.sees("Remove backup-01?", "Its accounts and passwords are deleted from Hilait, and agents that use it are stopped. "
@@ -1168,7 +1159,8 @@ async def test_a_passkey_and_the_notifications_of_a_device_can_be_removed_withou
             await page.until(f"!document.body.innerText.includes({json.dumps(silent.format(label))})")
 
         await page.click("Settings")
-        await page.click("Notifications")
+        await page.sees("On for this phone and 2 more")
+        await page.click("Change: Notifications")
         await page.sees("Lost phone", "Notifications are on.")
         await press("Remove", ".push-device:first-child")
         await page.until("document.querySelectorAll('.push-device').length === 2")
@@ -1186,12 +1178,15 @@ async def test_a_passkey_and_the_notifications_of_a_device_can_be_removed_withou
         await page.click("Remove", ".push-device")
         await page.sees("No device receives browser notifications yet.")
 
-        await page.click("Passkeys")
+        await page.click("Settings", "#page")
+        await page.click("Change: Passkeys")
         await page.sees("Stolen laptop")
-        await page.click("Remove", "#modal .setting-list .setting-row:last-child")
+        await page.click("Remove", "#page .setting-list .setting-row:last-child")
         await page.sees("It can no longer open Hilait")
         await press("Remove passkey", "#modal", "true", JSON)
-        await page.sees("You have only one passkey.", "Only one passkey: add a second", LINE)
+        await page.sees("You have only one passkey.", LINE)
+        await page.click("Settings", "#page")
+        await page.sees("You have only one. If you lose it, nobody can open Hilait again.")
         assert len(passkeys()) == 1 and "Stolen laptop" not in passkeys()
 
 
@@ -1202,8 +1197,8 @@ async def test_a_passkey_that_is_gone_after_all_closes_the_question(tmp_path):
         await page.open(hilait.url)
         await page.sees("web-01")
         await page.click("Settings")
-        await page.click("Passkeys")
-        await page.click("Remove", "#modal .setting-list .setting-row:last-child")
+        await page.click("Change: Passkeys")
+        await page.click("Remove", "#page .setting-list .setting-row:last-child")
         hilait.wire.cut()
         await page.click("Remove passkey", "#modal")
         await page.sees("Hilait did not answer, so this may not have happened. Press Remove passkey again.", seconds=14)
@@ -1221,10 +1216,10 @@ async def test_what_can_also_give_access_waits_for_the_connection(tmp_path):
         await page.sees("web-01")
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=14)
-        await page.click("Settings")
-        for tab, form in (("Passkeys", "#settings-content"), ("Notifications", "#ntfy-form"), ("AI review", "#review-form")):
-            await page.click(tab, "#modal")
-            await page.until(f"[...document.querySelectorAll('{form} .primary')].length && [...document.querySelectorAll('{form} .primary')].every(b => b.disabled)")
+        for line in ("Add a second: Passkeys", "Turn on: Notifications", "Set up: AI review", "Create: Backup", "Change: Log"):
+            await page.click("Settings", ".nav")
+            await page.click(line)
+            await page.until("(all => all.length && all.every(b => b.disabled))([...document.querySelectorAll('#page .primary')].filter(b => b.getClientRects().length))")
 
 
 async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp_path):
@@ -1265,7 +1260,9 @@ async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp
 
         await page.open(f"{hilait.url}/#watch={hilait.grant(access).session_id}")
         await own_place("#watch h1", name, "web-01")
+        await page.click("Machines", ".nav")
         await own_place("#working-list strong", name, "web-01")
+        await page.click("Watch", "#working")
         await page.click("Stop", "#watch")
         await page.sees("It has to ask you again")
         await own_place("#watch .watch-text", "web-01")
@@ -1273,6 +1270,7 @@ async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp
         # A press without an answer, after the owner went on to another page: the message that disappears.
         access = await hilait.ask(name)
         await runtime.agents.approve(access)
+        await page.click("Machines", ".nav")
         await page.click("Watch", "#working")
         await page.sees("is working on")
         await page.js(FOREIGN % ("false", PAGE))

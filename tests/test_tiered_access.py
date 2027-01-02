@@ -55,7 +55,7 @@ async def test_each_account_signs_in_with_its_own_login(tmp_path, unlock, monkey
     monkeypatch.setattr(paramiko.SSHClient, "connect", capture_connect)
     for privilege in ("normal", "elevated"):
         with pytest.raises(RuntimeError, match="captured SSH arguments"):
-            await runtime.sessions.open(login_profile(runtime.store.profile("host"), privilege))
+            await runtime.sessions.open(login_profile(runtime.store.profile("host"), privilege), owner="Agent")
     assert [(a["username"], a["password"]) for a in attempts] == [("viewer", "normal-password"), ("operator", None)]
     assert attempts[0]["pkey"] is None and attempts[1]["pkey"].get_name() == "ssh-ed25519"
 

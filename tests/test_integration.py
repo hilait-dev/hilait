@@ -38,12 +38,12 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
     runtime.store.save_profiles([profile])
     login = login_profile(runtime.store.profile("machine-1"), None)
     with pytest.raises(HostKeyApprovalNeeded) as warning:
-        await runtime.sessions.open(login)
+        await runtime.sessions.open(login, owner="Agent")
     assert warning.value.fingerprint.startswith("SHA256:")
     endpoint = warning.value.host
     runtime.store.write("known-hosts.json", {endpoint:warning.value.fingerprint})
-    first = await runtime.sessions.open(login)
-    second = await runtime.sessions.open(login)
+    first = await runtime.sessions.open(login, owner="Agent")
+    second = await runtime.sessions.open(login, owner="Agent")
     try:
         await asyncio.sleep(.25)
         before = first.base_cursor + len(first.output)
@@ -97,7 +97,6 @@ async def test_api_token_and_machine_authorization(tmp_path, unlock):
         assert home.status_code == 200
         assert home.headers["cache-control"] == "no-store"
         assert f"/static/vendor/xterm.js?v={app.version}" in home.text
-        assert f"Hilait v{app.version} · build {app.state.build}" in home.text
         approval = await client.get("/approve/00000000-0000-0000-0000-000000000000")
         assert f"Hilait v{app.version} · build {app.state.build}" in approval.text
         assert (await client.get("/static/fonts/jetbrains-mono-latin-400-normal.woff2")).status_code == 200
@@ -124,8 +123,6 @@ async def test_api_token_and_machine_authorization(tmp_path, unlock):
         denied = await client.post("/agent/files", headers=agent_headers, json={"access":access,"action":"list","path":"/"})
         assert denied.status_code == 403
         runtime.agents.create_authorization(agent["agent"]["id"], profile["id"], 1)
-        listed = await client.post("/api/profiles/order", headers=headers, json={"ids":[profile["id"]]})
-        assert listed.status_code == 200
         changed = await client.post(f"/api/profiles/{profile['id']}/accounts", headers=headers, json={**login, "account":created.json()["account"], "agents":[]})
         assert changed.status_code == 200, changed.text
         assert (await client.post("/agent/connections", headers=agent_headers, json={})).json() == []

@@ -65,7 +65,7 @@ async def test_unreachable_machine_refuses_request_immediately_without_a_grant(t
     message = str(refused.value)
     assert message.startswith("backup-01 is not reachable right now") and "No access request was created" in message
     assert "127.0.0.1" not in message
-    assert runtime.agents.grants == {} and queue.empty()  # nothing for the human to approve, no ntfy push
+    assert runtime.agents.grants == {} and queue.empty()  # nothing for the human to approve, no notification
     record = [r for r in runtime.audit.records() if r["kind"] == "access_request_unreachable"]
     assert record and record[-1]["context"]["connection"] == "backup-01"
 

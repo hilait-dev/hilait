@@ -101,51 +101,22 @@ def test_session_index_avoids_full_scan_and_tracks_new_records(tmp_path, monkeyp
     assert [record["sequence"] for record in audit.session("g2")] == [2]
 
 
-def test_activity_folder_move_preserves_chain_and_rejects_nonempty_target(tmp_path):
-    root = tmp_path / "data"
-    audit = Audit(open_store(root))
+def test_a_folder_of_the_log_that_was_chosen_earlier_stays(tmp_path):
+    """Up to 1.3.5, the owner could choose it."""
+    root, chosen = tmp_path / "data", tmp_path / "other-disk" / "activity"
+    chosen.parent.mkdir()
+    store = open_store(root)
+    store.write("activity-settings.json", {"directory": str(chosen), "retention_days": None})
+    audit = Audit(store)
     audit.write("access_requested", {"grant": "g1"}, {"purpose": "Preserve this"})
-    audit.write("terminal_output", {"grant": "g1"}, {"base64": "YWJj"})
-    original = audit.path
-    occupied = tmp_path / "occupied"
-    occupied.mkdir(mode=0o700)
-    (occupied / "unrelated.txt").write_text("keep")
-    with pytest.raises(ValueError, match="empty"):
-        audit.update_settings(str(occupied), 30)
-    with pytest.raises(ValueError, match="dedicated"):
-        audit.update_settings(str(root), 30)
-    assert (occupied / "unrelated.txt").read_text(encoding="utf-8") == "keep"
-
-    destination = tmp_path / "other-disk" / "activity"
-    settings = audit.update_settings(str(destination), 30)
-    assert settings == {"directory": str(destination), "retention_days": 30}
-    assert not original.exists()
-    assert len(audit.session("g1")) == 2
-    reopened = Audit(open_store(root))
-    assert reopened.path == destination
-    assert [record["kind"] for record in reopened.session("g1")] == ["access_requested", "terminal_output"]
-    reopened.write("session_closed", {"grant": "g1"}, {})
-    assert len(Audit(open_store(root)).session("g1")) == 3
-
-
-def test_failed_activity_move_keeps_original_records(tmp_path, monkeypatch):
-    root = tmp_path / "data"
-    audit = Audit(open_store(root))
-    audit.write("access_requested", {"grant": "g1"}, {})
-    original = audit.path
-    fingerprints = audit._fingerprints
-    monkeypatch.setattr(audit, "_fingerprints",
-                        lambda folder: fingerprints(folder) if folder == original else {"changed": "copy"})
-    with pytest.raises(ValueError, match="verification"):
-        audit.update_settings(str(tmp_path / "new-records"), 30)
-    assert audit.path == original
-    assert len(audit.session("g1")) == 1
-    assert Audit(open_store(root)).path == original
+    audit.set_retention(30)
+    again = Audit(open_store(root))
+    assert again.path == chosen and again.retention_days == 30 and len(again.session("g1")) == 1
 
 
 def test_activity_retention_keeps_complete_recent_and_active_sessions(tmp_path, monkeypatch):
     audit = Audit(open_store(tmp_path))
-    audit.update_settings(str(audit.path), 30)
+    audit.set_retention(30)
     now = datetime.now(timezone.utc)
     old = (now - timedelta(days=40)).isoformat()
     recent = (now - timedelta(days=2)).isoformat()
@@ -172,7 +143,7 @@ def test_activity_retention_keeps_complete_recent_and_active_sessions(tmp_path, 
 
 def test_activity_retention_skips_full_scan_when_nothing_is_due(tmp_path, monkeypatch):
     audit = Audit(open_store(tmp_path))
-    audit.update_settings(str(audit.path), 30)
+    audit.set_retention(30)
     audit.write("access_requested", {"grant": "recent"}, {})
     monkeypatch.setattr(audit, "_scan", lambda: pytest.fail("unexpected full audit scan"))
     assert audit.prune() == set()

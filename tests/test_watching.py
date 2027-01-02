@@ -97,7 +97,6 @@ async def test_files_that_the_agent_used(machine, tmp_path):  # noqa: F811
         "access": grant.id, "direction": "remote", "path": "/other.txt", "destination": "/copy.txt"})
     with pytest.raises(Exception):
         await files("read", "/missing.txt")
-    await runtime.files.operate(session.id, "read", "/copy.txt")  # the owner, in the file window
     assert [item for _, item in session.notes] == [
         {"type": "file", "action": "write", "path": "/note.txt", "destination": None},
         {"type": "file", "action": "read", "path": "/note.txt", "destination": None},

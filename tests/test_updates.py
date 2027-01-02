@@ -1,4 +1,4 @@
-"""Settings → Updates: release list, guarded requests, session hand-off, root updater, installer."""
+"""Settings → Update: release list, guarded requests, session hand-off, root updater, installer."""
 import json
 import os
 import sys
@@ -55,7 +55,9 @@ async def test_overview_and_request(tmp_path, unlock):
         unconfirmed = await client.post("/api/update", json={"version": "9.9.9"}, headers=headers)
         assert unconfirmed.status_code == 403  # always asks, whatever the approval policy says
         unknown = await update("8.8.8")
-        assert unknown.status_code == 400 and "not a published release" in unknown.json()["error"]
+        assert unknown.status_code == 400 and "only the newest version" in unknown.json()["error"]
+        for older in (__version__, "0.1.58"):
+            assert (await update(older)).status_code == 400
         ok = await update("9.9.9")
         assert ok.status_code == 200 and ok.json()["phase"] == "queued", ok.text
         assert read_request(runtime.store.root / "update" / "request.json")["version"] == "9.9.9"
@@ -164,13 +166,6 @@ def test_passkey_step_covers_updates():
     assert "path === '/api/update'" in script and "hilait_update" in script
 
 
-def test_release_notes_are_paged_ten_at_a_time():
-    script = (Path(__file__).resolve().parents[1] / "src/hilait/static/app.js").read_text(encoding="utf-8")
-    assert "const RELEASE_PAGE=10;" in script
-    for marker in ('id="release-pager"', 'id="release-older"', 'id="release-newer"', 'releases.slice(page*RELEASE_PAGE'):
-        assert marker in script
-
-
 def test_updater_takes_back_the_permission_for_the_old_folder_and_keeps_its_files(tmp_path):
     system = FakeSystem()
     dropin = tmp_path / "units" / "hilait.service.d" / "hilait-transfers.conf"
@@ -205,15 +200,6 @@ def test_updater_refreshes_itself_only_from_a_newer_copy(tmp_path, monkeypatch):
     shipped.write_text(f"UPDATER_VERSION = {UPDATER_VERSION + 1}\n# newer")
     updater.refresh_self()
     assert "newer" in target.read_text(encoding="utf-8")
-
-
-def test_phone_session_navigation_is_wired():
-    root = Path(__file__).resolve().parents[1] / "src/hilait/static"
-    script, page = (root / "app.js").read_text(encoding="utf-8"), (root / "index.html").read_text(encoding="utf-8")
-    assert 'id="open-sessions"' in page and 'id="open-session-list"' in page
-    for marker in ("function renderOpenSessions()", "row.onclick = () => openPage({machine: profile.id});",
-                   "'+ New session'", "if (narrow() || watched() || page)"):
-        assert marker.replace("'+ New session'", "+ New session") in script, marker
 
 
 @pytest.mark.skipif(not hasattr(os, "geteuid"), reason="POSIX only")

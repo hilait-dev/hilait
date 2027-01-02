@@ -63,7 +63,7 @@ async def test_the_log_and_what_one_agent_did(tmp_path, screen):
         runtime = hilait.app.state.runtime
         await page.click("Log")
         await page.sees("Nothing has happened yet.")
-        await page.click("Machines", "#page")
+        await page.click("Machines", ".nav")
         history(runtime)
         for number in range(24):
             happened(runtime, 100 + number, "Codex", [(STATE, {"state": "Denied", "reason": "Connection request rejected by user"})])
@@ -142,26 +142,26 @@ async def test_connect_a_model_and_see_what_it_finds(tmp_path, screen, monkeypat
         runtime = hilait.app.state.runtime
         await page.click("Settings")
         assert "review" not in (await page.text()).replace("AI review", "").lower()
-        await page.click("AI review", "#modal")
+        await page.click("Set up: AI review")
         await page.sees("It is off until you connect a model.", "Ollama, on your own computer", "The model gets the commands and the terminal output, which can contain private data.")
         assert await page.js("document.querySelector('#review-form [name=endpoint]').value") == "http://localhost:11434"
         await page.js(f"{choose}(['provider', 'openai'])")
-        await page.click("Connect", "#modal")
+        await page.click("Connect", "#page")
         await page.sees("Enter the API key.")
         await page.type("#review-form [name=api_key]", "invented-key")
-        await page.click("Connect", "#modal")
+        await page.click("Connect", "#page")
         await page.sees("other-model")
         assert not runtime.reviewer.working
         await page.js(f"{choose}(['model', 'example-model'])")
-        await page.click("Connect", "#modal")
+        await page.click("Connect", "#page")
         await page.sees("Connected to example-model", "No review yet", "Stop the agent when the review finds something dangerous", "The agent then has to ask you again.")
         assert asked[-1] == ("", "invented-key", "openai") and await page.js(FITS)
-        assert await page.js("document.querySelector('#settings-content input').checked")
+        assert await page.js("document.querySelector('#settings-page input').checked")
         await page.click("Stop the agent when the review finds something dangerous")
-        await page.until("!!document.querySelector('#settings-content input:not(:checked):not(:disabled)')")
+        await page.until("!!document.querySelector('#settings-page input:not(:checked):not(:disabled)')")
         assert runtime.reviewer.limits() == {}
         await page.click("Stop the agent when the review finds something dangerous")
-        await page.until("!!document.querySelector('#settings-content input:checked:not(:disabled)')")
+        await page.until("!!document.querySelector('#settings-page input:checked:not(:disabled)')")
 
         # It finds something: the agent is stopped.
         access = await hilait.ask("Codex")
@@ -180,7 +180,8 @@ async def test_connect_a_model_and_see_what_it_finds(tmp_path, screen, monkeypat
         assert "dangerous" not in await page.text() and "It deleted a folder" not in await page.text()
         await page.open(hilait.url)
         await page.click("Settings")
-        await page.click("AI review", "#modal")
+        await page.sees("Not working: the model does not answer. Nobody checks what agents do, except you.")
+        await page.click("Change: AI review")
         await page.sees("Not working: the model does not answer. Nobody checks what agents do, except you.", "Could not reach the model provider")
         assert await page.js(FITS)
         kept, found[:] = list(found), []
@@ -189,7 +190,7 @@ async def test_connect_a_model_and_see_what_it_finds(tmp_path, screen, monkeypat
         found[:] = kept
         await page.click("Check again")
         await page.sees("Last review today at")
-        await page.click("Disconnect", "#settings-content")
+        await page.click("Disconnect", "#settings-page")
         await page.sees("It is off until you connect a model.")
         assert not runtime.reviewer.settings()["model"] and not runtime.reviewer.settings()["api_key"]
 

@@ -13,8 +13,8 @@ This describes Hilait 1.0 with the service configuration in [`deploy/hilait.serv
 | --- | --- |
 | The disk, a snapshot or a copy of the data folder | Nothing private. They see ordinary settings, agent names, passkey names and addresses, and notification addresses. |
 | The web address | The sign-in page. A passkey signature cannot be guessed, and nothing else signs in. |
-| A stolen browser session | Up to 12 hours of access as you, but no saved password: every approval, another address for a machine or another username for an account, backups, activity log exports, new passkeys, updates and sudo passwords ask for the passkey again. They can use your saved machines. |
-| A backup file or an encrypted activity log export | As many offline guesses at the passphrase as they can afford. |
+| A stolen browser session | Up to 12 hours of access as you, but no saved password: every approval, another address for a machine or another username for an account, backups, saving a secret, new passkeys and updates ask for the passkey again. They can use your saved machines. |
+| A backup file, or an encrypted log export of a version up to 1.3.5 | As many offline guesses at the passphrase as they can afford. |
 | Root, or the `hilait` account, on a running unlocked server | Everything. |
 | Root while it is locked | Nothing at first, but root can change the program and wait for you to unlock it. |
 
@@ -46,7 +46,7 @@ Files are in `<data folder>/data`. "Encrypted" means Fernet (AES-128-CBC with HM
 | SSH and sudo passwords, passphrases and private keys | Encrypted on their own, inside the encrypted connections file. Never returned to the browser |
 | Agents (`agents.json`) | Names and token hashes in clear, so a request can be told that Hilait is locked. The token copy used to show the setup command is encrypted |
 | Secrets for agents (`secrets.enc`) | Encrypted as a whole file, and each value once more inside it. No page, address or agent tool returns a value |
-| Activity log, reviews, ntfy settings, token requests | Encrypted |
+| Activity log, reviews, token requests | Encrypted |
 | Review settings | In clear, except the API key, which is encrypted |
 | `vault.json` | In clear: passkey names, addresses and public keys, the PRF salt, sealed data keys |
 | `push.json` | In clear: push addresses and the notification signing key. Hilait needs them to say that it restarted |
@@ -56,8 +56,7 @@ Files are in `<data folder>/data`. "Encrypted" means Fernet (AES-128-CBC with HM
 The data folder must belong to the service account with mode 0700, and its files must be regular, single-link files with
 mode 0600. Hilait refuses symbolic links and files that other accounts can read.
 
-An SSH private-key **path** saved in a connection refers to a separate file that Hilait does not encrypt. Upload the key
-instead if you want it encrypted. Versions up to 1.3.5 had a transfer folder (`/var/lib/hilait-transfers`). Files that are
+Versions up to 1.3.5 had a transfer folder (`/var/lib/hilait-transfers`). Files that are
 still there are ordinary, unencrypted copies: move or delete them yourself.
 
 ## Setup and new passkeys
@@ -87,14 +86,9 @@ saves it; the local bridge stores the token without showing it to the agent.
 A backup contains the saved credentials, so it is only as strong as its passphrase. The passphrase (20 characters or
 more) goes through scrypt with 128 MiB of memory per guess, and the file is sealed with AES-256-GCM. Hilait builds and
 opens backups in memory and never writes the unencrypted content to disk. Creating one needs a passkey check. Restoring
-works only while no connection, agent or secret exists, and re-encrypts everything under the new server's data key.
+works only while no machine, agent or secret exists, and re-encrypts everything under the new server's data key.
 
-## Activity log exports
-
-Backups leave out the activity log. Exporting it needs a passkey check and is itself recorded. The log is read, encrypted
-and sent one piece at a time, without a temporary file; an encrypted export uses the same passphrase protection as a
-backup, and a damaged or cut-off file does not open. An **unencrypted** export has no protection once it leaves Hilait. The
-download uses a random cookie that works once, for one minute, and is not readable by page scripts.
+The log is not in a backup, and there is no way to export it. Exports of versions up to 1.3.5 open with `hilait open-log`.
 
 ## Sudo passwords
 
@@ -104,7 +98,7 @@ Hilait sends a saved sudo password only when `sudo` is certain to read it; with 
 is never sent to an agent, the browser or the activity log.
 
 **An agent can still steal it if it sets out to.** Managed sudo runs in the account the agent controls, where the agent
-can replace `sudo`. The same applies to the **Sudo password** button in an account that agents use. Give agents you do
+can replace `sudo`. Give agents you do
 not fully trust a separate account without sudo.
 
 ## Secrets for agents
@@ -119,8 +113,9 @@ approval covers one agent, session, set of secrets and exact command, either onc
   `/dev/shm` can remain.
 * **Hiding.** Values are removed from terminal output before it reaches the buffer, a browser or the log, and from every answer to
   an agent and every log record. The usual encodings are recognized. Output that arrives very slowly can show the beginning of a
-  value. Files you download and files that agents copy are not changed. A replaced or deleted value stays hidden until Hilait restarts.
-* **A one-time secret** is deleted after a command with exit code 0, and is never in a backup. Other secrets are in the backup, under its passphrase.
+  value. Files that agents copy are not changed. A replaced or deleted value stays hidden until Hilait restarts.
+* **Nothing ends by itself.** Hilait does not delete a secret. Secrets are in the backup, under its passphrase. A secret that had an end date or was for one
+  use in a version up to 1.3.5 cannot be used until the owner decides to keep it. Changing a secret ends the approvals to use it.
 
 **An agent can still capture a value if it sets out to**, in an account it controls: it can change the program that receives the
 value, or read the file or the process while the command runs. Root on the machine can do the same. Programs may also store what they
@@ -130,7 +125,7 @@ are given. If you approve a script, its content can change before it runs.
 
 Hilait can sit behind a reverse proxy on a public HTTPS name. Responses carry anti-framing, `nosniff`, `no-referrer` and
 a restrictive `Permissions-Policy`, and HSTS when the request arrived over HTTPS. Request bodies are limited to 2 MiB,
-except administrator uploads. Without signing in, people can reach:
+except restoring a backup. Without signing in, people can reach:
 
 * page shells, static files, `/health` and `/.well-known/hilait`;
 * whether Hilait is set up and locked, and the addresses its passkeys belong to;

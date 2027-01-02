@@ -7,15 +7,11 @@
   const fragment = new URLSearchParams(location.hash.slice(1));
   // One-time link that adds a passkey: the first one (#setup=) or another (#add=).
   const linkToken = fragment.get('setup') || fragment.get('add') || '';
-  // Links such as /#settings=backup open a settings tab after sign-in.
-  let pendingSettingsTab = ['secrets','updates','passkeys','backup'].includes(fragment.get('settings')) ? fragment.get('settings') : null;
-  // Other links open one machine, the terminal of one agent, the request of a new agent, the log or one entry of it, or the agents (/#settings=agents, up to 1.3.5).
-  let pendingPlace = fragment.get('agent') ? {request: fragment.get('agent')} : fragment.get('settings') === 'agents' ? {agents: true} : fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : fragment.has('log') ? {log: fragment.get('log')} : null;
+  // Links such as /#settings=backup open a page of the settings after the sign-in. Others open one machine, the terminal of one agent, the request of a new agent, the log or one entry of it, or the agents (/#settings=agents, up to 1.3.5).
+  let pendingPlace = fragment.get('agent') ? {request: fragment.get('agent')} : fragment.get('settings') === 'agents' ? {agents: true} : fragment.get('machine') ? {machine: fragment.get('machine'), account: fragment.get('account')} : fragment.get('watch') ? {watch: fragment.get('watch')} : fragment.has('log') ? {log: fragment.get('log')} : ['secrets', 'updates', 'passkeys', 'backup'].includes(fragment.get('settings')) ? {settings: fragment.get('settings')} : null;
   if (location.hash) history.replaceState(null, '', location.pathname);
-  let state = null, selectedProfile = null, selectedSession = null, terminal = null, terminalSocket = null, eventsSocket = null, currentFile = null, currentFilePath = '/', contextMenu = null;
-  let draggedMachine = null, dragPlaceholder = null;
+  let state = null, selectedSession = null, terminal = null, terminalSocket = null, eventsSocket = null;
 
-  function status(message) { $('#status').textContent = message; }
   let toastTimer;
   function toast(message, bad = false) { const box = $('#toast'); clearTimeout(toastTimer); box.textContent = ''; write(box, [].concat(message)); box.classList.remove('hidden'); box.classList.toggle('error-toast', bad); box.setAttribute('role', bad ? 'alert' : 'status'); toastTimer = setTimeout(() => box.classList.add('hidden'), 4800); }
   async function api(path, method = 'GET', body, stops = false, signal) {
@@ -49,9 +45,8 @@
   }
   // News from Hilait that changes nothing is not drawn again: a tap just then would hit a row that is gone.
   let drawn = '';
-  async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !selectedConnection() && !(watched() && terminal?.sessionId === selectedSession)) selectedSession = null; render(); }
-  let failedStatus = '';
-  async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { toast(error.message, true); status(error.message); failedStatus = error.message; } }
+  async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedSession && !selectedConnection() && !(watched() && terminal?.sessionId === selectedSession)) selectedSession = null; render(); }
+  async function action(task, afterRefresh) { try { const result = await task(); await refresh(); await afterRefresh?.(result); } catch (error) { toast(error.message, true); } }
   // ---- Taking access away. These buttons stay on without the live channel, and a press without an answer says so. ----
   const stop = (path, method = 'POST', body = method === 'POST' ? {} : undefined) => api(path, method, body, true);
   const {write, name, target, sentence} = window.HilaitRequests;
@@ -157,7 +152,6 @@
   let wholePurpose = '';  // the access whose long purpose was opened on a phone
   function renderWatch(grant) {
     const box = $('#watch');
-    $('#workspace').classList.toggle('watching', Boolean(grant));
     box.classList.toggle('hidden', !grant);
     if (!grant) { box.dataset.drawn = ''; return; }
     const secrets = working(grant) ? state.secretApprovals.filter(item => item.session === grant.session) : [], problem = agentProblem(grant);
@@ -186,14 +180,14 @@
   function renderWorking() {
     const list = $('#working-list'), rows = state.grants.filter(grant => working(grant) && state.sessions.some(item => item.id === grant.session));
     $('#working').classList.toggle('hidden', !rows.length);
-    const key = JSON.stringify(rows.map(grant => [grant.access, grant.state, agentProblem(grant), grant.session === selectedSession]));
+    const key = JSON.stringify(rows.map(grant => [grant.access, grant.state, agentProblem(grant)]));
     if (list.dataset.drawn === key) return;
     list.dataset.drawn = key; list.replaceChildren();
     list.append(...rows.map(workingRow));
   }
   function workingRow(grant) {
     const session = state.sessions.find(item => item.id === grant.session), row = document.createElement('div'), about = document.createElement('div'), problem = document.createElement('p');
-    row.className = 'working-agent' + (grant.session === selectedSession ? ' selected' : '');
+    row.className = 'working-agent';
     write(about.appendChild(document.createElement('strong')), [name(grant.agent), ' on ', name(grant.connection)]);
     write(about.appendChild(document.createElement('small')), grant.state === 'Paused' ? ['Paused'] : [name(grant.account), ` · since ${sessionTime(session)}`]);
     problem.className = 'form-error'; problem.setAttribute('role', 'alert'); write(problem, agentProblem(grant) || []);
@@ -218,28 +212,20 @@
   let modalReturnFocus = null;
   function openModal(markup, narrow = false, size = '') { unseen = null; const modal = $('#modal'); if ($('#modal-backdrop').classList.contains('hidden')) modalReturnFocus = document.activeElement; modal.innerHTML = markup; modal.className = 'modal' + (narrow ? ' narrow' : '') + (size ? ' ' + size : ''); modal.tabIndex = -1; $('#modal-backdrop').classList.remove('hidden'); document.body.classList.add('modal-open'); modal.scrollTop = 0; modal.querySelectorAll('[data-close]').forEach(button => button.addEventListener('click', closeModal)); requestAnimationFrame(() => { const field = modal.querySelector('.decision-body') || modal.querySelector('input:not([type="hidden"]):not([type="checkbox"]), textarea'); (field && !matchMedia('(pointer: coarse)').matches ? field : modal).focus({preventScroll: true}); }); }
   function closeModal() { unseen = null; $('#modal-backdrop').classList.add('hidden'); document.body.classList.remove('modal-open'); $('#modal').innerHTML = ''; modalReturnFocus?.focus(); modalReturnFocus = null; }
-  document.addEventListener('keydown', event => { if ($('#modal-backdrop').classList.contains('hidden')) return; if (event.key === 'Escape') { event.preventDefault(); closeModal(); return; } if (event.key !== 'Tab' || logsPage) return; const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')].filter(el => el.getClientRects().length); if (!controls.length) return; const first = controls[0], last = controls.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } });
+  document.addEventListener('keydown', event => { if ($('#modal-backdrop').classList.contains('hidden')) return; if (event.key === 'Escape') { event.preventDefault(); closeModal(); return; } if (event.key !== 'Tab') return; const controls = [...$('#modal').querySelectorAll('button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href]')].filter(el => el.getClientRects().length); if (!controls.length) return; const first = controls[0], last = controls.at(-1); if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); } else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); } });
   function head(title, subtitle = '') { return `<div class="modal-header"><div><h2 id="modal-title">${escaped(title)}</h2>${subtitle ? `<p>${escaped(subtitle)}</p>` : ''}</div><button class="text-button" data-close aria-label="Close">×</button></div>`; }
   function confirmDialog(title, message, buttonLabel, task, after, refreshState=true, cancelLabel='Cancel') { openModal(head(title) + `<p class="confirm-copy"></p><div class="actions"><button data-close>${escaped(cancelLabel)}</button><button id="confirm-action" class="danger">${escaped(buttonLabel)}</button></div>`, true); write($('#modal .confirm-copy'), [].concat(message)); $('#confirm-action').onclick = async () => { const button=$('#confirm-action');button.disabled=true;try{await task();closeModal();if(refreshState)await refresh();await after?.();}catch(error){toast(error.message,true);if(button.isConnected)button.disabled=false;} }; }
   function field(label, name, value = '', type = 'text', extra = '') { return `<label>${escaped(label)}<input name="${name}" type="${type}" value="${escaped(value)}" ${extra}></label>`; }
-  function inputDialog(title, fields, submitLabel, task) {
-    const controls = fields.map(item => item.options ? `<label>${escaped(item.label)}<select name="${escaped(item.name)}">${item.options.map(([value,label]) => `<option value="${escaped(value)}">${escaped(label)}</option>`).join('')}</select></label>` : field(item.label,item.name,item.value || '',item.type || 'text',item.extra || 'required')).join('');
-    openModal(head(title) + `<form id="input-dialog-form" class="form-grid">${controls}<p id="input-dialog-error" class="form-error full hidden" role="alert"></p><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary" type="submit">${escaped(submitLabel)}</button></div></form>`,true);
-    $('#input-dialog-form').onsubmit = async event => { event.preventDefault(); const form=event.currentTarget, button=form.querySelector('[type="submit"]'); button.disabled=true; try { await task(formData(form)); closeModal(); await refresh(); } catch(error) { const message=$('#input-dialog-error'); if(message){message.textContent=error.message;message.classList.remove('hidden');}else toast(error.message,true); if(button.isConnected)button.disabled=false; } };
+  function renameDialog(profile) {
+    openModal(head(`Rename ${profile.name}`) + `<form class="form-grid">${field('Name', 'name', profile.name, 'text', 'required maxlength="60"')}<p class="form-error" role="alert"></p><div class="actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Save</button></div></form>`, true);
+    const form = $('#modal form'), button = form.querySelector('[type="submit"]');
+    form.onsubmit = async event => { event.preventDefault(); button.disabled = true; try { await api(`/api/profiles/${profile.id}/name`, 'POST', formData(form)); closeModal(); await refresh(); } catch (error) { form.querySelector('.form-error').textContent = error.message; button.disabled = false; } };
   }
   function formData(form) { return Object.fromEntries(new FormData(form).entries()); }
-  // Phone layout: one pane at a time (list, or a single terminal), see the 700px media query in app.css.
-  const narrow = () => matchMedia('(max-width: 700px)').matches;
   const touch = () => matchMedia('(pointer: coarse), (max-width: 700px)').matches;
-  const sessionsFor = profileId => state.sessions.filter(s => s.profile === profileId).sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
   const sessionTime = session => new Date(session.createdUtc).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
-  // "Your session · 3fa2c1": the short id matches the terminal title, so two sessions on one machine differ.
-  const sessionLabel = session => `${session.owner === 'You' ? 'Your session' : session.owner}${state.profiles.find(p => p.id === session.profile)?.accounts.length > 1 ? ` · ${session.account}` : ''} · ${session.id.slice(0, 6)}`;
-  function openSession(session) { page = null; selectedProfile = session.profile; selectedSession = session.id; closeModal(); render(); }
-  function selectedMachine() { return state?.profiles.find(p => p.id === selectedProfile); }
-  function selectedConnection() { return state?.sessions.find(s => s.id === selectedSession); }
-  function menu(items, x, y) { contextMenu?.remove(); contextMenu = document.createElement('div'); contextMenu.className = 'context-menu'; contextMenu.style.left = Math.min(x, innerWidth - 220) + 'px'; contextMenu.style.top = Math.min(y, innerHeight - 230) + 'px'; for (const [label, callback] of items) { const button = document.createElement('button'); button.textContent = label; button.onclick = () => { contextMenu.remove(); contextMenu = null; callback(); }; contextMenu.appendChild(button); } document.body.appendChild(contextMenu); }
-  document.addEventListener('click', event => { if (contextMenu && !contextMenu.contains(event.target)) { contextMenu.remove(); contextMenu = null; } });
+  function openSession(session) { leave(); page = null; selectedSession = session.id; arrive(); closeModal(); render(); }
+  const selectedConnection = () => state?.sessions.find(s => s.id === selectedSession);
 
   // While a button of an agent is pressed, nothing is drawn: a new button, or one that moved, would not get the press.
   // The click ends it. Some presses never get one, and some never get an end: then it is drawn a little later.
@@ -247,7 +233,7 @@
   function pressBegins(event) { clearTimeout(pressed?.timer); pressed = {pointer: event.pointerId, waiting: pressed?.waiting, timer: setTimeout(pressEnds, 10000)}; }
   function pressReleased(event) { if (pressed && pressed.pointer === event.pointerId) { clearTimeout(pressed.timer); pressed.timer = setTimeout(pressEnds, 500); } }
   function pressEnds() { if (!pressed) return; const {timer, waiting} = pressed; clearTimeout(timer); pressed = null; if (waiting) render(); }
-  const agentPress = event => event.target.closest?.('#watch button, #working button, #page button');
+  const agentPress = event => event.target.closest?.('#watch button, #page button');
   document.addEventListener('pointerdown', event => { if (agentPress(event)) pressBegins(event); });
   document.addEventListener('keydown', event => { if (event.key === ' ' && !event.repeat && agentPress(event)) pressBegins(event); });
   for (const end of ['pointerup', 'pointercancel', 'keyup']) document.addEventListener(end, pressReleased);
@@ -256,117 +242,37 @@
     if (pressed) { pressed.waiting = true; return; }
     drawn = JSON.stringify(state);
     seeStops(); seeUnseen();
-    const onPage = renderPage();
-    renderMachines(); renderWorking(); renderOpenSessions(); renderSessions(); renderSelected();
-    $('#workspace').dataset.view = onPage || selectedConnection() || watched() ? 'session' : state.profiles.length ? 'list' : 'welcome';
-    renderWaiting();
-    const hasProfiles = state.profiles.length > 0;
-    $('#welcome-title').textContent = hasProfiles ? 'Choose a machine' : 'Add your first machine';
-    $('#find-machine').classList.toggle('hidden', state.profiles.length <= 10);
-    $('#welcome-copy').classList.toggle('hidden', hasProfiles);
-    $('#welcome-new').classList.toggle('hidden', hasProfiles);
-    $('#welcome-restore').classList.toggle('hidden', !state.canRestore);
-    $('#backup-notice').classList.toggle('hidden', state.passkeys !== 1);
-    $('#old-files').classList.toggle('hidden', !state.oldFiles); $('#old-files span').textContent = state.oldFiles || '';
+    const shown = renderPage();
+    renderSelected(); renderWaiting();
+    const section = !shown ? 'machines' : page?.agents || /^(agent\/|request\/|connect$)/.test(page?.form) ? 'agents' : page?.log || page?.entry ? 'log' : page?.settings || /^secret\//.test(page?.form) ? 'settings' : 'machines';
+    for (const button of document.querySelectorAll('.nav [data-go]')) button.setAttribute('aria-current', button.dataset.go === section ? 'page' : 'false');
   }
+  /** The first page: what waits, what works, and the machines. */
   function renderMachines() {
-    const list = $('#machine-list'); list.innerHTML = '';
-    const search = $('#search-profiles').value.toLowerCase();
-    const groups = shownGroups();
-    $('#new-group').classList.toggle('hidden', state.profiles.length === 0);
-    const matches = (p, group) => (p.name + ' ' + p.host + ' ' + (group?.name || '')).toLowerCase().includes(search);
-    for (const group of groups) {
-      const members = state.profiles.filter(p => groupOf(p) === group.id && matches(p, group));
-      if (search && !members.length) continue;
-      const folded = !search && foldedGroups.has(group.id || 'none');
-      list.appendChild(groupHeading(group, members, folded, search));
-      if (folded) continue;
-      if (!members.length) { const empty = document.createElement('p'); empty.className = 'group-empty'; empty.textContent = 'No connections in this group yet.'; list.appendChild(empty); }
-      for (const profile of members) list.appendChild(machineRow(profile, list));
-    }
-    if (!groups.length) for (const profile of state.profiles.filter(p => matches(p))) list.appendChild(machineRow(profile, list));
-    list.ondragover = event => { if (draggedMachine) event.preventDefault(); };
-    list.ondrop = event => { event.preventDefault(); if (draggedMachine && dragPlaceholder?.isConnected) dropMachine(); };
+    const any = state.profiles.length > 0;
+    $('#machines-title').textContent = any ? 'Machines' : 'Add your first machine';
+    $('#new-profile').classList.toggle('hidden', !any); $('#your-machines').classList.toggle('hidden', !any); $('#first-machine').classList.toggle('hidden', any);
+    $('#first-restore').classList.toggle('hidden', !state.canRestore);
+    $('#find-machine').classList.toggle('hidden', state.profiles.length <= 10);
+    $('#old-files').classList.toggle('hidden', !state.oldFiles); $('#old-files span').textContent = state.oldFiles || '';
+    renderKeep($('#machines-page .keep-secrets')); renderWorking(); renderList();
   }
-  // -- groups: they sort the list and say nothing about which agents may use a machine --
-  const foldedGroups = new Set((() => { try { return JSON.parse(localStorage.getItem('hilait-folded-groups')) || []; } catch { return []; } })());
-  const groupOf = profile => state.groups.some(g => g.id === profile.group_id) ? profile.group_id : '';
-  /** The groups in their order, then the connections without one. Nothing at all while no group exists. */
-  const shownGroups = () => state.groups.length ? [...state.groups, ...(state.profiles.some(p => !groupOf(p)) ? [{id: '', name: 'No group'}] : [])] : [];
-  function foldGroup(id, folded) {
-    if (folded) foldedGroups.add(id || 'none'); else foldedGroups.delete(id || 'none');
-    try { localStorage.setItem('hilait-folded-groups', JSON.stringify([...foldedGroups])); } catch { /* private window */ }
+  function renderList() {
+    const list = $('#machine-list'), search = state.profiles.length > 10 ? $('#search-profiles').value.trim().toLowerCase() : '';
+    const rows = state.profiles.filter(p => `${p.name} ${p.host}`.toLowerCase().includes(search)), key = JSON.stringify([rows, state.agents.map(a => [a.id, a.name, a.active])]);
+    if (list.dataset.drawn === key) return;  // drawing it again would take the focus away
+    const focused = document.activeElement?.dataset?.id;
+    list.dataset.drawn = key; list.replaceChildren(...rows.map(machineRow));
+    if (focused) list.querySelector(`[data-id="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
   }
-  function groupHeading(group, members, folded, search) {
-    const heading = document.createElement('h3'); heading.className = 'group-heading'; heading.dataset.group = group.id;
-    const open = members.reduce((sum, p) => sum + sessionsFor(p.id).length, 0);
-    heading.innerHTML = `<button type="button" class="group-fold" aria-expanded="${!folded}" ${search ? 'disabled' : ''}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg><span>${escaped(group.name)}</span><small aria-label="${members.length} connection${members.length === 1 ? '' : 's'}">${members.length}</small>${folded && open ? `<span class="session-count" title="${open} open session${open === 1 ? '' : 's'}">${open}</span>` : ''}</button>${group.id ? `<button type="button" class="group-more" title="Change group" aria-label="Change group ${escaped(group.name)}"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/></svg></button>` : ''}`;
-    heading.querySelector('.group-fold').onclick = () => { foldGroup(group.id, !folded); renderMachines(); $(`.group-heading[data-group="${group.id}"] .group-fold`)?.focus(); };
-    if (group.id) {
-      const at = state.groups.findIndex(g => g.id === group.id);
-      const move = step => action(() => { const ids = state.groups.map(g => g.id); ids.splice(at, 1); ids.splice(at + step, 0, group.id); return api('/api/groups/order', 'POST', {ids}); });
-      const options = (x, y) => menu([['Edit group', () => groupDialog(group)], ...(at ? [['Move up', () => move(-1)]] : []), ...(at < state.groups.length - 1 ? [['Move down', () => move(1)]] : []), ['Delete group', () => deleteGroup(group)]], x, y);
-      heading.querySelector('.group-more').onclick = event => { event.stopPropagation(); const box = event.currentTarget.getBoundingClientRect(); options(box.left, box.bottom + 4); contextMenu.querySelector('button').focus(); };
-      heading.oncontextmenu = event => { event.preventDefault(); options(event.clientX, event.clientY); };
-    }
-    heading.ondragover = event => { if (!draggedMachine) return; event.preventDefault(); heading.after(dragPlaceholder); };
-    return heading;
-  }
-  /** Save where the placeholder is: next to its neighbor, and in the group of the heading above it. */
-  function dropMachine() {
-    const moved = draggedMachine.id, near = step => { let el = dragPlaceholder[step]; while (el?.dataset.id === moved) el = el[step]; return el?.classList.contains('machine') ? el.dataset.id : null; };
-    let heading = dragPlaceholder.previousElementSibling; while (heading && !heading.classList.contains('group-heading')) heading = heading.previousElementSibling;
-    const group = heading?.dataset.group || '', ids = state.profiles.map(p => p.id).filter(id => id !== moved), next = near('nextElementSibling'), previous = near('previousElementSibling');
-    const first = ids.findIndex(id => groupOf(state.profiles.find(p => p.id === id)) === group);
-    ids.splice(next ? ids.indexOf(next) : previous ? ids.indexOf(previous) + 1 : first < 0 ? ids.length : first, 0, moved);
-    action(() => api('/api/profiles/order', 'POST', {ids, ...(heading ? {groups: {[moved]: group || null}} : {})}));
-  }
-  function groupDialog(group) {
-    const others = p => { const name = state.groups.find(g => g.id === p.group_id && g.id !== group?.id)?.name; return name ? `<small>Now in ${escaped(name)}</small>` : ''; };
-    openModal(head(group ? 'Edit group' : 'New group', 'Groups only sort this list. They don’t change which agents can ask for a machine.') + `<form id="group-form">${field('Name', 'name', group?.name || '', 'text', 'required maxlength="60" placeholder="Homelab"')}
-      <h3>Connections in this group</h3><div class="group-members">${state.profiles.map(p => `<label class="toggle"><span>${escaped(p.name)}${others(p)}</span><input type="checkbox" value="${escaped(p.id)}" ${group && p.group_id === group.id ? 'checked' : ''}></label>`).join('')}</div>
-      <p class="form-error hidden" role="alert"></p>
-      <div class="actions">${group ? '<button type="button" class="danger" id="group-delete">Delete group</button>' : ''}<button type="button" data-close>Cancel</button><button type="submit" class="primary">${group ? 'Save group' : 'Add group'}</button></div></form>`, true);
-    const form = $('#group-form'), problem = form.querySelector('.form-error');
-    if (group) $('#group-delete').onclick = () => deleteGroup(group);
-    form.onsubmit = async event => {
-      event.preventDefault(); const submit = form.querySelector('[type=submit]'); submit.disabled = true;
-      try { await api('/api/groups', 'POST', {id: group?.id, name: form.elements.name.value, connection_ids: [...form.querySelectorAll('.group-members input:checked')].map(input => input.value)}); closeModal(); await refresh(); }
-      catch (error) { problem.textContent = error.message; problem.classList.remove('hidden'); submit.disabled = false; }
-    };
-  }
-  function deleteGroup(group) { confirmDialog(`Delete the group ${group.name}`, 'Its connections stay. They move to “No group”.', 'Delete group', () => api(`/api/groups/${group.id}`, 'DELETE')); }
-  function moveDialog(profile) {
-    inputDialog(`Move ${profile.name}`, [{label: 'Group', name: 'group', options: [...state.groups.map(g => [g.id, g.name]), ['', 'No group']]}], 'Move', data => api('/api/profiles/order', 'POST', {ids: state.profiles.map(p => p.id), groups: {[profile.id]: data.group || null}}));
-    $('#input-dialog-form').elements.group.value = groupOf(profile);
-  }
-  function machineRow(profile, list) {
-      const row = document.createElement('div'); row.className = 'machine' + (selectedProfile === profile.id ? ' selected' : ''); row.draggable = true; row.dataset.id = profile.id; row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label', profile.name);
-      const open = sessionsFor(profile.id).length;
-      const names = profile.accounts.map(a => a.username), [who, caution] = mayAsk([...new Set(profile.accounts.flatMap(a => a.allowed_agent_ids))]), problem = machineProblem(profile);
-      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}</strong><small>${escaped(shownAddress(profile))} · ${names.length > 2 ? `${names.length} accounts` : `account${names.length > 1 ? 's' : ''} ${escaped(names.join(' and '))}`}</small><small class="${problem || caution ? 'machine-problem' : ''}">${escaped(problem || who)}</small>`;
-      row.onclick = () => openPage({machine: profile.id});
-      row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); row.click(); } };
-      row.oncontextmenu = event => { event.preventDefault(); const last = state.sessions.filter(item => item.profile === profile.id).at(-1); menu([...(last ? [endItem(last)] : []), ...profile.accounts.map(a => [`New session as ${a.username}`, () => connect(profile, a.id)]), ...(state.groups.length ? [['Move to group', () => moveDialog(profile)]] : [])], event.clientX, event.clientY); };
-      row.ondragstart = event => { draggedMachine = profile; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', profile.id); dragPlaceholder = document.createElement('div'); dragPlaceholder.className = 'machine-placeholder'; dragPlaceholder.textContent = profile.name; requestAnimationFrame(() => { row.classList.add('dragging'); row.after(dragPlaceholder); if (state.groups.length && !list.querySelector('.group-heading[data-group=""]')) list.appendChild(groupHeading({id: '', name: 'No group'}, [], false, '')); }); };
-      row.ondragover = event => { if (!draggedMachine || draggedMachine.id === profile.id) return; event.preventDefault(); const before = event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2; row.parentNode.insertBefore(dragPlaceholder, before ? row : row.nextSibling); };
-      row.ondragend = () => { draggedMachine = null; dragPlaceholder?.remove(); dragPlaceholder = null; row.classList.remove('dragging'); renderMachines(); };
-      return row;
-  }
-  function sessionRow(session, withMachine) {
-    const row = document.createElement('button'); row.type = 'button'; row.className = 'session-row' + (selectedSession === session.id ? ' selected' : '');
-    row.innerHTML = `<strong>${withMachine ? `${escaped(session.connection)} · ` : ''}${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}${session.purpose ? ` · ${agentText(session.purpose)}` : ''}</small>`;
-    row.onclick = () => openSession(session);
+  function machineRow(profile) {
+    const row = press('', () => openPage({machine: profile.id}), 'card machine'), names = profile.accounts.map(a => a.username), problem = machineProblem(profile); row.dataset.id = profile.id;
+    row.append(...card(profile.name, [[`${shownAddress(profile)} · ${names.length > 2 ? `${names.length} accounts` : `account${names.length > 1 ? 's' : ''} ${names.join(' and ')}`}`],
+      problem ? [problem, 'caution-text'] : mayAsk([...new Set(profile.accounts.flatMap(a => a.allowed_agent_ids))])]).childNodes);
     return row;
   }
-  function renderOpenSessions() {
-    const sessions = state.sessions.filter(session => !session.grant).sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
-    $('#open-sessions').classList.toggle('hidden', sessions.length === 0);
-    const list = $('#open-session-list'); list.innerHTML = '';
-    for (const session of sessions) list.appendChild(sessionRow(session, true));
-  }
   // ---- Pages: one machine, the agents, and the forms ----
-  // `page` is {machine, ...}, {agents: true}, {log: true}, {entry, ...} or {form, ...}. A form stays in the page, hidden, until it is saved: going back loses nothing.
+  // `page` is null for the list of machines, or {machine, ...}, {agents: true}, {log: true}, {entry}, {settings} or {form, ...}. A form stays in the page, hidden, until it is saved: going back loses nothing.
   let page = null;
   const forms = new Map();
   const shownAddress = ({host, port}) => port === 22 ? host : host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
@@ -383,7 +289,37 @@
   const make = (tag, cls = '', parts = []) => { const el = document.createElement(tag); el.className = cls; write(el, [].concat(parts)); return el; };
   const press = (label, go, cls = '', stops = false) => { const button = make('button', cls, label); button.type = 'button'; button.onclick = go; if (stops) button.dataset.stops = ''; return button; };
   const backTo = (label, go) => { const button = press('', go, 'page-back'); write(button, ['‹ ', label]); button.setAttribute('aria-label', label); return button; };
-  function openPage(next) { if (pressed) { clearTimeout(pressed.timer); pressed = null; } page = next; selectedSession = null; if (next?.machine) selectedProfile = next.machine; closeModal(); render(); $('#page').scrollTop = 0; if (next) ($('#page > :not(.hidden) [aria-invalid="true"]') || $('#page > :not(.hidden) h1'))?.focus({preventScroll: true}); }
+  // The back gesture of a phone goes through the places on this page, not out of it. What one shows is only in memory: after a reload, all are the list.
+  const LOADED = crypto.randomUUID?.() || String(Math.random()), places = [], scrolled = new Map();
+  let at = -1, returning = false;
+  const placeKey = () => selectedSession ? `watch/${selectedSession}` : page?.machine || page?.form || (page?.entry ? `entry/${page.entry}` : page?.settings ? `settings/${page.settings}` : page?.log ? 'log' : page?.agents ? 'agents' : 'machines');
+  const leave = () => { if (!$('#page').classList.contains('hidden')) scrolled.set(placeKey(), $('#page').scrollTop); };
+  function arrive() {
+    const key = placeKey(), place = {key, page, session: selectedSession, entry};
+    if (returning || places[at]?.key === key) { places[at] = place; return; }
+    places.splice(++at, Infinity, place);
+    history[at ? 'pushState' : 'replaceState']({loaded: LOADED, at}, '');
+  }
+  window.addEventListener('popstate', event => {
+    if (!state) return;
+    const known = event.state?.loaded === LOADED ? event.state.at : 0, place = places[known] || {page: null}, {page: old} = place, [kind, id] = (old?.form || '').split('/');
+    leave(); at = known; returning = true;
+    const session = place.session && state.sessions.find(item => item.id === place.session);
+    if (session) openSession(session);
+    else if (kind === 'agent') openAgent(id);
+    else if (kind === 'request') openRequest(id);
+    else if (kind === 'connect') openConnect();
+    else if (old?.settings) openSettings(old.settings);
+    else { if (old?.entry) entry = place.entry; openPage(old?.machine ? {machine: old.machine, ask: old.ask, problem: old.problem} : old, true); readShown(); }
+    returning = false;
+  });
+  /** Show a page. Those that were only left for a moment, such as a list, are where they were. */
+  function openPage(next, keep = !next) {
+    if (pressed) { clearTimeout(pressed.timer); pressed = null; }
+    leave(); page = next; selectedSession = null; arrive(); closeModal(); render();
+    $('#page').scrollTop = keep && scrolled.get(placeKey()) || 0;
+    ($('#page > :not(.hidden) [aria-invalid="true"]') || $('#page > :not(.hidden) h1'))?.focus({preventScroll: true});
+  }
   function heading(text) { const title = make('h1', '', text); title.tabIndex = -1; return title; }
 
   function renderPage() {
@@ -391,19 +327,21 @@
     // The page that waits for an agent turns into its request. One that was there before could be anybody's.
     const asks = page?.before && !selectedSession && state.tokenRequests.find(item => !page.before.includes(item.id));
     if (asks) page = {form: requestForm(asks.id)};
-    for (const [key, form] of forms) if (form.gone?.(page?.form === key)) { form.remove(); forms.delete(key); if (page?.form === key) page = {agents: true}; }
+    for (const [key, form] of forms) if (form.gone?.(page?.form === key)) { form.remove(); forms.delete(key); if (page?.form === key) page = form.home; }
     if (page?.machine && !state.profiles.some(p => p.id === page.machine) || page?.form && !forms.has(page.form)) page = null;
-    const shown = page && !selectedSession;
+    const shown = !selectedSession;
     $('#page').classList.toggle('hidden', !shown);
-    for (const [key, form] of forms) { form.classList.toggle('hidden', page?.form !== key); showAgents(form); form.update?.(); }
+    for (const [key, form] of forms) { form.classList.toggle('hidden', page?.form !== key); showChoices(form); form.update?.(); }
+    $('#machines-page').classList.toggle('hidden', Boolean(page));
+    if (shown && !page) renderMachines();
     $('#machine-page').classList.toggle('hidden', !page?.machine);
-    if (shown && page.machine) renderMachine(state.profiles.find(p => p.id === page.machine));
+    if (shown && page?.machine) renderMachine(state.profiles.find(p => p.id === page.machine));
     $('#agents-page').classList.toggle('hidden', !page?.agents);
-    if (shown && page.agents) renderAgents();
-    for (const [box, open, draw] of [['#log-page', page?.log, renderLog], ['#entry-page', page?.entry, renderEntry]]) { $(box).classList.toggle('hidden', !open); if (shown && open) draw(); }
+    if (shown && page?.agents) renderAgents();
+    for (const [box, open, draw] of [['#log-page', page?.log, renderLog], ['#entry-page', page?.entry, renderEntry], ['#settings-page', page?.settings, renderSettings]]) { $(box).classList.toggle('hidden', !open); if (shown && open) draw(); }
     showSeen();
     if (asks) { $('#page').scrollTop = 0; $('#page > :not(.hidden) h1').focus({preventScroll: true}); }
-    return Boolean(shown);
+    return shown;
   }
   function card(title, lines, button) {
     const box = make('div', 'card'), about = make('div'); about.append(make('strong', '', title));
@@ -437,7 +375,6 @@
     if (page.problem) { const problem = make('p', 'form-error', page.problem); problem.setAttribute('role', 'alert'); address.append(problem); }
     box.append(press(`Remove ${profile.name}`, () => removeMachine(profile), 'danger page-remove', true));
   }
-  const renameDialog = profile => inputDialog(`Rename ${profile.name}`, [{label: 'Name', name: 'name', value: profile.name, extra: 'required maxlength="60"'}], 'Save', data => api(`/api/profiles/${profile.id}/name`, 'POST', data));
   const removeMachine = profile => stopDialog(`Remove ${profile.name}?`, 'Its accounts and passwords are deleted from Hilait, and agents that use it are stopped. Nothing changes on ' + profile.name + '. The log stays.', `Remove ${profile.name}`,
     {path: `/api/profiles/${profile.id}`, method: 'DELETE', gone: () => !state.profiles.some(item => item.id === profile.id)}, () => openPage(null));
 
@@ -541,18 +478,21 @@
     const row = make('label', 'toggle'), toggle = make('input'); toggle.type = 'checkbox'; toggle.value = value; toggle.checked = on;
     row.append(make('span', '', text), toggle); return row;
   }
-  /** The switches for the agents, also for those that were connected or removed while the form was open. */
-  function showAgents(form) {
-    const box = form.querySelector('.agents'); if (!box) return;
-    const agents = state.agents.filter(agent => agent.active), old = new Map([...box.querySelectorAll('input')].map(item => [item.value, item.checked]));
-    if (box.dataset.drawn !== JSON.stringify(agents.map(a => [a.id, a.name]))) {
-      box.dataset.drawn = JSON.stringify(agents.map(a => [a.id, a.name]));
-      box.replaceChildren(...agents.map(agent => toggleRow(visibleText(agent.name), agent.id, old.get(agent.id) ?? form.chosen.includes(agent.id))));
-      box.classList.toggle('hidden', !agents.length);
+  /** The switches for agents and machines, also for those that were added or removed while the form was open. */
+  function showChoices(form) {
+    for (const [of, items, none, empty] of [
+      ['agents', state.agents.filter(agent => agent.active), form.send ? 'No agent can use this machine until you choose one.' : 'No agent can use it until you choose one.', 'No agent is connected yet. You can choose one later.'],
+      ['machines', state.profiles, 'No agent can use it until you choose a machine.', 'You have no machine yet. You can choose one later.']]) {
+      const box = form.querySelector(`.${of}`); if (!box || form.showAccounts) continue;
+      const old = new Map([...box.querySelectorAll('input')].map(item => [item.value, item.checked])), key = JSON.stringify(items.map(item => [item.id, item.name]));
+      if (box.dataset.drawn !== key) {
+        box.dataset.drawn = key; box.classList.toggle('hidden', !items.length);
+        box.replaceChildren(...items.map(item => toggleRow(visibleText(item.name), item.id, old.get(item.id) ?? form.chosen[of].includes(item.id))));
+      }
+      const note = box.nextElementSibling;
+      note.classList.toggle('hidden', Boolean(box.querySelector('input:checked'))); note.classList.toggle('caution', items.length > 0);
+      note.textContent = items.length ? none : empty;
     }
-    const note = form.querySelector('.no-agent'), none = !box.querySelector('input:checked');
-    note.classList.toggle('hidden', !none); note.classList.toggle('caution', agents.length > 0);
-    note.textContent = agents.length ? 'No agent can use this machine until you choose one.' : 'No agent is connected yet. You can choose one later.';
   }
   // An encrypted key says so itself, in the part that is not secret.
   function keyIsLocked(text) {
@@ -574,7 +514,7 @@
   /** The boxes of a login behave the same for a new machine, a new account and a saved one. */
   function prepareLogin(form, profile, account) {
     const box = form.elements, el = selector => form.querySelector(selector); let method = account?.auth_method || 'password', known = null;
-    form.chosen = account?.allowed_agent_ids || [];
+    form.chosen = {agents: account?.allowed_agent_ids || []};
     box.username.value = account?.username || ''; box.sudo.checked = Boolean(account?.has_saved_sudo_secret);
     form.refresh = () => {
       const same = account?.auth_method === method, root = box.username.value.trim() === 'root' || profile?.platform === 'windows';
@@ -590,7 +530,7 @@
       if (account) el('.stops-agents').textContent = `This stops agents that use ${account.username} now, and they have to ask again.`;
       const here = known && state.profiles.find(p => p.host.toLowerCase() === known.host.toLowerCase() && p.port === known.port), user = box.username.value.trim(), line = el('.known-machine');
       if (line) { line.classList.toggle('hidden', !here || !user || here.accounts.some(a => a.username === user)); if (here) write(line, [name(here.name), ' is already in Hilait. This adds the account ', name(user), ' to it.']); }
-      showAgents(form);
+      showChoices(form);
     };
     form.querySelectorAll('[data-method]').forEach(button => button.onclick = () => { method = button.dataset.method; form.refresh(); });
     form.addEventListener('change', event => { if (event.target.type === 'checkbox') form.refresh(); });
@@ -647,7 +587,7 @@
     const box = $('#agents-page'), rows = state.agents.map(agent => ({...agent, lastSeenUtc: '', standing: standingOf(agent),
       machines: state.profiles.filter(p => p.accounts.some(a => a.allowed_agent_ids.includes(agent.id))).map(p => p.name)})), key = JSON.stringify(rows);
     if (box.dataset.drawn === key) return;  // drawing it again would take the focus away
-    box.dataset.drawn = key; box.replaceChildren(backTo('Machines', () => openPage(null)));
+    box.dataset.drawn = key; box.replaceChildren();
     const connect = press('Connect an agent', openConnect, 'primary');
     if (!rows.length) { box.append(heading('Connect your first agent'), make('p', '', 'It can then ask you to use your machines. It cannot do anything before you approve.'), connect); return; }
     const top = make('div', 'page-top'); top.append(heading('Agents'), connect); box.append(top);
@@ -679,8 +619,8 @@
     };
     return [box, note];
   }
-  function agentForm(key, back) {
-    const form = make('form', 'page-form'); form.noValidate = true;
+  function agentForm(key, back, home = {agents: true}) {
+    const form = make('form', 'page-form'); form.noValidate = true; form.home = home;
     form.append(backTo(...back)); forms.set(key, form); $('#page').append(form); return form;
   }
   const generalProblem = () => { const text = make('p', 'form-error'); text.dataset.problem = ''; text.setAttribute('role', 'alert'); return text; };
@@ -698,7 +638,7 @@
     if (!problem) return answer;
     if (problem.status === 401 || problem.status === 423) { await showSignIn(); return null; }
     render();
-    if (form.contains(button)) fail(form, problem.details?.field || '', problem.cancelled ? 'Not approved. Your passkey was not confirmed.'
+    if (form.contains(button)) fail(form, problem.details?.field || '', problem.cancelled ? `Not ${button.textContent === 'Approve' ? 'approved' : 'saved'}. Your passkey was not confirmed.`
       : problem.offline ? `Hilait did not answer, so this may not have happened. Press ${button.textContent} again.` : problem.message);
     return null;
   }
@@ -817,7 +757,7 @@
     const items = window.HilaitRequests.waiting(state), list = $('#waiting-list');
     $('#waiting').classList.toggle('hidden', items.length === 0);
     const count = $('#waiting-count'); count.classList.toggle('hidden', items.length === 0); count.textContent = items.length;
-    $('#back-to-list').setAttribute('aria-label', 'Machines' + (items.length ? ` · Waiting for you: ${items.length}` : ''));
+    count.parentElement.setAttribute('aria-label', 'Machines' + (items.length ? ` · Waiting for you: ${items.length}` : ''));
     const shown = JSON.stringify(items.map(item => [item.id, item.parts, window.HilaitRequests.asked(item.since)]));
     if (list.dataset.shown === shown) return;  // drawing it again would take the focus away
     const focused = document.activeElement?.dataset?.waiting;
@@ -830,38 +770,13 @@
     row.append(make('strong', '', item.parts), make('small', '', window.HilaitRequests.asked(item.since))); return row;
   }
   setInterval(() => { if (state) { renderWaiting(); showSeen(); readShown(); } }, 20000);
-  function renderSessions() {
-    const list = $('#session-list'); list.innerHTML = '';
-    const sessions = sessionsFor(selectedProfile);
-    $('#workspace').classList.toggle('no-sessions', sessions.length === 0);
-    $('#workspace').classList.toggle('single-session', sessions.length <= 1);
-    for (const session of sessions) { const row = document.createElement('div'); row.className = 'session-row' + (selectedSession === session.id ? ' selected' : ''); row.tabIndex = 0; row.setAttribute('role','button'); row.innerHTML = `<strong>${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}</small><small class="session-purpose" title="${agentText(session.purpose)}">${agentText(session.purpose)}</small>`; row.onclick = () => { selectedSession = session.id; render(); }; row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSession = session.id; render(); } }; row.oncontextmenu = event => { event.preventDefault(); menu([...(session.grant ? [] : [["Open files", () => { selectedSession = session.id; render(); showFiles(); }]]), endItem(session)], event.clientX, event.clientY); }; list.appendChild(row); }
-    if (sessions.length) { const add = document.createElement('button'); add.type = 'button'; add.className = 'session-row new-session'; add.innerHTML = '<strong>+ New session</strong><small>Another terminal on this machine</small>'; add.onclick = () => connect(selectedMachine()); list.appendChild(add); }
-  }
   function renderSelected() {
     const session = selectedConnection(), grant = watched();
-    $('#welcome').classList.toggle('hidden', Boolean(session || grant || page)); $('#session-view').classList.toggle('hidden', !session && !grant);
+    $('#session-view').classList.toggle('hidden', !session && !grant);
     renderWatch(grant);
     if (!session) { terminalSocket?.close(); terminalSocket = null; if (!grant) { terminal?.dispose(); terminal = null; } else terminal?.type(false); return; }
-    $('#own-session').classList.toggle('hidden', Boolean(grant));
-    if (grant) $('#files-pane').classList.add('hidden');
-    $('#terminal-title').textContent = session.connection + ' · ' + session.account + ' · ' + session.id.slice(0,6);
-    $('#terminal-subtitle').textContent = session.owner + ' · ' + session.purpose;
-    $('#sudo-password').classList.toggle('hidden', !session.sudoPassword);
     if (!terminal || terminal.sessionId !== session.id) openTerminal(session.id);
-    terminal.type(!grant || grant.state === 'Paused');
-    if (!offline && !$('#files-pane').classList.contains('hidden')) loadFiles();
-  }
-  // Generated sudo passwords are known only to Hilait, so it types them for you at sudo's prompt
-  // (after a passkey check). The password never reaches the browser.
-  async function typeSudoPassword() {
-    const sessionId = selectedSession;
-    try {
-      const status = await api(`/api/sessions/${encodeURIComponent(sessionId)}/sudo-password`);
-      if (!status.available) throw new Error(status.reason);
-      if (!status.prompt) throw new Error('Run the command with sudo first, then press Sudo password while it asks for the password.');
-      await api(`/api/sessions/${encodeURIComponent(sessionId)}/sudo-password`, 'POST', {}); toast('Sudo password typed'); terminal?.focus();
-    } catch (error) { toast(error.message, true); }
+    terminal.type(grant?.state === 'Paused');
   }
   async function openTerminal(sessionId) {
     terminalSocket?.close(); terminal?.dispose(); $('#terminal').innerHTML = '';
@@ -878,164 +793,143 @@
     current.onInput = data => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'input', text:data})); };
     current.onBinary = base64 => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'input', base64})); };
     current.onResize = (columns, rows) => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'resize', columns, rows})); };
-    current.onStatus = status;
+    current.onStatus = toast;
   }
-  /** A terminal of your own. */
-  const connect = (profile, account = profile.default_account || profile.accounts[0].id) => profile.check !== 'ready' ? openPage({machine: profile.id}) : action(() => api('/api/sessions', 'POST', {profile: profile.id, privilege: account}), result => openSession(state.sessions.find(item => item.id === result.session)));
-  /** The entry of a menu that ends this session. */
-  function endItem(session) { const grant = state.grants.find(item => item.access === session.grant); return grant ? ['Stop', () => stopAgent(grant)] : ['Disconnect', () => disconnect(session.id)]; }
-  function disconnect(sessionId) { stopDialog('Disconnect session', 'A running foreground command or file operation may be interrupted.', 'Disconnect', {path: `/api/sessions/${sessionId}`, method: 'DELETE', about: ['this session may still be open'], gone: () => !state.sessions.some(item => item.id === sessionId)}); }
-  function showFiles() { if (!selectedSession) return; $('#files-pane').classList.remove('hidden'); loadFiles(); }
-  function fileExtras(entry, full) {
-    const choices = [["Copy to another session", () => {
-      const available=state.sessions.filter(s=>s.id!==selectedSession);
-      if(!available.length){toast('Open another session first',true);return;}
-      inputDialog('Copy remote file', [{label:'Destination session',name:'target',options:available.map(s=>[s.id,`${s.connection} · ${s.id.slice(0,8)}`])},{label:'Absolute destination path',name:'destination',value:full}], 'Copy file', async data => {await api(`/api/sessions/${selectedSession}/copy`,'POST',{path:full,destination:data.destination,destinationSession:data.target});toast('Remote copy completed');});
-    }]];
-    const session=selectedConnection();
-    if(session && state.profiles.find(p=>p.id===session.profile)?.platform!=='windows') choices.push(["Change permissions",()=>inputDialog('Change file permissions',[{label:'POSIX mode (octal)',name:'mode',value:entry.mode?.replace('0o','')||'644',extra:'required pattern="[0-7]{3,4}"'}],'Change permissions',data=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'chmod',path:full,mode:data.mode}))]);
-    return choices;
+  // ---- Settings: one page that says how things are, and a page behind each line ----
+  const SETTINGS = {notifications: ['Notifications', notificationSettings], passkeys: ['Passkeys', passkeySettings], secrets: ['Secrets', secretSettings], review: ['AI review', reviewSettings],
+    log: ['Log', logSettings], backup: ['Backup', backupSettings], restore: ['Restore a backup', restoreSettings], updates: ['Update', updateSettings]};
+  const settingsBox = name => $(`#settings-page > [data-settings="${name}"] > .settings-content`);
+  function openSettings(name, more) { openPage({settings: name}, name === true); if (name === true) readFacts(); else SETTINGS[name][1](more); }
+  function renderSettings() {
+    const name = page.settings, all = $('#settings-page');
+    if (!settingsBox(name)) {
+      const section = make('section'); section.dataset.settings = name;
+      section.append(...(name === true ? [] : [backTo('Settings', () => openSettings(true))]), heading(name === true ? 'Settings' : SETTINGS[name][0]), make('div', 'settings-content')); all.append(section);
+    }
+    for (const section of all.children) section.classList.toggle('hidden', section.dataset.settings !== String(name));
+    if (name === true) renderOverview(); else if (name === 'secrets' || name === 'review') SETTINGS[name][1]();
   }
-  async function loadFiles() {
-    if (!selectedSession || $('#files-pane').classList.contains('hidden')) return;
-    currentFilePath = $('#files-path').value || '/';
-    try {
-      const result = await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'list',path:currentFilePath});
-      const list = $('#files-list'); list.innerHTML = '';
-      for (const entry of result.entries) {
-        const row = document.createElement('div'); row.className = 'file-row';
-        row.innerHTML = `<button class="file-name-button" type="button" aria-label="${entry.directory?'Folder':'File'} ${escaped(entry.name)}">${entry.directory ? '▣' : entry.symlink ? '↗' : '▤'} ${escaped(entry.name)}</button><small>${entry.directory ? '' : entry.size}</small><button class="file-menu-button" type="button" aria-label="Actions for ${escaped(entry.name)}">⋯</button>`;
-        const full = currentFilePath.replace(/\/$/,'') + '/' + entry.name;
-        const select = () => { currentFile = entry; list.querySelectorAll('.file-row').forEach(item=>item.classList.toggle('selected',item===row)); };
-        const open = () => { if(entry.directory){$('#files-path').value=full;loadFiles();} };
-        const showActions = (x,y) => { select(); menu([
-          ['Rename',()=>inputDialog('Rename ' + entry.name,[{label:'New name',name:'name',value:entry.name}],'Rename',data=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'rename',path:full,destination:currentFilePath.replace(/\/$/,'')+'/'+data.name}))],
-          ['Delete',()=>confirmDialog('Delete ' + entry.name,entry.directory?'This folder and its contents will be deleted.':'This file will be deleted.','Delete',()=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'delete',path:full,recursive:true}))],
-          ['Copy path',()=>navigator.clipboard.writeText(full).then(()=>toast('Path copied'))],
-          ...fileExtras(entry,full)
-        ],x,y); };
-        row.onclick=select;
-        row.querySelector('.file-name-button').ondblclick=open;
-        row.querySelector('.file-name-button').onkeydown=event=>{if(event.key==='Enter'&&entry.directory){event.preventDefault();select();open();}};
-        row.oncontextmenu=event=>{event.preventDefault();showActions(event.clientX,event.clientY);};
-        row.querySelector('.file-menu-button').onclick=event=>{event.stopPropagation();const rect=event.currentTarget.getBoundingClientRect();showActions(rect.right,rect.bottom);};
-        list.appendChild(row);
-      }
-    } catch (error) { toast(error.message, true); }
+  let learned = {};  // what the lines show that is not in the state
+  function readFacts() {
+    const read = (key, task) => task().then(value => { learned[key] = value; if (page?.settings === true) render(); }, () => {});
+    read('push', async () => { const [{devices}, here] = await Promise.all([api('/api/push'), thisDevice().catch(() => ({}))]); return {devices, here: here.hash}; });
+    read('update', () => api('/api/update'));
   }
-  async function uploadFile(file) { if (!selectedSession) return; const path = currentFilePath.replace(/\/$/,'') + '/' + file.name; let offset = 0; if (file.size === 0) await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'write',path,base64:''}); while (offset < file.size) { const bytes = new Uint8Array(await file.slice(offset, offset + 262144).arrayBuffer()); let raw = ''; bytes.forEach(byte => raw += String.fromCharCode(byte)); await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'write',path,base64:btoa(raw),overwrite:offset > 0,offset}); offset += bytes.length; status(`Uploading ${file.name}: ${Math.round(offset/file.size*100)}%`); } await loadFiles(); status(`Uploaded ${file.name}`); }
-  async function downloadFile() { if (!currentFile || currentFile.directory || !selectedSession) return; const path = currentFilePath.replace(/\/$/,'') + '/' + currentFile.name; const pieces = []; for(let offset=0;;){ const result = await api(`/api/sessions/${selectedSession}/files`, 'POST', {action:'read',path,offset,count:262144}); const bytes = Uint8Array.from(atob(result.base64), char=>char.charCodeAt(0)); pieces.push(bytes); offset+=bytes.length; if(bytes.length<262144)break; } const url=URL.createObjectURL(new Blob(pieces)); const a=document.createElement('a'); a.href=url; a.download=currentFile.name; a.click(); setTimeout(()=>URL.revokeObjectURL(url),5000); }
-
-  function settings(tab) { openModal(head('Settings')+`<div class="settings-layout"><nav class="settings-nav" aria-label="Settings sections"><button data-tab="secrets">Secrets</button><button data-tab="notifications">Notifications</button><button data-tab="review">AI review</button><button data-tab="passkeys">Passkeys</button><button data-tab="updates">Updates</button><button data-tab="backup">Backup</button><button data-tab="storage">Activity storage</button><button data-tab="appearance">Appearance</button></nav><div id="settings-content"></div></div>`, false, 'tall'); $('#modal .settings-nav').onclick = event => { const next=event.target.dataset.tab; if(next) settingsTab(next); }; settingsTab(tab ?? $('#modal .settings-nav button').dataset.tab); }
-  function settingsTab(tab) { $('#modal .settings-nav').querySelectorAll('button').forEach(b=>{b.classList.toggle('active',b.dataset.tab===tab);b.setAttribute('aria-current',b.dataset.tab===tab?'page':'false');if(b.dataset.tab===tab)b.scrollIntoView({block:'nearest',inline:'nearest'});}); $('#settings-content').scrollTop=0; const box=$('#settings-content'); if(tab==='appearance'){appearanceSettings();}
-    else if(tab==='secrets'){secretSettings(box);}
-    else if(tab==='passkeys'){passkeySettings();}
-    else if(tab==='backup'){backupSettings(box);}
-    else if(tab==='updates'){updateSettings();}
-    else if(tab==='notifications'){notificationSettings();}
-    else if(tab==='storage'){activityStorageSettings();}
-    else {reviewSettings();}
+  const firstAnd = names => names.length > 2 ? `${names[0]} and ${names.length - 1} more` : names.join(' and ');
+  function renderOverview() {
+    const {push, update} = learned, {model, problem} = state.reviewSettings, secrets = state.secrets.map(item => item.name), days = state.retentionDays, wait = ['Checking…'];
+    const mine = push?.devices.find(device => device.endpoint_sha256 === push.here), devices = push ? [...(mine ? [touch() ? 'this phone' : 'this computer'] : []), ...push.devices.filter(device => device !== mine).map(device => device.name)] : [];
+    const rows = [
+      ['Notifications', ...!push ? [wait, 'Change'] : devices.length ? [[`On for ${firstAnd(devices)}`], 'Change'] : [['Off. You only see requests while Hilait is open.', 'caution-text'], 'Turn on', () => openSettings('notifications', true)], 'notifications'],
+      ['Passkeys', ...state.passkeys === 1 ? [['You have only one. If you lose it, nobody can open Hilait again.', 'caution-text'], 'Add a second'] : [[`${state.passkeys} passkeys`], 'Change'], 'passkeys'],
+      ['Secrets', ...secrets.length ? [[`${firstAnd(secrets)}${secrets.length > 1 ? ' that' : ', which'} agents may use in commands that you approve`], 'Change'] : [['None'], 'Add', () => openSecret()], 'secrets'],
+      ['AI review', ...!model ? [['Off. Nobody checks what agents do, except you.'], 'Set up'] : [problem ? ['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'] : [`On, with ${visibleText(model)}`], 'Change'], 'review'],
+      ['Log', [days === null ? 'Kept forever' : `Kept for ${counted(days, 'day')}`], 'Change', 'log'],
+      ['Backup', ['Saves machines, agents and settings in one encrypted file'], 'Create', 'backup'],
+      ['Update', ...!update ? [wait, 'What is new'] : update.releases[0]?.newer ? [[`Version ${update.latest} is ready`], 'Update'] : [[update.error ? `Hilait ${update.current}. ${update.error}` : `Hilait ${update.current} is the newest version`], 'What is new'], 'updates'],
+    ], box = settingsBox(true), key = JSON.stringify(rows);
+    if (box.dataset.drawn === key) return;  // drawing it again would take the focus away
+    const focused = box.contains(document.activeElement) && document.activeElement.getAttribute('aria-label');
+    box.dataset.drawn = key; box.replaceChildren(...rows.map(([title, line, label, ...rest]) => {
+      const button = press(label, rest.length > 1 ? rest[0] : () => openSettings(rest.at(-1))); button.setAttribute('aria-label', `${label}: ${title}`); return card(title, [line], button);
+    }), press('Sign out', signOut, 'sign-out'));
+    if (focused) box.querySelector(`[aria-label="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
   }
   // ---- Settings → Secrets: values go in and are never shown again ----
-  const day=value=>new Date(value).toLocaleDateString();
-  function secretSettings(box){
-    const names=(ids,items)=>ids.map(id=>items.find(item=>item.id===id)?.name).filter(Boolean);
-    box.innerHTML=`<h3 class="settings-heading">Secrets</h3><p class="setting-hint">Tokens, passwords and keys that an agent may use in a command that you approve. Hilait hides the value in every terminal, file that an agent reads, and log, but a command can still give it away. Read each command before you approve it. Nobody can see the value again here.</p>
-      <div class="actions secret-add"><button type="button" class="primary" id="add-secret">Add secret</button></div>
-      ${state.secrets.map(item=>{const agents=names(item.agent_ids,state.agents.filter(agent=>agent.active)),machines=item.profile_ids?names(item.profile_ids,state.profiles):null,expired=item.expires&&item.expires<new Date().toISOString().slice(0,10);
-        return `<div class="setting-row" data-secret="${escaped(item.id)}"><strong class="secret-name">${escaped(item.name)}</strong><p>${escaped(item.service)}${item.account?` · ${escaped(item.account)}`:''}</p>${item.description?`<p>${escaped(item.description)}</p>`:''}
-        <small>Agents: ${agents.length?escaped(agents.join(', ')):'none yet, so nobody can ask for it'}</small><small>Machines: ${machines?escaped(machines.join(', ')||'none left'):'all'}</small>
-        <small>${item.replaced_utc?`Replaced ${day(item.replaced_utc)}`:`Added ${day(item.created_utc)}`} · ${item.last_used_utc?`last used ${escaped(new Date(item.last_used_utc).toLocaleString())} by ${escaped(item.last_used_by)}`:'never used'}${item.expires?` · ${expired?'expired':'expires'} ${escaped(item.expires)}`:''}${item.once?' · deleted after one use':''}</small>
-        <div class="actions"><button type="button" data-secret-action="edit">Edit or replace</button><button type="button" class="danger" data-stops data-secret-action="delete">Delete</button></div></div>`;}).join('')||'<p class="empty-message">No secrets saved.</p>'}`;
-    $('#add-secret').onclick=()=>secretDialog();
-    box.onclick=event=>{
-      const button=event.target.closest('[data-secret-action]');if(!button)return;
-      const item=state.secrets.find(secret=>secret.id===button.closest('[data-secret]').dataset.secret);
-      if(button.dataset.secretAction==='edit')secretDialog(item);
-      else stopDialog(`Delete ${item.name}`,`Agents can no longer use it. This does not change anything at ${item.service}: cancel the token or password there too if it is no longer needed.`,'Delete secret',{path:`/api/secrets/${item.id}`,method:'DELETE',gone:()=>!state.secrets.some(secret=>secret.id===item.id)},()=>settings('secrets'));
-    };
+  const day = value => new Date(value).toLocaleDateString();
+  /** Up to 1.3.5, a secret could have an end date or be for one use. No agent can use such a one until this is answered. */
+  function renderKeep(box) {
+    const items = state.secrets.filter(item => item.ask_keep), key = JSON.stringify(items.map(item => [item.id, item.name]));
+    if (box.dataset.drawn === key) return;
+    box.dataset.drawn = key; box.replaceChildren(...items.map(item => {
+      const keep = press('Keep', async () => {
+        problem.replaceChildren(); keep.disabled = true;
+        try { await api(`/api/secrets/${item.id}/keep`, 'POST', {}); await refresh(); }
+        catch (error) { if (error.status === 401 || error.status === 423) await showSignIn(); else problem.append(error.cancelled ? 'Your passkey was not confirmed.' : error.message); }
+        keep.disabled = false;
+      }, 'primary'), remove = press('Delete', null, 'danger', true), row = card(['Keep ', name(item.name), '?'], [['Hilait no longer deletes secrets by itself.']], [keep, remove]), problem = make('p', 'form-error');
+      problem.setAttribute('role', 'alert'); row.append(problem);
+      stopButton(remove, {...deleteSecret(item), finish: () => {}, above: problem}); return row;
+    }));
   }
-  function secretDialog(item){
-    const agents=state.agents.filter(agent=>agent.active),active=item&&state.secretApprovals.some(approval=>approval.secrets.some(secret=>secret.id===item.id));
-    const choices=(items,chosen,name)=>items.map(entry=>`<label class="toggle"><span>${escaped(entry.name)}</span><input type="checkbox" name="${name}" value="${escaped(entry.id)}" ${chosen?.includes(entry.id)?'checked':''}></label>`).join('');
-    openModal(head(item?`Edit ${item.name}`:'Add secret')+`<form id="secret-form" autocomplete="off"><div class="form-grid">
-      <div class="full">${field('Name','name',item?.name||'','text','required maxlength="64" placeholder="GITHUB_DEPLOY" spellcheck="false" autocapitalize="characters"')}<p class="setting-hint">Capital letters, digits and _. Agents and commands use this name.</p></div>
-      ${field('Service','service',item?.service||'','text','required maxlength="200" placeholder="github.com"')}${field('Account or key name','account',item?.account||'','text','maxlength="200" placeholder="ci-deploy"')}
-      <div class="full">${field('Description','description',item?.description||'','text','maxlength="300" placeholder="Uploads releases, can’t delete"')}</div>
-      <label class="full">${item?'New value (leave empty to keep the current one)':'Value'}<textarea name="value" class="masked" rows="3" spellcheck="false" autocomplete="off" autocapitalize="off" ${item?'':'required'}></textarea></label>
-      <p class="setting-hint full">A token, a password, or a whole key file. It is encrypted, and you can't see it again.</p>
-      ${field('Expires (optional)','expires',item?.expires||'','date')}<label class="toggle secret-once"><span>Delete after one use</span><input type="checkbox" name="once" ${item?.once?'checked':''}></label>
-      ${item?`<label class="toggle full ${active?'':'hidden'}"><span>End the approvals of open connections</span><input type="checkbox" name="end_approvals"></label>`:''}
-      <h3 class="full">Agents that may ask for it</h3><div class="full group-members">${choices(agents,item?.agent_ids,'agent')||'<p class="empty-message">No agents yet.</p>'}</div>
-      <h3 class="full">Machines where it may be used</h3><label class="toggle full"><span>All machines, including future ones</span><input type="checkbox" name="all_machines" ${item&&!item.profile_ids?'checked':''}></label>
-      <div class="full group-members" id="secret-machines">${choices(state.profiles,item?.profile_ids,'machine')||'<p class="empty-message">No machines yet.</p>'}</div></div>
-      <p class="form-error hidden" role="alert"></p><div class="actions"><button type="button" id="secret-cancel">Cancel</button><button type="submit" class="primary">${item?'Save':'Add secret'}</button></div></form>`);
-    const form=$('#secret-form'),problem=form.querySelector('.form-error'),chosen=name=>[...form.querySelectorAll(`[name="${name}"]:checked`)].map(input=>input.value);
-    const machines=()=>$('#secret-machines').classList.toggle('hidden',form.all_machines.checked);form.all_machines.onchange=machines;machines();
-    form.elements.name.oninput=event=>{const box=event.target,at=box.selectionStart;box.value=box.value.toUpperCase().replace(/[\s-]/g,'_');box.setSelectionRange(at,at);};
-    $('#secret-cancel').onclick=()=>settings('secrets');
-    form.onsubmit=async event=>{
-      event.preventDefault();const submit=form.querySelector('[type=submit]');submit.disabled=true;problem.classList.add('hidden');
-      try{
-        await api('/api/secrets','POST',{id:item?.id,name:form.elements.name.value,service:form.service.value,account:form.account.value,description:form.description.value,value:form.value.value,expires:form.expires.value||null,once:form.once.checked,agent_ids:chosen('agent'),profile_ids:form.all_machines.checked?null:chosen('machine'),end_approvals:Boolean(form.end_approvals?.checked)});
-        form.value.value='';await refresh();settings('secrets');toast(item?'Secret saved':'Secret added. Nobody can see its value again.');
-      }catch(error){problem.textContent=error.message;problem.classList.remove('hidden');submit.disabled=false;}
-    };
+  const deleteSecret = item => ({path: `/api/secrets/${item.id}`, method: 'DELETE', gone: () => !state.secrets.some(secret => secret.id === item.id)});
+  function secretSettings() {
+    const box = settingsBox('secrets');
+    if (!box.firstChild) {
+      const add = make('div', 'page-actions'); add.append(press('Add a secret', () => openSecret(), 'primary'));
+      box.append(make('p', 'setting-hint', 'Tokens, passwords and keys that an agent may use in a command that you approve. Hilait hides the value in every terminal, file that an agent reads, and log, but a command can still give it away. Read each command before you approve it. Nobody can see the value again here.'),
+        add, make('div', 'keep-secrets'), make('div', 'saved-secrets'));
+    }
+    renderKeep(box.querySelector('.keep-secrets'));
+    const list = box.lastChild, rows = state.secrets.filter(item => !item.ask_keep).map(item => [item, mayAsk(item.agent_ids), state.profiles.filter(p => item.profile_ids.includes(p.id)).map(p => p.name)]), key = JSON.stringify(rows);
+    if (list.dataset.drawn === key) return;
+    list.dataset.drawn = key; list.replaceChildren(...rows.map(([item, agents, machines]) => card(item.name, [agents, machines.length ? [`On ${both(machines, 'machines')}`] : ['On no machine', 'caution-text'],
+      [`${item.replaced_utc ? `Replaced ${day(item.replaced_utc)}` : `Added ${day(item.created_utc)}`} · ${item.last_used_utc ? `last used ${moment(item.last_used_utc)} by ${visibleText(item.last_used_by)}` : 'never used'}`]],
+      press('Change', () => openSecret(item)))), ...(state.secrets.length ? [] : [make('p', 'hint', 'No secrets saved.')]));
   }
-  // ---- Settings → Updates: release list, version choice, guided install and restart ----
+  function openSecret(item) {
+    const key = `secret/${item?.id || 'new'}`, toSecrets = () => openSettings('secrets');
+    if (!forms.has(key)) {
+      const form = agentForm(key, ['Secrets', toSecrets], {settings: 'secrets'}), actions = make('div', 'page-actions end'); actions.append(submitButton('Save'));
+      form.gone = () => item && !state.secrets.some(secret => secret.id === item.id);
+      form.chosen = {agents: item?.agent_ids || [], machines: item?.profile_ids || []};
+      form.append(heading(item ? `Change ${item.name}` : 'Add a secret'), make('p', 'hint', 'An agent can use it in a command that you approve. Hilait hides it in the output, but a command can still give it away. You cannot see it again here.'));
+      form.insertAdjacentHTML('beforeend', `${input('Name', 'name', 'text', 'maxlength="64" placeholder="DEPLOY_TOKEN"')}
+        <label class="page-field">Secret<textarea name="value" class="masked" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="${item ? KEEP : 'A token, a password or a whole key'}"></textarea></label>
+        <fieldset class="choices"><legend>Which agents may ask to use it?</legend><div class="agents switches"></div><p class="no-agent"></p></fieldset>
+        <fieldset class="choices"><legend>On which machines?</legend><div class="machines switches"></div><p class="no-agent"></p></fieldset>`);
+      const box = form.elements.name, value = form.elements.value, chosen = of => [...form.querySelectorAll(`.${of} input:checked`)].map(one => one.value);
+      box.value = item?.name || '';
+      box.addEventListener('input', () => { const at = box.selectionStart; box.value = box.value.toUpperCase().replace(/[\s-]/g, '_'); box.setSelectionRange(at, at); });
+      form.addEventListener('input', ({target}) => { if (target.name) clear(form, target.name); showChoices(form); });
+      form.append(generalProblem(), actions);
+      form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const saved = await sendForm(form, () => api('/api/secrets', 'POST', {id: item?.id, name: box.value, value: value.value, agent_ids: chosen('agents'), profile_ids: chosen('machines')}));
+        if (!saved) return;
+        const open = page?.form === key; form.remove(); forms.delete(key);
+        await refresh().catch(() => {});
+        if (open) toSecrets(); toast(`${saved.name} is saved.`);
+      });
+      if (item) form.append(press(`Delete ${item.name}`, () => stopDialog(`Delete ${item.name}?`, 'Agents can no longer use it. Hilait does not cancel it where it comes from: do that too if it is no longer needed.', `Delete ${item.name}`, deleteSecret(item), toSecrets), 'danger page-remove', true));
+    }
+    openPage({form: key});
+  }
+  // ---- Settings → Update: what is new, guided install and restart ----
   const UPDATE_PHASES=[['queued','Waiting for the updater'],['checking','Checking the release'],['installing','Installing'],['restarting','Restarting Hilait'],['reconnecting','Reconnecting'],['done','Done']];
   let updateWatch=null;
-  const RELEASE_PAGE=10;
-  async function updateSettings(refreshList=false){
-    const box=$('#settings-content');box.innerHTML='<p>Checking for updates…</p>';
-    let data;try{data=await api('/api/update'+(refreshList?'?refresh=true':''));}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
-    if(!box.isConnected||!$('#modal .settings-nav button[data-tab="updates"]')?.classList.contains('active'))return;
-    const releases=data.releases||[],newer=releases.filter(r=>r.newer),status=data.status||{};
-    const active=['queued','checking','installing','restarting','rolling_back'].includes(status.phase);
-    const recentFailure=status.phase==='failed'&&Date.now()/1000-(status.updated||0)<86400;
-    const defaultVersion=data.latest||data.current;
-    const label=r=>`${r.version}${r.version===data.latest?' — latest':''}${r.current?' — installed':''}${!r.newer&&!r.current?' — older':''}`;
-    box.innerHTML=`<h3 class="settings-heading">Updates</h3>
-      <div class="update-summary"><div><span class="setting-hint">Installed</span><strong>Hilait ${escaped(data.current)}</strong><small>Build ${escaped(data.build||'')}</small></div>
-        <div><span class="setting-hint">Latest</span><strong>${escaped(data.latest||'unknown')}</strong><small>${newer.length?`${newer.length} update${newer.length>1?'s':''} available`:'You are up to date'}</small></div></div>
-      ${data.error?`<p class="review-status" role="status">${escaped(data.error)}</p>`:''}
-      ${active?`<div class="update-banner" role="status"><span>Updating to ${escaped(status.version||'')} — ${escaped(status.message||status.phase)}</span><button id="update-show-progress">Show progress</button></div>`:''}
-      ${recentFailure?`<div class="review-status" role="alert"><strong>Last update did not complete.</strong> ${escaped(status.message||'')}${status.log?`<details><summary>Installer output</summary><pre class="code">${escaped(status.log)}</pre></details>`:''}</div>`:''}
-      ${!data.supported?`<p class="setting-hint">In-app updates need Hilait running as a Linux systemd service. Update this installation with <code>python -m pip install --upgrade</code>.</p>`:!data.updater?`<div class="setting-row"><strong>One-time setup</strong><p class="setting-hint">Hilait runs as an unprivileged service and cannot reinstall itself. Run this once on the server to add the small root helper that installs the version you choose and restarts Hilait:</p><div class="code config-snippet">${escaped(data.setup_command)}</div><div class="actions"><button id="copy-update-setup">Copy command</button><button id="update-recheck" class="primary">I ran it — check again</button></div></div>`:''}
-      ${releases.length?`<form id="update-form" class="update-form"><label>Version<select name="version">${(()=>{const option=r=>`<option value="${escaped(r.version)}">${escaped(label(r))}</option>`;return releases.length>RELEASE_PAGE?`<optgroup label="Recent">${releases.slice(0,RELEASE_PAGE).map(option).join('')}</optgroup><optgroup label="Older">${releases.slice(RELEASE_PAGE).map(option).join('')}</optgroup>`:releases.map(option).join('');})()}</select></label>
-        <div class="actions"><button type="button" id="update-check">Check for updates</button><button type="submit" id="update-submit" class="primary">Update</button></div><p id="update-hint" class="setting-hint"></p></form>`:''}
-      <h3 class="settings-heading release-heading">Release notes</h3>
-      <div class="release-list" id="release-list"></div><nav class="release-pager hidden" id="release-pager" aria-label="Release pages"><button type="button" id="release-newer">Newer</button><span id="release-page" class="setting-hint" aria-live="polite"></span><button type="button" id="release-older">Older</button></nav>`;
-    // Release notes show the ten newest versions; older ones are paged.
-    const pages=Math.max(1,Math.ceil(releases.length/RELEASE_PAGE));let page=0;
-    const card=r=>`<article class="release-card${r.current?' current':''}${r.newer?' newer':''}" data-release="${escaped(r.version)}"><header><strong>${escaped(r.version)}</strong>${r.current?'<span class="release-badge">Installed</span>':r.newer?'<span class="release-badge new">New</span>':''}<time>${escaped(r.date)}</time></header>${r.notes.length?`<ul>${r.notes.map(n=>`<li>${escaped(n)}</li>`).join('')}</ul>`:'<p class="setting-hint">No notes.</p>'}</article>`;
-    const showPage=next=>{page=Math.min(Math.max(next,0),pages-1);const shown=releases.slice(page*RELEASE_PAGE,(page+1)*RELEASE_PAGE);
-      $('#release-list').innerHTML=shown.map(card).join('')||'<p class="setting-hint">The release list is unavailable.</p>';
-      $('#release-pager').classList.toggle('hidden',pages<2);$('#release-newer').disabled=page===0;$('#release-older').disabled=page===pages-1;
-      $('#release-page').textContent=`Versions ${page*RELEASE_PAGE+1}–${page*RELEASE_PAGE+shown.length} of ${releases.length}`;
-      const chosen=$('#update-form')?.version.value;document.querySelectorAll('.release-card').forEach(c=>c.classList.toggle('selected',c.dataset.release===chosen));};
-    const turn=step=>{showPage(page+step);$('.release-heading')?.scrollIntoView({block:'start'});};$('#release-newer').onclick=()=>turn(-1);$('#release-older').onclick=()=>turn(1);showPage(0);
-    $('#update-show-progress')?.addEventListener('click',()=>watchUpdate(status.version));
-    $('#copy-update-setup')?.addEventListener('click',()=>action(async()=>{await navigator.clipboard.writeText(data.setup_command);toast('Setup command copied');}));
-    $('#update-recheck')?.addEventListener('click',()=>updateSettings(true));
-    const form=$('#update-form');if(!form)return;
-    $('#update-check').onclick=()=>updateSettings(true);
-    const select=form.version;select.value=defaultVersion;
-    const describe=()=>{const r=releases.find(x=>x.version===select.value)||{},button=$('#update-submit');
-      button.disabled=r.current||!data.updater||active;button.textContent=r.current?'Installed':r.newer?`Update to ${r.version}`:`Switch to ${r.version}`;button.classList.toggle('danger',!r.newer&&!r.current);button.classList.toggle('primary',!!r.newer);
-      $('#update-hint').textContent=!data.updater?'Finish the one-time setup above first.':r.current?'This version is already running.':!r.newer?'This is an older version. You can come back to a newer one here at any time.':'';
-      document.querySelectorAll('.release-card').forEach(card=>card.classList.toggle('selected',card.dataset.release===select.value));};
-    select.onchange=()=>{const index=releases.findIndex(r=>r.version===select.value);if(index>=0&&Math.floor(index/RELEASE_PAGE)!==page)showPage(Math.floor(index/RELEASE_PAGE));describe();};describe();
-    form.onsubmit=event=>{event.preventDefault();confirmUpdate(data,releases.find(x=>x.version===select.value));};
+  async function updateSettings(refreshList = false) {
+    const box = settingsBox('updates'); box.innerHTML = '<p>Checking for updates…</p>';
+    let data; try { data = learned.update = await api('/api/update' + (refreshList ? '?refresh=true' : '')); } catch (error) { box.innerHTML = `<p class="error">${escaped(error.message)}</p>`; return; }
+    const releases = data.releases || [], release = releases[0]?.newer ? releases[0] : null, status = data.status || {};
+    const active = ['queued','checking','installing','restarting','rolling_back'].includes(status.phase);
+    const recentFailure = status.phase === 'failed' && Date.now() / 1000 - (status.updated || 0) < 86400;
+    const notes = r => `<article class="release-card" data-release="${escaped(r.version)}"><header><strong>${escaped(r.version)}</strong>${r.current ? '<span class="release-badge">Installed</span>' : r.newer ? '<span class="release-badge new">New</span>' : ''}<time>${escaped(r.date)}</time></header>${r.notes.length ? `<ul>${r.notes.map(n => `<li>${escaped(n)}</li>`).join('')}</ul>` : '<p class="setting-hint">No notes.</p>'}</article>`;
+    box.innerHTML = `
+      <div class="update-summary"><div><span class="setting-hint">Installed</span><strong>Hilait ${escaped(data.current)}</strong><small>Build ${escaped(data.build || '')}</small></div>
+        <div><span class="setting-hint">Latest</span><strong>${escaped(data.latest || 'unknown')}</strong><small>${release ? `Version ${escaped(release.version)} is ready` : data.error ? '' : 'You are up to date'}</small></div></div>
+      ${data.error ? `<p class="review-status" role="status">${escaped(data.error)}</p>` : ''}
+      ${active ? `<div class="update-banner" role="status"><span>Updating to ${escaped(status.version || '')}: ${escaped(status.message || status.phase)}</span><button id="update-show-progress">Show progress</button></div>` : ''}
+      ${recentFailure ? `<div class="review-status" role="alert"><strong>Last update did not complete.</strong> ${escaped(status.message || '')}${status.log ? `<details><summary>Installer output</summary><pre class="code">${escaped(status.log)}</pre></details>` : ''}</div>` : ''}
+      ${!data.supported ? '<p class="setting-hint">In-app updates need Hilait running as a Linux systemd service. Update this installation with <code>python -m pip install --upgrade</code>.</p>' : !data.updater ? `<div class="setting-row"><strong>One-time setup</strong><p class="setting-hint">Hilait runs as an unprivileged service and cannot reinstall itself. Run this once on the server to add the small root helper that installs the newest version and restarts Hilait:</p><div class="code config-snippet">${escaped(data.setup_command)}</div><div class="actions"><button id="copy-update-setup">Copy command</button><button id="update-recheck" class="primary">I ran it, check again</button></div></div>` : ''}
+      <div class="page-actions"><button type="button" id="update-check">Check for updates</button>${release ? `<button type="button" id="update-submit" class="primary" ${!data.updater || active ? 'disabled' : ''}>Update to ${escaped(release.version)}</button>` : ''}</div>
+      <h2>What is new</h2><div class="release-list" id="release-list"></div><div class="page-actions"><button type="button" id="release-older">Show older</button></div>`;
+    let count = Math.max(1, releases.filter(r => r.newer).length);
+    const show = () => { $('#release-list').innerHTML = releases.slice(0, count).map(notes).join('') || '<p class="setting-hint">The release list is unavailable.</p>'; $('#release-older').classList.toggle('hidden', count >= releases.length); };
+    show(); $('#release-older').onclick = () => { count += 10; show(); };
+    $('#update-check').onclick = () => updateSettings(true);
+    $('#update-show-progress')?.addEventListener('click', () => watchUpdate(status.version));
+    $('#copy-update-setup')?.addEventListener('click', () => navigator.clipboard.writeText(data.setup_command).then(() => toast('Setup command copied'), () => toast('Copy failed; select the text instead', true)));
+    $('#update-recheck')?.addEventListener('click', () => updateSettings(true));
+    $('#update-submit')?.addEventListener('click', () => confirmUpdate(data, release));
   }
   function confirmUpdate(data,release){
-    if(!release)return;const older=!release.newer;
-    const losses=[data.open_sessions?`${data.open_sessions} open SSH session${data.open_sessions>1?'s':''} will close.`:'',data.active_grants?`${data.active_grants} active agent access grant${data.active_grants>1?'s':''} will end; agents must request access again.`:''].filter(Boolean);
-    openModal(head(older?`Switch to Hilait ${release.version}`:`Update Hilait to ${release.version}`)+`<form id="update-confirm"><p class="confirm-copy">Hilait will install ${escaped(release.version)} and restart. Hilait is locked after the restart: sign in with your passkey to unlock it.</p>
-      ${losses.length?`<ul class="update-losses">${losses.map(l=>`<li>${escaped(l)}</li>`).join('')}</ul>`:''}
+    
+    openModal(head(`Update Hilait to ${release.version}`)+`<form id="update-confirm"><p class="confirm-copy">Hilait will install ${escaped(release.version)} and restart. Hilait is locked after the restart: sign in with your passkey to unlock it.</p>
+      ${data.active_grants?'<p class="caution-text">Agents that work now are stopped, and have to ask you again.</p>':''}
       <p class="setting-hint">You will confirm with your passkey.</p>
-      <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="${older?'danger':'primary'}">Install and restart</button></div></form>`,true);
-    const form=$('#update-confirm');form.querySelector('input')?.focus();
+      <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Install and restart</button></div></form>`,true);
+    const form=$('#update-confirm');
     form.onsubmit=async event=>{event.preventDefault();const submit=form.querySelector('[type=submit]');submit.disabled=true;
       try{await api('/api/update','POST',{version:release.version});closeModal();watchUpdate(release.version);}
       catch(error){submit.disabled=false;toast(error.message,true);}};
@@ -1055,7 +949,7 @@
     closeModal();renderUpdate(target,'queued','Waiting for the updater service to pick up the request.');
     const reloadWhenReady=async()=>{try{const response=await fetch('/health',{cache:'no-store'});if(!response.ok){sawDown=true;return false;}const health=await response.json();if(health.status==='ready'&&(health.version===target||(health.version===undefined&&sawDown))){renderUpdate(target,'reconnecting',`Hilait ${target} is running. Reloading…`);setTimeout(()=>location.reload(),800);return true;}}catch{sawDown=true;}return false;};
     updateWatch=setInterval(async()=>{
-      if(Date.now()-started>15*60*1000){clearInterval(updateWatch);updateWatch=null;renderUpdate(target,'failed','The update is taking longer than expected. Check Settings → Updates or the server log (journalctl -u hilait-update).',null,true);return;}
+      if(Date.now()-started>15*60*1000){clearInterval(updateWatch);updateWatch=null;renderUpdate(target,'failed','The update is taking longer than expected. Check Settings → Update or the server log (journalctl -u hilait-update).',null,true);return;}
       let current;try{current=await rawApi('/api/update/status');}catch{serverLost=true;}
       if(serverLost||!current){renderUpdate(target,'restarting','Hilait is restarting…');if(await reloadWhenReady()){clearInterval(updateWatch);updateWatch=null;}return;}
       if(current.current===target&&(current.phase==='done'||serverLost||lastPhase==='restarting')){clearInterval(updateWatch);updateWatch=null;renderUpdate(target,'reconnecting',`Hilait ${target} is running. Reloading…`);setTimeout(()=>location.reload(),800);return;}
@@ -1070,30 +964,37 @@
     if(arrived){if(sessionStorage.getItem('hilait-updated')!==s.id){sessionStorage.setItem('hilait-updated',s.id);toast(`Hilait updated to ${s.current}`);}return;}
     if(['queued','checking','installing','restarting','rolling_back'].includes(s.phase)&&s.version)watchUpdate(s.version);
   }catch{}}
-  async function activityStorageSettings(){
-    const box=$('#settings-content');box.innerHTML='<p>Loading activity storage settings…</p>';
-    let saved;try{saved=await api('/api/activity/settings');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
-    if(!box.isConnected||!$('#modal .settings-nav button[data-tab="storage"]')?.classList.contains('active'))return;
-    const preset=[7,30,90,365].includes(saved.retention_days)?String(saved.retention_days):saved.retention_days===null?'forever':'custom';
-    box.innerHTML=`<h3 class="settings-heading">Activity storage</h3><p class="setting-hint">Activity records are encrypted. Choose a dedicated folder on the Hilait server that its service account can write to. Moving the folder copies and verifies the records before switching.</p><form id="activity-storage-form">${field('Activity records folder','directory',saved.directory,'text','required autocomplete="off"')}<p class="setting-hint">Use an absolute server path. A new folder will be created; an existing destination must be empty, owned by the Hilait service account, and private. The encryption key remains in Hilait’s data directory.</p><label>Keep activity for<select name="retention"><option value="forever">Forever</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="custom">Custom number of days</option></select></label><label id="activity-custom-days" class="hidden">Days<input name="days" type="number" min="1" max="3650" step="1" value="${saved.retention_days??''}"></label><p class="setting-hint">A session is kept in full until its last activity is older than this period. Active sessions are retained. Expired activity is deleted when you save, then checked hourly.</p><div class="actions"><button class="primary">Save activity settings</button></div></form>`;
-    const form=$('#activity-storage-form');form.retention.value=preset;
-    const updateDays=()=>{const custom=form.retention.value==='custom';$('#activity-custom-days').classList.toggle('hidden',!custom);form.days.required=custom;};
-    form.retention.onchange=updateDays;updateDays();
-    form.onsubmit=e=>{e.preventDefault();const days=form.retention.value==='forever'?null:form.retention.value==='custom'?Number(form.days.value):Number(form.retention.value);const payload={directory:form.directory.value.trim(),retention_days:days};let result;const save=async()=>{result=await api('/api/activity/settings','PUT',payload);return result;};const after=()=>{settings('storage');toast(result.old_directory_retained?`Activity moved; check the old folder at ${result.old_directory_retained}`:result.sessions_deleted?`Activity settings saved · ${result.sessions_deleted} session logs deleted`:'Activity settings saved',!!result.old_directory_retained);};if(days!==null&&(saved.retention_days===null||days<saved.retention_days)){confirmDialog('Apply activity retention','Saving will permanently delete completed activity older than the selected period. Active sessions are retained.','Save and delete old activity',save,after);}else action(save,after);};
-    activityExport(box);
+  function logSettings() {
+    const box = settingsBox('log'), saved = state.retentionDays, preset = saved === null ? 'forever' : [7, 30, 90, 365].includes(saved) ? String(saved) : 'custom';
+    if (box.dataset.drawn === String(saved)) return;  // what was chosen and not saved stays
+    box.dataset.drawn = String(saved);
+    box.innerHTML = `<form><label class="page-field">Keep the log<select name="retention"><option value="forever">Forever</option><option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option><option value="365">1 year</option><option value="custom">Another number of days</option></select></label>
+      <div class="custom-days">${input('Days', 'days', 'number', `min="1" max="3650" step="1" value="${saved ?? ''}"`)}</div>
+      <p class="setting-hint">An entry stays complete until nothing happened in it for this time. Older ones are deleted when you save, and then every hour. Work that is going on stays.</p><p class="form-error" data-problem="" role="alert"></p><div class="page-actions end"><button type="submit" class="primary">Save</button></div></form>`;
+    const form = box.firstChild, {retention, days} = form.elements, custom = () => form.querySelector('.custom-days').classList.toggle('hidden', retention.value !== 'custom');
+    form.noValidate = true; retention.value = preset; retention.onchange = custom; custom(); days.oninput = () => clear(form, 'days');
+    form.onsubmit = event => {
+      event.preventDefault(); clear(form, 'days');
+      const kept = retention.value === 'forever' ? null : Number(retention.value === 'custom' ? days.value : retention.value);
+      if (kept !== null && !(Number.isInteger(kept) && kept >= 1 && kept <= 3650)) { fail(form, 'days', 'Enter a number from 1 to 3650.'); return; }
+      const save = () => api('/api/activity/settings', 'PUT', {retention_days: kept}), after = () => { toast('Saved.'); openSettings(true); };
+      if (kept !== null && (saved === null || kept < saved)) confirmDialog('Delete older entries?', `Everything that is older than ${counted(kept, 'day')} is deleted from the log, and cannot come back. Work that is going on stays.`, 'Save and delete', save, after);
+      else action(save, after);
+    };
   }
   const MODELS_FROM = [['local', 'Ollama, on your own computer'], ['openai', 'OpenAI'], ['anthropic', 'Anthropic'], ['google', 'Google (Gemini)'], ['grok', 'Grok (xAI)']];
   function reviewSettings() {
-    const box = $('#settings-content'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last]), shown = box.querySelector('[data-review]');
+    const box = settingsBox('review'), saved = state.reviewSettings, key = JSON.stringify([saved.model, saved.problem, saved.last]), shown = box.querySelector('[data-review]');
     if (saved.model && shown?.dataset.review === key) { shown.querySelector('input').checked = saved.stop; return; }  // drawing it again would take it away from under the finger
-    const title = make('h3', 'settings-heading', 'AI review'), hint = text => make('p', 'setting-hint', text);
-    const change = (path, body) => action(() => api(`/api/review/${path}`, 'POST', body), () => { if (box.contains(title)) reviewSettings(); });
+    if (!saved.model && box.querySelector('form')) return;  // nor what was typed
+    const hint = text => make('p', 'setting-hint', text);
+    const change = (path, body) => action(() => api(`/api/review/${path}`, 'POST', body));
     if (saved.model) {
       const lines = saved.problem ? [['Not working: the model does not answer. Nobody checks what agents do, except you.', 'caution-text'], [visibleText(saved.problem)]]
         : [[saved.last ? `Last review ${moment(saved.last.utc)}: ${visibleText(saved.last.problem || 'no problem')}` : 'No review yet']];
       const row = toggleRow('Stop the agent when the review finds something dangerous', 'stop', saved.stop), switches = make('div', 'switches'); switches.append(row); switches.dataset.review = key;
       row.lastChild.onchange = ({target}) => { target.disabled = true; change('stop', {stop: target.checked}).then(() => { target.disabled = false; target.checked = state.reviewSettings.stop; }); };
-      box.replaceChildren(title, card(['Connected to ', name(saved.model)], lines, [...(saved.problem ? [press('Check again', event => { event.target.disabled = true; change('connect', {}).then(() => { event.target.disabled = false; }); })] : []), press('Disconnect', () => change('disconnect', {}))]),
+      box.replaceChildren(card(['Connected to ', name(saved.model)], lines, [...(saved.problem ? [press('Check again', event => { event.target.disabled = true; change('connect', {}).then(() => { event.target.disabled = false; }); })] : []), press('Disconnect', () => change('disconnect', {}))]),
         switches, hint('You get a notification each time. The agent then has to ask you again.'));
       return;
     }
@@ -1111,21 +1012,11 @@
       try {
         const found = await api('/api/review/connect', 'POST', formData(form));
         if (found.models) { model.replaceChildren(labelled('Model', options('model', found.models.map(one => [one, visibleText(one)])))); model.querySelector('select').focus(); }
-        else { await refresh(); if (form.isConnected) reviewSettings(); }
+        else await refresh();
       } catch (error) { if (error.status === 401 || error.status === 423) await showSignIn(); else if (form.isConnected) fail(form, error.details?.field || '', error.message); }
       send.disabled = false; send.textContent = 'Connect';
     };
-    box.replaceChildren(title, hint('A second AI reads what each agent did and compares it with its purpose. It is off until you connect a model.'), form);
-  }
-  function appearanceSettings(){
-    const choice=window.HilaitTheme.preference, terminal=window.HilaitTerminalAppearance;
-    $('#settings-content').innerHTML=`<h3 class="settings-heading">Color mode</h3><div class="theme-options" role="group" aria-label="Color mode">${[['light','Light','Bright workspace'],['dark','Dark','Dim workspace']].map(([value,label,description])=>`<button type="button" data-theme-choice="${value}" aria-pressed="${choice===value}"><strong>${label}</strong><small>${description}</small></button>`).join('')}</div><h3>Terminal</h3><div class="form-grid"><label>Font<select id="terminal-font"><option value="jetbrains">JetBrains Mono</option><option value="system">System monospace</option><option value="consolas">Consolas</option><option value="courier">Courier New</option></select></label><label>Font size<select id="terminal-size">${[10,11,12,13,14,15,16,17,18,19,20,21,22,23,24].map(size=>`<option value="${size}">${size} px</option>`).join('')}</select></label></div><div class="terminal-preview-label">Preview</div><div id="terminal-preview" class="terminal-preview" aria-label="Terminal font preview"><div><span class="preview-prompt">user@server:~$</span> ls</div><div><span class="preview-directory">projects</span>  notes.txt</div><div><span class="preview-prompt">user@server:~$</span> <span class="preview-cursor"> </span></div></div>`;
-    $('#terminal-font').value=terminal.font;$('#terminal-size').value=String(terminal.size);
-    const updatePreview=()=>{const preview=$('#terminal-preview');preview.style.fontFamily=terminal.family;preview.style.fontSize=terminal.size+'px';};
-    updatePreview();
-    $('#settings-content').onclick=event=>{const button=event.target.closest('[data-theme-choice]');if(!button)return;window.HilaitTheme.set(button.dataset.themeChoice);appearanceSettings();};
-    $('#terminal-font').onchange=()=>{terminal.set($('#terminal-font').value,Number($('#terminal-size').value));updatePreview();};
-    $('#terminal-size').onchange=()=>{terminal.set($('#terminal-font').value,Number($('#terminal-size').value));updatePreview();};
+    box.replaceChildren(hint('A second AI reads what each agent did and compares it with its purpose. It is off until you connect a model.'), form);
   }
   // ---- Browser (Web Push) notifications ----
   const pushSupported = () => window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
@@ -1151,21 +1042,25 @@
     navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {});
     navigator.serviceWorker.addEventListener('message', event => { if (event.data?.type === 'hilait-push-resubscribe' && token && Notification.permission === 'granted') enablePush().catch(() => {}); });
   }
+  /** The subscription of this browser. Hilait never lists the address of a device, only a hash of it. */
+  async function thisDevice() {
+    const subscription = await pushSubscription();
+    const hash = subscription && [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    return {subscription, hash};
+  }
+  const turnOn = async () => { try { await enablePush(); toast('Notifications are on for this device'); } catch (error) { toast(error.message, true); } };
   async function pushSection(box) {
-    const area = $('#push-area'); if (!area) return;
+    const area = $('#push-area');
     if (!pushSupported()) { area.innerHTML = '<p class="setting-hint">This browser cannot show notifications from Hilait' + (window.isSecureContext ? '.' : ': open Hilait over HTTPS.') + '</p>'; return; }
     if (iosNeedsHomeScreen()) { area.innerHTML = '<p class="setting-hint">On iPhone and iPad, notifications work only in the Home Screen app: tap Share, then Add to Home Screen, open Hilait from there and come back here.</p>'; return; }
-    let settings, subscription;
-    try { [settings, subscription] = await Promise.all([api('/api/push'), pushSubscription()]); } catch (error) { area.innerHTML = `<p class="error">${escaped(error.message)}</p>`; return; }
-    // Hilait never lists the address of a device, only a hash of it.
-    const hash = subscription && [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
-    if (!box.isConnected) return;
+    let settings, subscription, hash;
+    try { [settings, {subscription, hash}] = await Promise.all([api('/api/push'), thisDevice()]); } catch (error) { area.innerHTML = `<p class="error">${escaped(error.message)}</p>`; return; }
     const blocked = Notification.permission === 'denied';
     const here = subscription && Notification.permission === 'granted' ? subscription.endpoint : null;
     const devices = settings.devices.map(device => `<li class="push-device"><span><strong>${escaped(device.name)}</strong><small>Added ${escaped(new Date(device.created_utc).toLocaleDateString())}${device.last_sent_utc ? ` · last notified ${escaped(new Date(device.last_sent_utc).toLocaleString())}` : ''}</small></span><span class="push-device-actions"><button type="button" data-push-test="${escaped(device.id)}">Test</button><button type="button" data-push-remove="${escaped(device.id)}">Remove</button></span></li>`).join('');
     area.innerHTML = `<div class="setting-row"><span><strong>This device</strong><small>${blocked ? 'Notifications are blocked for Hilait in this browser’s settings.' : here ? 'Notifications are on.' : 'Notifications are off.'}</small></span>${here ? '<button type="button" id="push-off">Turn off</button>' : `<button type="button" class="primary" id="push-on" ${blocked ? 'disabled' : ''}>Turn on notifications</button>`}</div>${devices ? `<ul class="push-devices">${devices}</ul>` : '<p class="setting-hint">No device receives browser notifications yet.</p>'}`;
     const rerender = () => pushSection(box);
-    $('#push-on')?.addEventListener('click', async () => { try { await enablePush(); toast('Notifications are on for this device'); } catch (error) { toast(error.message, true); } rerender(); });
+    $('#push-on')?.addEventListener('click', async () => { await turnOn(); rerender(); });
     const list = listFrom('/api/push', 'devices', settings.devices);
     const removes = (button, body, isIt, finish, above) => stopButton(button, {path: '/api/push/devices/remove', body, look: list.look, gone: () => !list.has(isIt),
       above, finish: async () => { await finish(); rerender(); }});
@@ -1174,32 +1069,11 @@
     area.querySelectorAll('[data-push-test]').forEach(button => button.onclick = async () => { try { await api(`/api/push/devices/${encodeURIComponent(button.dataset.pushTest)}/test`, 'POST', {}); toast('Test notification sent'); } catch (error) { toast(error.message, true); } rerender(); });
     area.querySelectorAll('[data-push-remove]').forEach(button => removes(button, {id: button.dataset.pushRemove}, device => device.id === button.dataset.pushRemove, () => toast('Device removed'), button.closest('li').querySelector('small')));
   }
-  async function notificationSettings() {
-    const box=$('#settings-content');box.innerHTML='<p>Loading notification settings…</p>';
-    let saved;try{saved=await api('/api/notifications/ntfy');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
-    if(!box.isConnected||!$('#modal .settings-nav button[data-tab="notifications"]')?.classList.contains('active'))return;
-    box.innerHTML=`<h3>Browser notifications</h3><p>Get access requests, sudo approvals and agent token requests as notifications on this phone or computer, like any website. Tapping one opens Hilait on that request.</p><div id="push-area"><p>Checking this device…</p></div><h3>ntfy</h3><p>ntfy can notify you about access requests.</p><form id="ntfy-form"><label class="setting-row toggle">Notify about access requests<input name="enabled" type="checkbox" ${saved.enabled?'checked':''}></label><div class="form-grid">${field('ntfy server URL','server_url',saved.server_url,'url','placeholder="https://ntfy.sh"')}${field('Topic','topic',saved.topic,'text','autocomplete="off"')}${field('Hilait URL reachable from your phone','hilait_url',saved.hilait_url,'url','class="full" placeholder="https://hilait.example"')}${field(saved.has_token?'ntfy access token (leave blank to keep saved token)':'ntfy access token (if required)','token','','password','autocomplete="new-password"')}<label class="toggle">Remove saved ntfy token<input name="clear_token" type="checkbox"></label></div><p class="setting-hint">Use a private topic. Access request notifications include the agent, machine, file scope and a short purpose preview. Your phone must be able to reach the Hilait URL over HTTPS. Save before sending a test.</p><div class="actions"><button type="button" id="ntfy-test">Send test</button><button type="submit" class="primary">Save settings</button></div></form>`;
-    const form=$('#ntfy-form');form.onsubmit=async e=>{e.preventDefault();try{await api('/api/notifications/ntfy','PUT',{...formData(form),enabled:form.enabled.checked,clear_token:form.clear_token.checked});toast('Notification settings saved');await notificationSettings();}catch(error){toast(error.message,true);}};
-    $('#ntfy-test').onclick=async()=>{try{await api('/api/notifications/ntfy/test','POST',{});toast('Test notification sent');}catch(error){toast(error.message,true);}};
-    pushSection(box);
-  }
-  function activityExport(box) {
-    const section=document.createElement('section');section.className='activity-export';
-    section.innerHTML=`<h3 class="settings-heading">Export the activity log</h3><p class="setting-hint">Saves the log as JSON Lines: one event per line, with terminal output as text. Backups do not include it.</p>
-      <form id="activity-export-form" class="form-grid"><label>Period<select name="days"><option value="">Everything</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last year</option></select></label>
-      <label>File<select name="format"><option value="encrypted">Encrypted with a passphrase</option><option value="plain">Unencrypted, for other software</option></select></label>
-      <div class="full form-grid" data-encrypted>${field('Passphrase (at least 20 characters)','passphrase','','text','minlength="20" autocomplete="off" spellcheck="false" class="full"')}<p class="setting-hint full">Open the file later with <code>hilait open-log</code> and this passphrase. <button type="button" id="export-suggest">Suggest a strong one</button></p></div>
-      <p class="review-status full hidden" data-plain><strong>Anyone who gets this file can read it.</strong> It contains everything your agents saw and typed, including any passwords or keys that appeared in terminals or files.</p>
-      <p id="export-error" class="form-error full hidden" role="alert"></p><div class="actions full"><button class="primary">Export</button></div></form>`;
-    box.append(section);
-    const form=$('#activity-export-form'),encrypted=()=>form.elements.format.value==='encrypted';
-    const show=()=>{form.querySelector('[data-encrypted]').classList.toggle('hidden',!encrypted());form.querySelector('[data-plain]').classList.toggle('hidden',encrypted());form.passphrase.required=encrypted();form.passphrase.disabled=!encrypted();};
-    form.elements.format.onchange=show;show();
-    $('#export-suggest').onclick=()=>{form.passphrase.value=suggestPassphrase();toast('Write it down before you export');};
-    form.onsubmit=async event=>{event.preventDefault();const button=form.querySelector('.actions button'),error=$('#export-error');error.classList.add('hidden');button.disabled=true;
-      try{const ready=await api('/api/activity/export','POST',{days:form.days.value?Number(form.days.value):null,encrypted:encrypted(),...(encrypted()?{passphrase:form.passphrase.value}:{})});
-        const link=document.createElement('a');link.href=ready.url;link.download='';link.click();toast('Export started; your browser is saving the file');}
-      catch(problem){error.textContent=problem.message;error.classList.remove('hidden');}finally{button.disabled=false;}};
+  async function notificationSettings(now = false) {
+    const box = settingsBox('notifications');
+    if (!box.firstChild) box.innerHTML = '<p class="setting-hint">Get access requests, sudo requests and requests of new agents as notifications on this phone or computer, like any website. Tapping one opens Hilait on that request.</p><div id="push-area"><p>Checking this device…</p></div>';
+    if (now && pushSupported() && !iosNeedsHomeScreen()) await turnOn();
+    await pushSection(box);
   }
   // ---- Settings → Backup: one encrypted file, made and opened in the server's memory ----
   function suggestPassphrase() {
@@ -1208,20 +1082,21 @@
     return [...bytes].map((byte,i)=>(i&&i%5===0?'-':'')+alphabet[byte%32]).join('');
   }
   async function readError(response){const data=await response.json().catch(()=>({}));return new Error(data.error||data.detail||`Request failed (${response.status})`);}
-  function backupSettings(box) {
-    if(state.canRestore){
-      box.innerHTML=`<h3 class="settings-heading">Restore from a backup</h3><p class="setting-hint">Brings back the connections, credentials, secrets, agents and settings saved in a Hilait backup file. They are encrypted under this server's own passkeys. This is possible only on a new installation, before you add a connection, an agent or a secret.</p>
-        <form id="restore-form" class="form-grid"><label class="full">Backup file<input name="file" type="file" accept=".hilait" required></label>${field('Passphrase of the backup','passphrase','','password','required autocomplete="off" class="full"')}<p id="restore-error" class="form-error full hidden" role="alert"></p><div class="actions full"><button class="primary">Restore</button></div></form>`;
-      const form=$('#restore-form');form.onsubmit=async event=>{event.preventDefault();const button=form.querySelector('button'),error=$('#restore-error');button.disabled=true;button.textContent='Restoring…';error.classList.add('hidden');
-        try{const response=await fetch('/api/backup/restore',{method:'POST',headers:{Authorization:'Bearer '+token},body:new Blob([JSON.stringify({passphrase:form.passphrase.value})+'\n',form.file.files[0]])});
-          if(!response.ok)throw await readError(response);const done=await response.json();form.reset();closeModal();await refresh();toast(`Restored ${done.connections} connection${done.connections===1?'':'s'} and ${done.agents} agent${done.agents===1?'':'s'}`);}
-        catch(problem){error.textContent=problem.message;error.classList.remove('hidden');button.disabled=false;button.textContent='Restore';}};
-      return;
-    }
-    box.innerHTML=`<h3 class="settings-heading">Create a backup</h3><p class="setting-hint">One encrypted file with your connections, saved passwords and keys, agents and settings. Use it to set up Hilait again on a new server. Hilait keeps no copy: save the file somewhere safe, such as a USB drive.</p>
+  function restoreSettings() {
+    const box=settingsBox('restore');if(box.firstChild)return;
+    box.innerHTML=`<p class="setting-hint">Brings back the machines, passwords and keys, secrets, agents and settings saved in a Hilait backup file. They are encrypted under this server's own passkeys. This is possible only on a new installation, before you add a machine, an agent or a secret.</p>
+      <form id="restore-form" class="form-grid"><label class="full">Backup file<input name="file" type="file" accept=".hilait" required></label>${field('Passphrase of the backup','passphrase','','password','required autocomplete="off" class="full"')}<p id="restore-error" class="form-error full hidden" role="alert"></p><div class="actions full"><button class="primary">Restore</button></div></form>`;
+    const form=$('#restore-form');form.onsubmit=async event=>{event.preventDefault();const button=form.querySelector('[class="primary"]'),error=$('#restore-error');button.disabled=true;button.textContent='Restoring…';error.classList.add('hidden');
+      try{const response=await fetch('/api/backup/restore',{method:'POST',headers:{Authorization:'Bearer '+token},body:new Blob([JSON.stringify({passphrase:form.passphrase.value})+'\n',form.file.files[0]])});
+        if(!response.ok)throw await readError(response);const done=await response.json();form.reset();await refresh();openPage(null);toast(`Restored ${counted(done.connections,'machine')} and ${counted(done.agents,'agent')}`);}
+      catch(problem){error.textContent=problem.message;error.classList.remove('hidden');}finally{button.disabled=false;button.textContent='Restore';}};
+  }
+  function backupSettings() {
+    const box=settingsBox('backup');if(box.firstChild)return;  // what was typed stays
+    box.innerHTML=`<p class="setting-hint">One encrypted file with your machines, saved passwords and keys, agents and settings. Use it to set up Hilait again on a new server. Hilait keeps no copy: save the file somewhere safe, such as a USB drive.</p>
       <p class="review-status"><strong>The passphrase protects everything in the file.</strong> Anyone who gets the file can guess at it offline, so make it long, and store it apart from the file. Without it the backup cannot be opened.</p>
       <form id="backup-form" class="form-grid">${field('Passphrase (at least 20 characters)','passphrase','','text','required minlength="20" autocomplete="off" spellcheck="false" class="full"')}<div class="full"><button type="button" id="backup-suggest">Suggest a strong one</button></div>${field('Type it again','again','','text','required autocomplete="off" spellcheck="false" class="full"')}
-      <p class="setting-hint full">Not included: the activity log (export it in Activity storage), your passkeys, and private keys that a connection reads from a path on this server.</p><p id="backup-error" class="form-error full hidden" role="alert"></p><div class="actions full"><button type="submit" class="primary">Create backup</button></div></form>`;
+      <p class="setting-hint full">Not included: the log and your passkeys.</p><p id="backup-error" class="form-error full hidden" role="alert"></p><div class="actions full"><button type="submit" class="primary">Create backup</button></div></form>`;
     const form=$('#backup-form');$('#backup-suggest').onclick=()=>{form.passphrase.value=suggestPassphrase();form.again.value='';toast('Write it down, then type it again below');form.again.focus();};
     form.onsubmit=async event=>{event.preventDefault();const button=form.querySelector('[type=submit]'),error=$('#backup-error');error.classList.add('hidden');button.disabled=true;
       try{if(form.passphrase.value!==form.again.value)throw new Error('The two passphrases are different.');
@@ -1231,11 +1106,10 @@
       catch(problem){error.textContent=problem.message;error.classList.remove('hidden');}finally{button.disabled=false;}};
   }
   async function passkeySettings() {
-    const box=$('#settings-content');box.innerHTML='<p>Loading passkeys…</p>';
+    const box=settingsBox('passkeys');box.innerHTML='<p>Loading passkeys…</p>';
     let current;try{current=await api('/api/passkeys');}catch(error){box.innerHTML=`<p class="error">${escaped(error.message)}</p>`;return;}
-    if(!box.isConnected||!$('#modal .settings-nav button[data-tab="passkeys"]')?.classList.contains('active'))return;
     const only=current.passkeys.length===1;
-    box.innerHTML=`<h3 class="settings-heading">Passkeys</h3><p class="setting-hint">Your passkeys are the only way into Hilait, and your saved data can be opened only with one of them. There is no recovery: if you lose them all, you set up Hilait again from scratch.</p>
+    box.innerHTML=`<p class="setting-hint">Your passkeys are the only way into Hilait, and your saved data can be opened only with one of them. There is no recovery: if you lose them all, you set up Hilait again from scratch.</p>
       ${only?'<p class="review-status" role="alert"><strong>You have only one passkey.</strong> Add a second one on another device or a security key now.</p>':''}
       <div class="setting-list">${current.passkeys.map(item=>`<div class="setting-row"><div><strong>${escaped(item.name)}</strong><small>${escaped(item.origin)} · added ${escaped(new Date(item.created_utc).toLocaleString())}${item.last_used_utc?` · last used ${escaped(new Date(item.last_used_utc).toLocaleString())}`:''}</small></div>${only?'':`<div class="actions"><button class="danger" data-stops data-remove-passkey="${escaped(item.id)}" data-name="${escaped(item.name)}">Remove</button></div>`}</div>`).join('')}</div>
       <div class="actions"><button id="passkey-add-here" class="primary">Add a passkey on this device</button><button id="passkey-add-elsewhere">Add from another device or address…</button></div>`;
@@ -1253,7 +1127,7 @@
       form.onsubmit=async e=>{e.preventDefault();try{await navigator.clipboard.writeText($('#passkey-link').textContent);toast('Link copied');}catch(error){toast(error.message,true);}};
     }catch(error){toast(error.message,true);}};
     box.querySelectorAll('[data-remove-passkey]').forEach(button=>button.onclick=()=>{const id=button.dataset.removePasskey,list=listFrom('/api/passkeys','passkeys',current.passkeys);
-      stopDialog('Remove '+button.dataset.name,'It can no longer open Hilait, and every other browser is signed out. Confirm with a passkey you are keeping.','Remove passkey',{path:`/api/passkeys/${encodeURIComponent(id)}/delete`,look:list.look,gone:()=>!list.has(item=>item.id===id)},async()=>{await refresh().catch(()=>{});settings('passkeys');});});
+      stopDialog('Remove '+button.dataset.name,'It can no longer open Hilait, and every other browser is signed out. Confirm with a passkey you are keeping.','Remove passkey',{path:`/api/passkeys/${encodeURIComponent(id)}/delete`,look:list.look,gone:()=>!list.has(item=>item.id===id)},async()=>{await refresh().catch(()=>{});openSettings('passkeys');});});
   }
   /** What to copy for one agent, and whether it has made contact. With `chosen`, that client's setup is shown first. */
   function secretApprovals(approvals){
@@ -1276,9 +1150,13 @@
     const yesterday = new Date(); yesterday.setDate(yesterday.getDate() - 1);
     return isToday(value) ? 'Today' : new Date(value).toDateString() === yesterday.toDateString() ? 'Yesterday' : new Date(value).toLocaleDateString([], {weekday: 'long', year: 'numeric', month: 'long', day: 'numeric'});
   }
-  let log = null, logPlace = 0, readingLog = null, entry = null;
+  let log = null, readingLog = null, entry = null;
   const openLog = () => action(async () => { await readLog(25); openPage({log: true}); });
-  const backToLog = () => { const {entry: last} = page; openPage({log: true}); $('#page').scrollTop = logPlace; $('#log-page').querySelector(`[data-entry="${CSS.escape(last)}"]`)?.focus({preventScroll: true}); readShown(); };
+  function backToLog() {
+    if (!log) { openLog(); return; }
+    const {entry: last} = page; openPage({log: true}, true);
+    $('#log-page').querySelector(`[data-entry="${CSS.escape(last)}"]`)?.focus({preventScroll: true}); readShown();
+  }
   /** The newest `count` entries. They are read again while the page is open: an agent goes on working. */
   async function readLog(count) {
     const turn = readingLog = {}, sessions = [];
@@ -1291,7 +1169,7 @@
     log = {...part, sessions}; render();
     if (log.loading) setTimeout(() => { if (turn === readingLog && page?.log) readShown(); }, 3000);
   }
-  async function openEntry(id) { const found = await api(`/api/logs/${encodeURIComponent(id)}`); if (page?.log) logPlace = $('#page').scrollTop; entry = found; openPage({entry: id, back: Boolean(page?.log || page?.back)}); }
+  async function openEntry(id) { const found = await api(`/api/logs/${encodeURIComponent(id)}`); entry = found; openPage({entry: id}); }
   /** Read what the open page shows again, unless the owner is marking text in it. */
   async function readShown() {
     if (selectedSession || offline || !getSelection().isCollapsed) return;
@@ -1304,7 +1182,7 @@
     const box = $('#log-page'), {sessions, next, loading} = log, key = JSON.stringify([sessions, next, loading, state.activityProblems, Math.floor(Date.now() / 60000)]);
     if (box.dataset.drawn === key) return;
     const focused = box.contains(document.activeElement) && document.activeElement.dataset.entry;
-    box.dataset.drawn = key; box.replaceChildren(backTo('Machines', () => openPage(null)), heading('Log'));
+    box.dataset.drawn = key; box.replaceChildren(heading('Log'));
     if (state.activityProblems?.length) { const note = make('div', 'caution', make('strong', '', 'Part of the activity log is damaged or missing.')), list = make('ul'); note.setAttribute('role', 'alert'); list.append(...state.activityProblems.map(text => make('li', '', text))); note.append(list); box.append(note); }
     let day = '';
     for (const item of sessions) {
@@ -1320,7 +1198,7 @@
   function renderEntry() {
     const box = $('#entry-page'), key = JSON.stringify([entry.grant, entry.events.length, entry.outcome, entry.review?.reviewed_utc, state.reviewSettings.problem]);
     if (box.dataset.drawn === key) return;
-    box.dataset.drawn = key; box.replaceChildren(page.back ? backTo('Log', backToLog) : backTo('Machines', () => openPage(null)));
+    box.dataset.drawn = key; box.replaceChildren(backTo('Log', backToLog));
     const top = make('div', 'page-top'); top.append(heading(''), ...outcomeTag(entry)); write(top.firstChild, who(entry)); box.append(top);
     box.append(make('p', 'hint', `${dayName(entry.startUtc)} · ${facts(entry)}`), make('p', 'entry-purpose', visibleText(entry.purpose || '')));
     if (entry.review) box.append(make('h2', '', 'AI review'), make('p', 'entry-purpose', visibleText(entry.review.summary || '')));
@@ -1388,8 +1266,8 @@
 
   // ---- The connection to Hilait. Only an answer counts: on a phone that was asleep, a dead socket still looks open. ----
   const ANSWER_WITHIN = 4000, ASK_EVERY = 4000, TRY_EVERY = 1500;
-  // What sends something is off without a connection. What takes access away never is: [data-stops] and Disconnect.
-  const SENDS = ['.primary', '.danger', '[type="submit"]', '#watch button', '#old-files button', '#sudo-password', '.new-session', '.waiting-request'].map(part => `${part}:not(:disabled):not([data-stops]):not(.update-overlay *)`).join(',');
+  // What sends something is off without a connection. What takes access away never is: [data-stops].
+  const SENDS = ['.primary', '.danger', '[type="submit"]', '#watch button', '#old-files button', '.waiting-request'].map(part => `${part}:not(:disabled):not([data-stops]):not(.update-overlay *)`).join(',');
   let offline = false, heartbeat = null;
   function switchOff() { document.querySelectorAll(SENDS).forEach(button => { button.disabled = true; button.dataset.offline = ''; }); }
   const buttonsWhileOffline = new MutationObserver(switchOff);
@@ -1401,8 +1279,8 @@
     offline = now;
     $('#connection-lost').classList.toggle('hidden', !now); measureLine();
     if (pressed) pressed.waiting = true; else if (state) renderWatch(watched());
-    if (now) { status(''); switchOff(); buttonsWhileOffline.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']}); return; }
-    buttonsWhileOffline.disconnect(); status('Ready');
+    if (now) { switchOff(); buttonsWhileOffline.observe(document.body, {childList: true, subtree: true, attributes: true, attributeFilter: ['disabled']}); return; }
+    buttonsWhileOffline.disconnect();
     document.querySelectorAll('[data-offline]').forEach(button => { button.disabled = false; delete button.dataset.offline; });
   }
   function connectionLost() {
@@ -1444,14 +1322,6 @@
   async function onEvent(data) {
     if (data.type === 'agent_seen') { const agent = state?.agents.find(item => item.id === data.agent); if (agent) { agent.lastSeenUtc = data.utc; showSeen(); } return; }
     await refresh(true); readShown();
-    if (data.type === 'review' && state.reviewSettings.model && $('#modal .settings-nav button[data-tab="review"]')?.classList.contains('active')) reviewSettings();
-    if (data.type === 'secrets' && $('#modal .settings-nav button[data-tab="secrets"]')?.classList.contains('active')) settingsTab('secrets');
-    // On a phone only one pane shows, so never switch away from what the user is looking at; the session
-    // appears under Working now or Open sessions instead. Wider layouts keep following new sessions as before.
-    // Nor away from an agent: the next press of Stop would be meant for that one.
-    const follow = (profile, session, label) => { if (narrow() || watched() || page) { if (session !== selectedSession) status(label); return; } selectedProfile = profile; selectedSession = session; render(); };
-    if (data.type === 'session_opened') follow(data.profile, data.session, 'Session opened');
-    if (data.type === 'access' && data.grant.state === 'Approved' && data.grant.session) follow(data.grant.profile, data.grant.session, `${data.grant.agent} connected to ${data.grant.connection}`);
   }
   const shownPage=()=>['login','setup','workspace'].some(id=>!$('#'+id).classList.contains('hidden'));
   function showPage(name){for(const id of ['login','setup','workspace'])$('#'+id).classList.toggle('hidden',id!==name);}
@@ -1475,13 +1345,13 @@
   }
   async function login(){
     if(!token){await showSignIn();return;}
-    try{await refresh();showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(pendingSettingsTab){const tab=pendingSettingsTab;pendingSettingsTab=null;settings(tab);}if(pendingPlace)openPendingPlace();}
+    try{await refresh();showPage('workspace');$('#modal-backdrop').classList.remove('signed-out');eventStream();resumeUpdateWatch();if(at<0)arrive();if(pendingPlace)openPendingPlace();}
     catch(error){if(error.offline){setOffline(true);clearTimeout(heartbeat);heartbeat=setTimeout(login,TRY_EVERY);return;}await showSignIn(error.status===401||error.status===423?'':error.message);}
   }
   function openPendingPlace(){
     const place=pendingPlace;pendingPlace=null;
     if(place.watch){const session=state.sessions.find(item=>item.id===place.watch);if(session)openSession(session);return;}
-    if(place.request){openRequest(place.request);return;}if(place.agents){openPage(place);return;}
+    if(place.request){openRequest(place.request);return;}if(place.settings){openSettings(place.settings==='backup'&&state.canRestore?'restore':place.settings);return;}if(place.agents){openPage(place);return;}
     if(place.log!==undefined){if(place.log)action(()=>openEntry(place.log));else openLog();return;}
     const profile=state.profiles.find(item=>item.id===place.machine);if(!profile)return;
     openPage({machine:profile.id});
@@ -1497,26 +1367,16 @@
     $('#setup-name').value=deviceName();$('#setup-error').textContent=window.HilaitPasskey.supported()?'':window.HilaitPasskey.UNSUPPORTED;$('#setup-status').textContent='You will be asked for your fingerprint, face or PIN twice: to create the passkey and to test it.';
     button.disabled=!window.HilaitPasskey.supported();$('#setup-name').focus();
     form.onsubmit=async event=>{event.preventDefault();$('#setup-error').textContent='';button.disabled=true;
-      try{const result=await window.HilaitPasskey.add(rawApi,key,$('#setup-name').value,message=>{$('#setup-status').textContent=message;});await signedIn(result.session);toast('Passkey added');settings('passkeys');}
+      try{const result=await window.HilaitPasskey.add(rawApi,key,$('#setup-name').value,message=>{$('#setup-status').textContent=message;});await signedIn(result.session);toast('Passkey added');openSettings('passkeys');}
       catch(error){$('#setup-error').textContent=error.message;button.disabled=false;}};
   }
-  $('#back-to-list').onclick=()=>{selectedSession=null;render();};
-  $('#sign-out').onclick=async()=>{window.HilaitReveal.empty(document);await Promise.race([rawApi('/api/auth/logout','POST',{},true).catch(()=>{}),new Promise(done=>setTimeout(done,2000))]);sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
-  $('#new-profile').onclick=addMachine;$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=addMachine;$('#open-settings').onclick=()=>settings();$('#open-agents').onclick=()=>state&&openPage({agents:true});$('#open-logs').onclick=openLog;$('#backup-notice').onclick=()=>settings('passkeys');$('#old-files button').onclick=()=>action(()=>api('/api/old-files/seen','POST'));$('#welcome-restore').onclick=()=>settings('backup');
-  $('#search-profiles').oninput=()=>state&&renderMachines();
-  $('#terminal-close').onclick=()=>selectedSession&&disconnect(selectedSession);
-  $('#sudo-password').onclick=typeSudoPassword;
-  $('#files-toggle').onclick=()=>$('#files-pane').classList.contains('hidden')?showFiles():$('#files-pane').classList.add('hidden');
-  $('#files-close').onclick=()=>$('#files-pane').classList.add('hidden');
-  $('#files-refresh').onclick=loadFiles;
-  $('#files-path').onkeydown=e=>{if(e.key==='Enter')loadFiles();};
-  $('#files-up').onclick=()=>{$('#files-path').value=$('#files-path').value.replace(/\/$/,'').split('/').slice(0,-1).join('/')||'/';loadFiles();};
-  $('#files-new-folder').onclick=()=>inputDialog('New folder',[{label:'Folder name',name:'name'}],'Create folder',data=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'mkdir',path:currentFilePath.replace(/\/$/,'')+'/'+data.name}));
-  $('#files-new-file').onclick=()=>inputDialog('New file',[{label:'File name',name:'name'}],'Create file',data=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'write',path:currentFilePath.replace(/\/$/,'')+'/'+data.name,base64:''}));
-  $('#files-new-link').onclick=()=>{const session=selectedConnection();if(state.profiles.find(p=>p.id===session?.profile)?.platform==='windows'){toast('Symbolic links are unavailable on Windows SSH machines',true);return;}inputDialog('New symbolic link',[{label:'Link name',name:'name'},{label:'Target path',name:'destination'}],'Create link',data=>api(`/api/sessions/${selectedSession}/files`,'POST',{action:'symlink',path:currentFilePath.replace(/\/$/,'')+'/'+data.name,destination:data.destination}));};
-  $('#files-upload').onclick=()=>$('#upload-input').click();
-  $('#upload-input').onchange=e=>{for(const file of e.target.files)action(()=>uploadFile(file));e.target.value='';};
-  $('#files-download').onclick=()=>action(downloadFile);
+  $('#back-to-list').onclick=()=>openPage(null);
+  async function signOut(){window.HilaitReveal.empty(document);await Promise.race([rawApi('/api/auth/logout','POST',{},true).catch(()=>{}),new Promise(done=>setTimeout(done,2000))]);sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);}
+  const GO={machines:()=>openPage(null),agents:()=>openPage({agents:true}),log:openLog,settings:()=>openSettings(true)};
+  for(const button of document.querySelectorAll('.nav [data-go]'))button.onclick=()=>state&&GO[button.dataset.go]();
+  for(const button of document.querySelectorAll('#new-profile,#first-machine .primary'))button.onclick=addMachine;
+  $('#first-restore').onclick=()=>openSettings('restore');$('#old-files button').onclick=()=>action(()=>api('/api/old-files/seen','POST'));
+  $('#search-profiles').oninput=()=>state&&renderList();
   document.addEventListener('keydown',e=>{
     if(e.ctrlKey&&e.key.toLowerCase()==='n'&&$('#modal-backdrop').classList.contains('hidden')){e.preventDefault();addMachine();}
     if(e.key==='Escape'&&page&&!e.defaultPrevented&&$('#modal-backdrop').classList.contains('hidden')&&!$('#page').classList.contains('hidden'))$('#page > :not(.hidden) .page-back')?.click();

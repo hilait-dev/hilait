@@ -84,15 +84,15 @@ class UpdateManager:
 
     async def validate(self, version: str) -> None:
         if not VERSION_PATTERN.fullmatch(version):
-            raise ValueError("Choose a version from the list.")
+            raise ValueError("This is not a version of Hilait.")
         if self.updater() is None:
-            raise ValueError("The updater is not installed on this server. Run the setup command shown in Settings → Updates.")
+            raise ValueError("The updater is not installed on this server. Run the setup command shown in Settings → Update.")
         if self.busy():
             raise ValueError("An update is already in progress.")
-        if version not in {r["version"] for r in await self.releases(refresh=True)}:
-            raise ValueError(f"Version {version} is not a published release.")
-        if version == __version__:
-            raise ValueError(f"Hilait {version} is already running.")
+        newest = next((r["version"] for r in await self.releases(refresh=True)), None)
+        if version != newest or version_key(version) <= version_key(__version__):
+            raise ValueError(f"Hilait {version} is not a newer version than {__version__}." if version == newest
+                             else "Hilait installs only the newest version. Check for updates again.")
 
     async def request(self, version: str) -> dict:
         await self.validate(version)

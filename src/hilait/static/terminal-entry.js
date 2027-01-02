@@ -5,20 +5,6 @@ import {Unicode11Addon} from '@xterm/addon-unicode11';
 import {UnicodeGraphemesAddon} from '@xterm/addon-unicode-graphemes';
 
 const terminalTheme = {background:'#000000',foreground:'#e8f0ec',cursor:'#000000',cursorAccent:'#000000',selectionBackground:'#31594b',black:'#121a16',red:'#ff9998',green:'#8fd1aa',yellow:'#e5c681',blue:'#92b9ef',magenta:'#d3a7e4',cyan:'#8bd1d0',white:'#e8f0ec',brightBlack:'#8fa9a0'};
-const terminalFonts = {
-  jetbrains:'"Hilait Mono", ui-monospace, monospace',
-  system:'ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace',
-  consolas:'Consolas, ui-monospace, monospace',
-  courier:'"Courier New", ui-monospace, monospace'
-};
-const terminalAppearance = {
-  get font(){const value=localStorage.getItem('hilait-terminal-font');return terminalFonts[value]?value:'jetbrains';},
-  get family(){return terminalFonts[this.font];},
-  get size(){const value=Number(localStorage.getItem('hilait-terminal-size'));return Number.isInteger(value)&&value>=10&&value<=24?value:14;},
-  set(font,size){if(!terminalFonts[font]||!Number.isInteger(size)||size<10||size>24)return;localStorage.setItem('hilait-terminal-font',font);localStorage.setItem('hilait-terminal-size',String(size));dispatchEvent(new CustomEvent('hilait-terminal-appearance-change'));}
-};
-window.HilaitTerminalAppearance=terminalAppearance;
-
 // The workspace CSP is style-src 'self', which blocks the <style> elements
 // xterm.js injects for cell dimensions, letter spacing, selection colours, and
 // its scrollbar. Without them glyphs drift from the cell grid (so the caret is
@@ -49,7 +35,7 @@ class HilaitTerminal {
     this.opened = false;
     this.overwriteMode = false;
     this.fitFrame = 0;
-    this.term = new Terminal({allowProposedApi:true,fontFamily:terminalFonts[terminalAppearance.font],fontSize:terminalAppearance.size,fontWeight:400,fontWeightBold:700,lineHeight:1.12,letterSpacing:0,cursorStyle:'bar',cursorWidth:2,cursorInactiveStyle:'bar',cursorBlink:false,scrollback:20000,screenReaderMode:true,
+    this.term = new Terminal({allowProposedApi:true,fontFamily:'"Hilait Mono", ui-monospace, monospace',fontSize:14,fontWeight:400,fontWeightBold:700,lineHeight:1.12,letterSpacing:0,cursorStyle:'bar',cursorWidth:2,cursorInactiveStyle:'bar',cursorBlink:false,scrollback:20000,screenReaderMode:true,
       theme:terminalTheme});
     if(platform==='windows') {
       // Windows OpenSSH/cmd can leave DECTCEM off at the prompt. Keep the caret
@@ -57,8 +43,6 @@ class HilaitTerminal {
       this.term.parser.registerCsiHandler({prefix:'?',final:'l'}, params =>
         params.length===1 && params[0]===25 && this.term.buffer.active.type==='normal');
     }
-    this._appearanceListener=()=>{this.term.options.fontFamily=terminalFonts[terminalAppearance.font];this.term.options.fontSize=terminalAppearance.size;this.scheduleFit();};
-    addEventListener('hilait-terminal-appearance-change',this._appearanceListener);
     this.fitAddon = new FitAddon(); this.searchAddon = new SearchAddon();
     this.term.loadAddon(this.fitAddon); this.term.loadAddon(this.searchAddon); this.term.loadAddon(new Unicode11Addon()); this.term.loadAddon(new UnicodeGraphemesAddon()); this.term.unicode.activeVersion='11';
     this.term.onData(data=>this.onInput?.(this._input(data))); this.term.onBinary(data=>this.onBinary?.(btoa(data)));
@@ -90,8 +74,6 @@ class HilaitTerminal {
     if(e.code==='KeyV'){e.preventDefault();this.paste();return false;}
     if(e.code==='KeyF'){e.preventDefault();const query=prompt('Find in terminal');if(query)this.searchAddon.findNext(query);return false;}
     if(e.code==='KeyU'){e.preventDefault();this.term.unicode.activeVersion=this.term.unicode.activeVersion==='11'?'15-graphemes':'11';this.onStatus?.('Unicode width: '+this.term.unicode.activeVersion);return false;}
-    if(e.key==='+'||e.key==='='||e.code==='NumpadAdd'){e.preventDefault();terminalAppearance.set(terminalAppearance.font,Math.min(24,terminalAppearance.size+1));return false;}
-    if(e.key==='-'||e.code==='NumpadSubtract'){e.preventDefault();terminalAppearance.set(terminalAppearance.font,Math.max(10,terminalAppearance.size-1));return false;}
     return true;
   }
   _input(data){
@@ -133,6 +115,6 @@ class HilaitTerminal {
   write(base64){if(base64)this.term.write(Uint8Array.from(atob(base64),char=>char.charCodeAt(0)),()=>this.updateCaret());}
   screen(){const buffer=this.term.buffer.active;return {columns:this.term.cols,rows:this.term.rows,cursorX:buffer.cursorX,cursorY:buffer.cursorY,buffer:buffer.type,
     lines:Array.from({length:this.term.rows},(_,row)=>buffer.getLine(buffer.baseY+row)?.translateToString(true)??'')};}
-  dispose(){this.disposed=true;if(this.fitFrame)cancelAnimationFrame(this.fitFrame);this.observer?.disconnect();if(this._context)this.element.removeEventListener('contextmenu',this._context);this.caretEvents?.forEach(event=>event.dispose());this.caret?.remove();this.term.dispose();this._unmirrorStyles?.();removeEventListener('hilait-terminal-appearance-change',this._appearanceListener);}
+  dispose(){this.disposed=true;if(this.fitFrame)cancelAnimationFrame(this.fitFrame);this.observer?.disconnect();if(this._context)this.element.removeEventListener('contextmenu',this._context);this.caretEvents?.forEach(event=>event.dispose());this.caret?.remove();this.term.dispose();this._unmirrorStyles?.();}
 }
 window.HilaitTerminal=HilaitTerminal;

@@ -65,7 +65,7 @@ Never use a color as the only sign. Add a word or an icon.
 | `--terminal-fg` | `#e2eee8` | `#e8f0ec` | Terminal text |
 
 - Write the name in the code, never the value. A new color needs a name, both modes and a line here.
-- Both modes are equal. A screen is finished when it is right in both. The first visit follows the setting of the device.
+- Both modes are equal. A screen is finished when it is right in both. Hilait follows the setting of the device. There is no switch.
 - `--subtle` is too weak on `--selected` in dark mode (4.4 to 1). Use `--muted` there.
 - `--line-strong` reaches 3 to 1 on `--bg`, `--panel` and `--surface`, and not on `--button` or `--selected`.
 
@@ -90,7 +90,8 @@ Sizes in the app: 11, 12, 13, 14 (normal text), 15, 18, 22 and 26 pixels (`--tex
 - Space: 4, 8, 12, 16, 20 or 24 pixels (`--space-1` to `--space-6`). When in doubt, more space and fewer lines.
 - Corners: 6, 8, 12 or 16 pixels (`--radius-sm` to `--radius-xl`). The bigger the element, the bigger the corner.
 - Height of buttons and boxes: 40 pixels, small ones 32. On touch screens 44 and 40.
-- Layout: three columns on a computer, two up to 1100 pixels, one up to 700. On a phone, dialogs come from the bottom.
+- Layout: the navigation on the left and one page beside it. Up to 700 pixels, the navigation is at the bottom. A page is at most 760 pixels wide, a form 560. On a phone, dialogs come from the bottom.
+- The navigation has four places: Machines, Agents, Log, Settings. Everything else is a page inside one of them, with the way back at its top, such as "‹ Settings". Do not add a fifth.
 
 ## Buttons
 
@@ -105,13 +106,25 @@ A button says what it does, with a verb: "Approve agent", not "OK".
 ## Icons and movement
 
 - Simple line icons, 19 pixels, line 1.8, round ends, in the color of the text. No emoji, and no mixed icon styles.
-- An icon alone is only for something that everybody knows, such as close or the light and dark switch. It still has a name for screen readers.
+- An icon alone is only for something that everybody knows, such as close. It still has a name for screen readers.
 - Movement only shows that something changed or is still working. It stops for people who turned movement off on their device.
 
 ## Words
 
 - Everyday words and short sentences. No jargon, no marketing, no jokes, no exclamation marks.
 - One thing has one name, in the app, the documentation and the videos. Look for the existing name first.
+
+  | Word | Means | Not |
+  | --- | --- | --- |
+  | Machine | A computer that Hilait knows | Connection, host, server |
+  | Account | A login on a machine, called by its username | Profile, tier, privilege |
+  | Agent | The AI that asks | Client, bot |
+  | Request | What waits for the owner | Grant, prompt |
+  | Approve, Deny | The two answers | Allow, accept, reject |
+  | Pause, Continue, Stop | What the owner can do with an agent that works | Revoke, disconnect, take over |
+  | Secret | A token, password or key that an agent may use | Credential |
+  | Log | What agents did | Activity, audit log |
+
 - Labels start with a capital letter and go on in lower case: "Create backup".
 - An error says what happened and what to do next. It never blames, and never shows only a code.
 - A technical word that cannot be avoided, such as "fingerprint", is explained in the same place in one short sentence.

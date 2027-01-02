@@ -89,7 +89,7 @@ class World:
         return response
 
     async def save(self, **fields):
-        body = {"name": "TOKEN", "service": "example.com", "account": "ci", "description": "For tests", "value": VALUE,
+        body = {"name": "TOKEN", "value": VALUE,
                 "agent_ids": [self.agent["id"]], "profile_ids": [self.profile], **fields}
         proof = await confirmed(self.client, self.admin, self.runtime.authenticator, "secret_save", str(body.get("id") or "new"))
         response = await self.call("POST", "/api/secrets", {**body, **proof})
@@ -187,12 +187,11 @@ async def world(tmp_path, unlock):
 async def test_an_agent_uses_a_secret_and_never_sees_it(world):
     await world.save()
     listed = await world.tool("secrets")
-    assert listed == [{"name": "TOKEN", "description": "For tests", "service": "example.com", "account": "ci", "expires": None,
-                       "deletedAfterUse": False, "connections": [{"id": world.profile, "name": "box"}]}]
+    assert listed == [{"name": "TOKEN", "connections": [{"id": world.profile, "name": "box"}]}]
     access = await world.connect()
     result = await world.use(access, 'wc -c < "$TOKEN_FILE"; cat "$TOKEN_FILE"; echo; stat -c %a "$TOKEN_FILE" 2>/dev/null; echo "$TOKEN_FILE" > path')
     assert result["exitCode"] == 0 and result["output"].split()[:3] == [str(len(VALUE)), "[secret", "TOKEN]"], result
-    assert world.asked["secrets"][0]["account"] == "ci" and "value" not in json.dumps(world.asked["secrets"])
+    assert [set(secret) for secret in world.asked["secrets"]] == [{"id", "name"}]
     assert not pathlib.Path((world.folder / "path").read_text().strip()).exists()  # deleted when the command ended
     for delivery, command in (("env", 'printf %s "$TOKEN" | tee copy; exit 3'), ("stdin", "tee copy; exit 3")):
         result = await world.use(access, command, delivery=delivery)
@@ -244,11 +243,11 @@ async def test_an_approval_covers_one_exact_command_until_the_connection_closes(
     assert first["command"] == command and first["secrets"] == ["TOKEN"] and not first["sudo"]
     assert first["approvedUtc"] < second["approvedUtc"] == third["approvedUtc"], "the time when the owner said yes"
     assert len([item for item in notes if item == {"type": "result", "exitCode": 0}]) == 3
-    # A new value keeps the approval, and the old one stays hidden.
+    # A change of the secret ends the approval: it was given for what was saved then. The old value stays hidden.
     item = world.runtime.secrets.public()[0]
     await world.save(id=item["id"], value="another-Value-123456")
-    result = await world.use(access, command)
-    assert result["output"].strip() == "20" and world.asked is None
+    result = await world.use(access, command, scope="connection")
+    assert result["output"].strip() == "20" and world.asked
     assert VALUE not in world.runtime.hiding.text(VALUE)
     approval = (await world.call("GET", "/api/state")).json()["secretApprovals"][0]
     assert (await world.call("POST", f"/api/secret-approvals/{approval['id']}/revoke")).status_code == 200
@@ -262,7 +261,7 @@ async def test_an_approval_covers_one_exact_command_until_the_connection_closes(
 
 
 @unix
-async def test_only_the_allowed_agent_machine_and_time(world):
+async def test_only_the_allowed_agent_and_machine(world):
     item = await world.save()
     access = await world.connect()
 
@@ -274,11 +273,11 @@ async def test_only_the_allowed_agent_machine_and_time(world):
         assert not world.runtime.secret_use.requests
         assert all(world.profile not in [machine["id"] for machine in entry["connections"]] for entry in await world.tool("secrets"))
     await refused(agent_ids=[])
-    await refused(expires="2020-01-01")
+    await refused(profile_ids=[])
     other = {**world.runtime.store.profile(world.profile), "id": "other", "name": "other"}
     world.runtime.store.save_profiles([*world.runtime.store.profiles(), other])
     await refused(profile_ids=["other"])
-    item = await world.save(id=item["id"], value="", profile_ids=None)
+    item = await world.save(id=item["id"], value="", profile_ids=["other", world.profile])
     assert (await world.use(access, "true"))["approved"]
     with pytest.raises(PermissionError):
         await world.use(access, "true", secrets=["TOKEN", "OTHER"])
@@ -335,14 +334,49 @@ async def test_sudo_never_takes_a_secret_for_a_password(world):
     world.nowhere(VALUE, "right-password")
 
 
+def age(runtime, **changes):
+    """Save the secrets in the form of 1.3.5."""
+    rows = [{**{key: value for key, value in row.items() if key != "ask_keep"}, "service": "example.com", "account": "ci", "description": "A note",
+             "expires": None, "once": False, **changes.get(row["name"], {})} for row in runtime.store.read_secure("secrets.enc", [])]
+    runtime.store.write_secure("secrets.enc", rows)
+
+
+def restarted(runtime):
+    runtime.ready = False
+    runtime.load_unlocked()
+
+
 @unix
-async def test_a_one_time_secret_is_deleted_only_after_it_worked(world):
-    await world.save(once=True)
+async def test_the_update_asks_once_about_secrets_that_would_have_ended(world):
+    for name in ("TOKEN", "ALL", "DATED", "ONCE", "OVER"):
+        await world.save(name=name, value=f"{name}-value-1234")
+    runtime = world.runtime
+    age(runtime, ALL={"profile_ids": None}, DATED={"expires": "2999-01-01"}, ONCE={"once": True}, OVER={"expires": "2020-01-01"})
+    for gone in ("connection-groups.json", "ntfy.enc", "review-alerts.enc"):
+        runtime.store.path(gone).write_text("old")
+    restarted(runtime)
+    assert not any(runtime.store.path(gone).exists() for gone in ("connection-groups.json", "ntfy.enc", "review-alerts.enc"))
+    saved = {item["name"]: item for item in runtime.secrets.public()}
+    assert set(saved) == {"TOKEN", "ALL", "DATED", "ONCE"}, "what was over already is deleted"
+    assert all(set(item) == {"id", "name", "profile_ids", "agent_ids", "created_utc", "replaced_utc", "last_used_utc", "last_used_by", "ask_keep"}
+               for item in saved.values())
+    assert saved["ALL"]["profile_ids"] == [world.profile], "all machines of that day"
+    assert [item["name"] for item in saved.values() if item["ask_keep"]] == ["DATED", "ONCE"]
+    assert runtime.secrets.payload([saved["ONCE"]["id"]]) == ["ONCE-value-1234"]
+    assert "OVER" in json.dumps([record for record in runtime.audit.records() if record["kind"] == "secret_deleted"])
+    # No agent can use one of them before the owner answered.
     access = await world.connect()
-    assert (await world.use(access, "false"))["exitCode"] == 1 and world.runtime.secrets.public()
-    result = await world.use(access, "true")
-    assert result["deleted"] == ["TOKEN"] and world.runtime.secrets.public() == []
-    assert VALUE not in world.runtime.hiding.text(VALUE)
+    assert [item["name"] for item in await world.tool("secrets")] == ["ALL", "TOKEN"]
+    with pytest.raises(PermissionError, match="whether to keep it"):
+        await world.use(access, "true", secrets=["ONCE"])
+    path = f"/api/secrets/{saved['ONCE']['id']}/keep"
+    assert (await world.call("POST", path, {})).status_code == 403, "it gives access, so it needs the passkey"
+    proof = await confirmed(world.client, world.admin, runtime.authenticator, "secret_save", saved["ONCE"]["id"])
+    assert (await world.call("POST", path, proof)).status_code == 200
+    assert (await world.use(access, "true", secrets=["ONCE"]))["exitCode"] == 0
+    assert (await world.call("DELETE", f"/api/secrets/{saved['DATED']['id']}")).status_code == 200
+    restarted(runtime)
+    assert [(item["name"], item["ask_keep"]) for item in runtime.secrets.public()] == [("ALL", False), ("ONCE", False), ("TOKEN", False)], "asked once"
 
 
 @unix
@@ -354,13 +388,13 @@ async def test_a_whole_key_arrives_unchanged(world):
 
 
 async def test_changes_need_a_passkey_and_no_address_returns_a_value(world):
-    fields = {"name": "TOKEN", "service": "x", "value": VALUE, "agent_ids": [], "profile_ids": None}
+    fields = {"name": "TOKEN", "value": VALUE, "agent_ids": [], "profile_ids": []}
     assert (await world.call("POST", "/api/secrets", fields)).status_code == 403
     item = await world.save()
     assert (await world.call("POST", "/api/secrets", {**fields, "id": item["id"]})).status_code == 403
     assert "value" not in item
-    for bad in ({"name": "has space"}, {"name": "lower"}, {"name": "PATH"}, {"name": "LD_PRELOAD"}, {"service": ""}, {"profile_ids": []},
-                {"agent_ids": ["nobody"]}, {"expires": "soon"}, {"name": "TOKEN"}):
+    for bad in ({"name": "has space"}, {"name": "lower"}, {"name": "PATH"}, {"name": "LD_PRELOAD"}, {"value": ""}, {"profile_ids": None},
+                {"agent_ids": ["nobody"]}, {"profile_ids": ["nowhere"]}, {"name": "TOKEN"}):
         body = {**fields, "name": "OTHER", **bad}
         proof = await confirmed(world.client, world.admin, world.runtime.authenticator, "secret_save", "new")
         assert (await world.call("POST", "/api/secrets", {**body, **proof})).status_code == 400, bad
@@ -373,18 +407,20 @@ async def test_changes_need_a_passkey_and_no_address_returns_a_value(world):
 
 async def test_backup_brings_secrets_back(world, tmp_path, unlock):
     await world.save()
-    await world.save(name="SINGLE", value="use-me-one-time-only", once=True)
+    await world.save(name="SECOND", value="another-value-9")
     old = world.runtime
+    age(old, SECOND={"once": True})  # as 1.3.5 saved it
     blob = backup.create(old.store, old.audit, WORDS, old.secrets)
     assert VALUE.encode() not in blob
     content = backup.unseal(blob, WORDS)
-    assert content["format"] == 4 and [item["name"] for item in content["secrets"]] == ["TOKEN"]  # older versions refuse format 4
+    assert content["format"] == 4 and [item["name"] for item in content["secrets"]] == ["TOKEN", "SECOND"]  # older versions refuse format 4
     (tmp_path / "new").mkdir(mode=0o700)
     app = create_app(tmp_path / "new")
     new = app.state.runtime
     unlock(new)
-    assert backup.restore(new.store, new.audit, blob, WORDS, new.secrets)["secrets"] == 1
-    item = new.secrets.public()[0]
+    assert backup.restore(new.store, new.audit, blob, WORDS, new.secrets)["secrets"] == 2
+    second, item = new.secrets.public()
+    assert second["ask_keep"] and not item["ask_keep"]
     assert item["agent_ids"] == [world.agent["id"]] and new.secrets.payload([item["id"]]) == [VALUE]
     assert VALUE not in new.hiding.text(VALUE) and not backup.is_fresh(new.store)
 

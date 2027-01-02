@@ -58,7 +58,7 @@ async def hosted(tmp_path, unlock):
 
     async def trust():
         try:
-            await runtime.sessions.open(login_profile(runtime.store.profile("m1"), None))
+            await runtime.sessions.open(login_profile(runtime.store.profile("m1"), None), owner="Agent")
         except Exception as warning:
             runtime.store.write("known-hosts.json", {warning.host: warning.fingerprint})
     in_server(trust())

@@ -155,7 +155,7 @@ async def test_the_list_and_an_entry(tmp_path, unlock):
     work(runtime.audit, 1)
     runtime.audit.write("access_requested", {"grant": "new", "agent": "Bob", "connection": "Box", "account": "admin", "multipleAccounts": True,
                                              "purpose": "long " * 200}, {})
-    runtime.audit.write("access_requested", {"grant": "old", "agent": "Bob", "connection": "Gone", "account": "admin", "purpose": "x"}, {})
+    runtime.audit.write("access_requested", {"grant": "old", "agent": "Bob", "connection": "db-01", "account": "admin", "purpose": "x"}, {})
     runtime.store.write_secure("reviews.enc", {"s1": {"safety": 9, "summary": "Fine.", "findings": []}})
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         for path in ("/api/logs", "/api/logs/s1"):

@@ -321,7 +321,7 @@ class SessionManager:
             row["sudo"] = found
             self.store.save_profiles(profiles)
 
-    async def open(self, profile: dict, *, owner: str = "You",
+    async def open(self, profile: dict, *, owner: str,
                    purpose: str = "Manual session", grant_id: str | None = None) -> Session:
         client, channel, shown = await self._connect(profile, shell=True)
         self.confirm(endpoint(profile), shown)
@@ -422,18 +422,6 @@ class SessionManager:
         text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", raw)
         return {"columns": None, "rows": None, "lines": text.splitlines()[-80:], "buffer": "unrendered",
                 "note": "Open this session in the web terminal for an exact rendered screen snapshot."}
-
-    def waiting_for_password(self, session_id: str) -> bool:
-        """True when the session's last output line is a password prompt such as "[sudo] password for ada: ".
-
-        Used before Hilait types a saved password for the human, so it is never typed (and echoed)
-        anywhere other than a prompt that hides it.
-        """
-        session = self.get(session_id)
-        raw = session.read(max(session.base_cursor, session.base_cursor + len(session.output) - 2048))["text"]
-        text = re.sub(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))", "", raw).replace("\r", "\n")
-        last = next((line for line in reversed(text.split("\n")) if line.strip()), "")
-        return bool(re.search(r"(?i)\bpassword\b[^:\n]{0,80}:\s*$", last))
 
     async def close(self, session_id: str, reason: str = "Closed by user") -> None:
         session = self.sessions.pop(session_id, None)

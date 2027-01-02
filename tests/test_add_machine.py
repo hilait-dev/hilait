@@ -62,7 +62,7 @@ async def save_first(hilait, page) -> None:
 async def test_from_nothing_to_an_agent_that_works(owner):
     hilait, page = owner
     await page.sees("Add your first machine", "An agent can then ask to use it. Nothing happens on your machine before you approve.")
-    await page.click("Add a machine", "#welcome")
+    await page.click("Add a machine", "#first-machine")
     await page.sees("No agent can use this machine until you choose one.")
     assert await page.js("document.activeElement.tagName") == "H1"
 
@@ -117,7 +117,7 @@ async def test_a_press_before_the_page_has_loaded_everything_counts(owner):
     await page.send("Page.addScriptToEvaluateOnNewDocument", source="""const now = window.fetch;
       window.fetch = async (...all) => { if (String(all[0]).includes('/api/state')) await new Promise(go => setTimeout(go, 1500)); return now(...all); };""")
     await page.open(hilait.url)
-    await page.click("Add a machine", ".icon-row")
+    await page.click("Add a machine", "#machines-page")
     assert "Add your first machine" not in await page.text(), "the machines are not loaded yet"
     await page.sees("No agent can use this machine until you choose one.")
 
@@ -207,7 +207,7 @@ async def test_another_username_asks_for_the_passkey(owner):
 async def test_a_machine_that_is_off_can_be_saved_and_checked_later(owner):
     hilait, page = owner
     await hilait.machine.stop()
-    await page.click("Add a machine", "#welcome")
+    await page.click("Add a machine", "#first-machine")
     await write(page, "address", "web-01.example.com")
     await write(page, "username", "deploy")
     await write(page, "secret", PASSWORD)
@@ -235,7 +235,7 @@ async def test_a_key_with_a_passphrase(owner, tmp_path):
     authorized.write_text(key.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode() + "\n")
     await hilait.machine.stop()
     await hilait.machine.start(str(authorized))
-    await page.click("Add a machine", "#welcome")
+    await page.click("Add a machine", "#first-machine")
     await write(page, "address", "web-01.example.com")
     await write(page, "username", "deploy")
     await page.click("Key", "#page")
@@ -262,7 +262,7 @@ async def test_a_key_with_a_passphrase(owner, tmp_path):
 
 async def test_going_away_loses_nothing_and_cancel_saves_nothing(owner):
     hilait, page = owner
-    await page.click("Add a machine", "#welcome")
+    await page.click("Add a machine", "#first-machine")
     await write(page, "address", "web-01.example.com")
     await write(page, "username", "deploy")
     await write(page, "secret", PASSWORD)
@@ -270,7 +270,7 @@ async def test_going_away_loses_nothing_and_cancel_saves_nothing(owner):
     await page.js("document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}))")
     await page.sees("Add your first machine")
     hilait.app.state.runtime.store.create_agent("Gemini CLI")  # connects in between
-    await page.click("Add a machine", "#welcome")
+    await page.click("Add a machine", "#first-machine")
     assert [await value(page, name) for name in ("address", "username", "secret")] == ["web-01.example.com", "deploy", PASSWORD]
     assert await page.js("[...document.querySelectorAll('#page .agents input:checked')].map(box => box.parentElement.innerText)") == ["Codex"]
 
@@ -293,7 +293,7 @@ async def test_going_away_loses_nothing_and_cancel_saves_nothing(owner):
 
 async def test_an_answer_that_is_lost_saves_nothing_twice(owner):
     hilait, page = owner
-    await page.click("Add a machine", "#welcome")
+    await page.click("Add a machine", "#first-machine")
     await write(page, "address", "web-01.example.com")
     await write(page, "username", "deploy")
     await write(page, "secret", PASSWORD)

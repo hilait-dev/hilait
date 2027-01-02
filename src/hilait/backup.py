@@ -1,6 +1,6 @@
 """Encrypted backups: everything needed to rebuild this Hilait on a new server, in one small file.
 
-The activity log and its reviews are not included; log_export.py exports them. Backups made by 1.0.0 to 1.0.2
+The activity log and its reviews are not included. Backups made by 1.0.0 to 1.0.2
 may contain them, and `restore` still brings them back.
 
 The file is made and opened in memory only; no unencrypted copy ever reaches the disk. It is locked with a
@@ -27,17 +27,17 @@ from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import __version__
 from .accounts import mark_unchecked, modern, validate
-from .saved_secrets import FILE as SECRETS_FILE, Secrets
+from .saved_secrets import FILE as SECRETS_FILE, Secrets, modern as modern_secrets
 from .storage import SECRET_FIELDS, Audit, Store, utc_now
 
 MAGIC = b"HILAIT-BACKUP-1\n"
 MIN_PASSPHRASE = 20
 MAX_FILE = 256 * 1024 * 1024
 MAX_CONTENT = 2 * 1024 * 1024 * 1024
-BACKED_UP = ("connection-groups.json", "known-hosts.json", "authorizations.json", "ntfy.enc")
+BACKED_UP = ("known-hosts.json", "authorizations.json")
 # Restored when an older backup has them.
 PLAIN_FILES = ("review-revocations.json",)
-SECURE_FILES = BACKED_UP + ("reviews.enc", "review-alerts.enc", "push-review-alerts.enc")
+SECURE_FILES = BACKED_UP + ("reviews.enc", "push-review-alerts.enc")
 _one_at_a_time = threading.Lock()  # each key derivation uses 128 MiB
 
 
@@ -122,7 +122,7 @@ def is_fresh(store: Store) -> bool:
 def restore(store: Store, audit: Audit, blob: bytes, passphrase: str, saved_secrets: Secrets) -> dict:
     """Load a backup into a new installation, encrypted under this installation's own key."""
     if not is_fresh(store):
-        raise ValueError("A backup can be restored only on a new installation, before any connection, agent or secret is added.")
+        raise ValueError("A backup can be restored only on a new installation, before any machine, agent or secret is added.")
     content = unseal(blob, passphrase)
     if content.get("format") not in (1, 2, 3, 4):
         raise ValueError("This backup was made by a newer Hilait. Update Hilait first.")
@@ -132,11 +132,12 @@ def restore(store: Store, audit: Audit, blob: bytes, passphrase: str, saved_secr
         agents = [_swap(item, ("token",), store.encrypt) for item in content["agents"]]
         review = _swap(content["review"], ("api_key",), store.encrypt)
         values = [{**item, "id": str(item["id"]), "name": str(item["name"]), "value": str(item["value"]),
-                   "agent_ids": list(item["agent_ids"]), "once": bool(item["once"])} for item in content.get("secrets") or []]
+                   "agent_ids": list(item["agent_ids"])} for item in content.get("secrets") or []]
         plain = {name: content["plain"].get(name) for name in PLAIN_FILES}
         secure = {name: content["secure"].get(name) for name in SECURE_FILES}
         push, activity, retention = content["push"], content["activity"], Audit._retention(content["retention_days"])
         connections = [modern(item, store, agents) for item in connections]
+        values, _ = modern_secrets(values, connections)
         mark_unchecked(connections, content["secure"].get("known-hosts.json") or {}, content["secure"].get("unchecked-logins.json") or {})
         names = [item["id"] + item["name"] + item["host"] for item in connections] + [item["token_hash"] for item in agents]
     except (KeyError, TypeError, AttributeError) as exc:
@@ -155,7 +156,7 @@ def restore(store: Store, audit: Audit, blob: bytes, passphrase: str, saved_secr
     store.write("agents.json", agents)
     if activity:
         audit.replace(activity)
-    audit.update_settings(str(audit.path), retention)
+    audit.set_retention(retention)
     if values:
         saved_secrets.restore(values)
     store.save_profiles(connections)

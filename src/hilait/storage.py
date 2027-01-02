@@ -44,7 +44,7 @@ def utc_now() -> str:
 
 
 # Always encrypted, whichever accessor is used: they map the owner's network.
-PRIVATE_FILES = {"connections.json", "connection-groups.json", "known-hosts.json", "authorizations.json"}
+PRIVATE_FILES = {"connections.json", "known-hosts.json", "authorizations.json"}
 UNCHECKED = "unchecked-logins.json"  # up to 1.3.5; an account has a mark of its own now
 # Fields of an account that are additionally encrypted on their own and never leave the server.
 SECRET_FIELDS = ("secret", "sudo_secret", "private_key_data")
@@ -581,61 +581,10 @@ class Audit:
             raise ValueError("Keep activity forever or choose 1–3650 days.")
         return value
 
-    def settings(self) -> dict:
-        return {"directory": str(self.path), "retention_days": self.retention_days}
-
-    @staticmethod
-    def _fingerprints(folder: Path) -> dict[str, str]:
-        return {path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in folder.rglob("*") if path.is_file()}
-
-    def update_settings(self, directory: str, retention_days: int | None) -> dict:
-        target = self._directory(directory)
-        retention_days = self._retention(retention_days)
-        with self.lock:
-            old_directory_retained = None
-            if target != self.path:
-                self.require_index()
-                old = self.path
-                if old in target.parents or target in old.parents:
-                    raise ValueError("Choose a separate activity folder outside the current one.")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                if target.exists():
-                    _private_directory(target)
-                    if any(target.iterdir()):
-                        raise ValueError("The new activity folder must be empty.")
-                stage = target.with_name(f".{target.name}.hilait-{uuid.uuid4().hex}")
-                moved = False
-                try:
-                    shutil.copytree(old, stage)
-                    if self._fingerprints(old) != self._fingerprints(stage):
-                        raise ValueError("Copied activity failed verification.")
-                    if target.exists():
-                        target.rmdir()
-                    os.replace(stage, target)
-                    moved = True
-                    self.store.write("activity-settings.json", {"directory": str(target),
-                                                                 "retention_days": retention_days})
-                except Exception:
-                    if stage.exists():
-                        shutil.rmtree(stage)
-                    if moved:
-                        shutil.rmtree(target)
-                    raise
-                self.path = target
-                self.retention_days = retention_days
-                try:
-                    shutil.rmtree(old)
-                except OSError:
-                    old_directory_retained = str(old)
-            elif retention_days != self.retention_days:
-                self.store.write("activity-settings.json", {"directory": str(target),
-                                                             "retention_days": retention_days})
-                self.retention_days = retention_days
-            result = self.settings()
-            if old_directory_retained:
-                result["old_directory_retained"] = old_directory_retained
-            return result
+    def set_retention(self, days: int | None) -> None:
+        """The records stay in their folder, also in one that the owner chose up to 1.3.5."""
+        self.retention_days = self._retention(days)
+        self.store.write("activity-settings.json", {"directory": str(self.path), "retention_days": days})
 
     # -- record files -------------------------------------------------------------
     def _record_path(self, sequence: int) -> Path:

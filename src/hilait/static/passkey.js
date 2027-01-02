@@ -11,16 +11,15 @@
     let match;
     if (method !== 'POST') return null;
     if (path === '/api/backup') return {action: 'backup_create', target: ''};
-    if (path === '/api/activity/export') return {action: 'activity_export', target: ''};
     if (path === '/api/passkeys/invite') return {action: 'passkey_add', target: ''};
     if ((match = path.match(/^\/api\/passkeys\/([^/]+)\/delete$/))) return {action: 'passkey_delete', target: id(match[1])};
     if ((match = path.match(/^\/api\/grants\/([^/]+)\/approve$/))) return {action: 'grant_approve', target: id(match[1])};
     if ((match = path.match(/^\/api\/sudo\/([^/]+)\/decide$/))) return body?.approved ? {action: 'sudo_approve', target: id(match[1])} : null;
     if (path === '/api/secrets') return {action: 'secret_save', target: String(body?.id || 'new')};
+    if ((match = path.match(/^\/api\/secrets\/([^/]+)\/keep$/))) return {action: 'secret_save', target: id(match[1])};
     if ((match = path.match(/^\/api\/secret-requests\/([^/]+)\/decide$/))) return body?.approved ? {action: 'secret_use', target: `${id(match[1])}/${body.scope}`} : null;
     if ((match = path.match(/^\/api\/agent-enrollment\/([^/]+)\/approve$/))) return {action: 'agent_token_approve', target: id(match[1]), code: body?.code};
     if (path === '/api/update') return {action: 'hilait_update', target: String(body?.version || '')};
-    if ((match = path.match(/^\/api\/sessions\/([^/]+)\/sudo-password$/))) return {action: 'sudo_password', target: id(match[1])};
     return null;
   }
 

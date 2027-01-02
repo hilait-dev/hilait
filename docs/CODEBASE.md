@@ -20,8 +20,8 @@ Paramiko) with a vanilla-JS browser UI. One server process:
 
 1. Holds all SSH credentials for a set of saved machines, encrypted with a key that only the
    owner's passkeys can release. After every start it is **locked** until a passkey is used.
-2. Gives the human a browser workspace: xterm.js terminals, an SFTP file
-   pane, settings, audit logs.
+2. Gives the human one page with four places: machines (with what waits and who works), agents, the log and settings.
+   The owner has no terminal and no files of their own: each session belongs to an agent.
 3. Lets AI agents reach those machines **only** through a token-bound MCP
    bridge (`hilait mcp`). Agents see the names of machines and the usernames of their accounts, never addresses or secrets.
    Every agent session needs a human-approved *grant* that states a purpose
@@ -29,8 +29,7 @@ Paramiko) with a vanilla-JS browser UI. One server process:
 4. Records everything in an encrypted, hash-chained audit log and can have an
    LLM score each agent session for safety / purpose alignment / correctness,
    stopping the agent on low scores.
-5. Optionally pushes access requests, agent token requests, and review
-   alerts to a phone via ntfy. Links to the request of a new agent use `/#agent=<id>`,
+5. Tells phones and computers through Web Push what waits, and what the review found. Links to the request of a new agent use `/#agent=<id>`,
    which app.js opens after sign-in, like `/#machine=<id>&account=<id>` and `/#watch=<session>`.
 
 ---
@@ -67,11 +66,10 @@ src/hilait/
   vault.py         vault.json: passkeys and data keys sealed to them (PRF -> X25519 -> AES-GCM); add, unlock, remove
   encoding.py      b64url helpers
   backup.py        Passphrase-encrypted backup file and restore, in memory only; never the activity log
-  log_export.py    Streams the activity log as JSON Lines, plain or passphrase-encrypted; `hilait open-log` decrypts
+  log_export.py    Opens the encrypted log exports of versions up to 1.3.5 (`hilait open-log`)
   admin_auth.py    In-memory browser sessions (12 h)
   keys.py          Parse/validate SSH private keys into Paramiko keys (in memory only)
   sessions.py      SSH sessions (Paramiko PTY), host-key trust policy, output buffer, screen snapshots
-  groups.py        Groups that sort the connection list (one per connection); no effect on access
   saved_secrets.py Secrets that agents may use in approved commands: rules, who may ask, values only through payload() and backups
   secret_use.py    Requests and approvals to run one exact command with secrets (memory only)
   remote_exec.py   Commands beside the terminal: managed sudo, and the script that hands values to a command
@@ -84,18 +82,17 @@ src/hilait/
   enrollment.py    Remote agent self-enrollment requests (claim secret for the agent, six-digit code the owner types to approve)
   mcp_server.py    stdio MCP bridge run on the agent's machine; forwards to /agent/{tool}. `register_agent_tools()` is shared with remote_mcp.py (its tools pass `locals()`; the wrapper drops the captured `call` key)
   remote_mcp.py    Hosted MCP endpoint at /mcp (stateless Streamable HTTP); agent bearer token per request; tools run in-process via run_agent_tool. Requests without a token reach a second server with only the two enrollment tools
-  updates.py       Settings → Updates: release list (releases.json on GitHub), guarded update requests, `hilait updater install`
+  updates.py       Settings → Update: release list (releases.json on GitHub), guarded update requests, `hilait updater install`
   updater.py       Standalone stdlib root updater (copied to /usr/local/lib/hilait-updater): installs a release commit, removes the drop-in for the old transfer folder, refreshes itself from a newer shipped copy (UPDATER_VERSION), restarts, health-checks, rolls back
   review.py        LLM activity review: evidence building, prompts, provider streaming, result validation
   review_worker.py Runs review.score() in a process of its own, one per session; both ends of the pipe
-  ntfy.py          ntfy push for pending approvals and what the AI review found
   push.py          Browser Web Push: VAPID key, device subscriptions (push service allowlist), RFC 8291 encryption, event notifications
   tls.py           Persistent self-signed certificate for `--lan` HTTPS
   static/          Browser UI (no framework, no build step except the files in vendor/)
     index.html     Main workspace shell (CSP: self only); {{VERSION}}/{{BUILD}} substituted by server
     app.js         Entire workspace UI (~100 KB IIFE): login, machines, sessions, settings dialogs, the log
-    app.css, theme.css, theme.js   Styling and light/dark mode (theme.js runs before paint)
-    terminal-entry.js  Source for vendor/xterm.js bundle; exposes window.HilaitTerminal(+Appearance)
+    app.css, theme.css, theme.js   Styling; theme.js sets light or dark as on the device, before paint
+    terminal-entry.js  Source for vendor/xterm.js bundle; exposes window.HilaitTerminal
     qr-entry.js    Source for vendor/qr.js (qrcode-generator); exposes window.HilaitQR(text, label), an SVG drawn in the browser
     terminal.css   Terminal pane styling
     visible.js     The same marks as visible.py, for the pages (older records, names); a test compares the two. Also the caution below a reason with marks
@@ -137,7 +134,7 @@ sub-packages.
  │  files  : FileService    ── SFTP over a session's client                        │
  │  agents : AgentRuntime   ── grants, authorizations, idle loop, event fan-out    │
  │  enrollment: AgentEnrollment                                                    │
- │  ntfy   : NtfyNotifier   (agents.on_pending → ntfy.notify_pending)              │
+ │  push   : WebPush        (agents.on_pending → notify_pending)                    │
  │  reviewer: Reviewer      ── LLM review                                          │
  │  passkeys: Passkeys      ── vault, invitations, sign-in, step-up                │
  │  sudo_requests / sudo_consents (in-memory)                                      │
@@ -199,7 +196,7 @@ version did; see CREDENTIAL_SECURITY.md).
 `--lan`, which binds `0.0.0.0` with the self-signed cert from `tls.py`.
 
 **Step-up checks.** `passkeys.ACTIONS` ask for a passkey every time: every approval (access, sudo, secrets, new agents), saving a
-secret, updates, the sudo password, adding/removing passkeys, backups, activity log export, and another address or username for what is saved.
+secret, keeping one from before, updates, adding/removing passkeys, backups, and another address or username for what is saved.
 There is no setting. Up to 1.3.5 there was one, in `passkey-settings.enc`; that file is not read any more.
 
 **Registration** has three steps so that a passkey is saved only after it has been used once:
@@ -226,14 +223,12 @@ data keys: the first encrypts, all decrypt.
 | --- | --- | --- | --- |
 | `vault.json` | `Vault` | no | PRF salt; passkeys (`id, name, alg, public_key, origin, rp_id, sign_count, proof`) each with `devices`: sealed copies of the data keys |
 | `connections.json` | `Store.profiles()` | yes | Saved machine profiles (see §6) |
-| `connection-groups.json` | `Groups` | yes | `[{id, name}]` in display order; a profile points to one with `group_id` |
-| `secrets.enc` | `Secrets` | yes, values twice | `[{id, name, description, service, account, profile_ids (null = all), agent_ids, expires, once, value, *_utc, last_used_by}]` |
+| `secrets.enc` | `Secrets` | yes, values twice | `[{id, name, profile_ids, agent_ids (always lists), ask_keep, value, *_utc, last_used_by}]` |
 | `known-hosts.json`, `authorizations.json` | `read/write` | yes | `"[host]:port" → "SHA256:..."`; standing authorizations |
 | `agents.json` | `read/write` | token only | Agent identities, token hash |
 | `agent-enrollment.enc` | `AgentEnrollment` | yes | Enrollment requests (pruned 24 h after decision) |
-| `ntfy.enc` | secure | yes | ntfy settings + token |
 | `review-settings.json` | `read/write` | `api_key` only | Review provider/model/thresholds |
-| `reviews.enc`, `review-alerts.enc`, `push-review-alerts.enc` | secure | yes | Review results; per-grant alerted scores |
+| `reviews.enc`, `push-review-alerts.enc` | secure | yes | Review results; per-grant alerted scores |
 | `review-revocations.json`, `activity-settings.json` | `read/write` | no | Ordinary settings |
 | `transfer-settings.json` | `read/write` | no | Only the `directory` that the owner had chosen for the old transfer folder, and `seen` |
 | `activity-records/` (movable), `activity-head`, `activity-index` | `Audit` | yes | Audit records; newest sequence and hash; saved index (see §9) |
@@ -257,8 +252,8 @@ activity log and reviews are not backed up; `restore` still accepts files from 1
 and then keeps record numbers because reviews refer to them. When you add a stored file, decide
 whether it belongs in `BACKED_UP` there.
 
-**Activity log export** (`log_export.py`): generators only, so memory stays flat however large the log is;
-never collect the log in a list. The format is described in the module.
+**Files that are gone** (`server.GONE`): `connection-groups.json`, `ntfy.enc` and `review-alerts.enc` of versions up to 1.3.5 are deleted at the
+unlock. A backup that still holds groups or ntfy settings is restored without them.
 
 On the agent side, `hilait mcp` keeps its token/pending claim in
 `<user data>/Hilait/agent-clients/<sha256(server url)>.json` unless
@@ -268,7 +263,7 @@ On the agent side, `hilait mcp` keeps its token/pending claim in
 
 ## 6. Machines and their accounts
 
-A machine (in `connections.json`) is `{id, name, host, port, platform (unix|windows), group_id?, credential_revisions
+A machine (in `connections.json`) is `{id, name, host, port, platform (unix|windows), credential_revisions
 {account id: number}, default_account?, accounts}`. An account is `{id, username, auth_method (password|key), secret (password, or
 passphrase of the key), private_key_data, private_key_info {type, fingerprint, encrypted}, sudo_secret,
 allowed_agent_ids (always a list), old_name?, unchecked?, checked_utc?, sudo? (free|no)}`. `secret`, `sudo_secret` and
@@ -294,13 +289,6 @@ The `id` never changes, and is the `privilege` of grants, revisions and standing
   retry. A new login, another password or key, and removing do not ask.
 * **Sudo** is looked at after each login and at the start of each session: `sudo -k -n -l` lists what it allows, and `sudo -k -S -v`
   checks a password. Both run nothing. `accounts.sudo_line` is what the owner reads on the page of the machine and in a request.
-* Typing the saved sudo password for the human: `GET /api/sessions/{id}/sudo-password`
-  returns `{available, reason}` or `{available, prompt}`; `POST` (step-up
-  action `sudo_password`) writes the decrypted `sudo_secret` + newline through
-  `sessions.write(..., human=True)` and audits `sudo_password_typed`. Only
-  sessions you opened yourself (`grant_id is None`, owner `You`) qualify, and only
-  while `SessionManager.waiting_for_password` sees a `...password...:` prompt as
-  the last output line. `state()` marks such sessions with `sudoPassword: true`.
 * `Store.public_profile` leaves out secrets, keys and `old_name` (adds `has_saved_secret`, `has_key`,
   `has_saved_sudo_secret` and `sudo_line`);
   `public_profile(agent=True)` exposes only id, name, platform,
@@ -345,8 +333,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    a grant or notifying anyone. `tests/conftest.py` replaces the probe with a
    no-op unless a test is marked `real_probe`.
 2. If an active standing authorization exists for (agent, machine, account), it auto-approves.
-3. Otherwise the UI shows the request and ntfy (if enabled) sends
-   approve/deny links to `/approve/{grant_id}`. `renderWaiting()` in app.js lists
+3. Otherwise the UI shows the request, and Web Push sends a link to `/approve/{grant_id}`. `renderWaiting()` in app.js lists
    every waiting request, also of new agents; nothing opens by itself. Access, sudo
    and secret requests are decided only on their page (`/approve/…`).
    Pending requests expire after 10 minutes: lazily in `pending()`/`owned()`
@@ -363,7 +350,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    and one Stop: `POST /api/agents/{id}/stop` with `profile` and `privilege` → `AgentRuntime.stop`.
    It ends every session of this agent on this account, denies its pending requests there and
    revokes the standing authorization. It names the account and no grant, so it also works late,
-   twice, or after a restart. `DELETE /api/sessions/{id}` of an agent's session does the same.
+   twice, or after a restart. There is no other way to end a session.
    The terminal socket takes the owner's input in an agent's session only while it is `Paused`
    (`server._terminal_input`). `Grant.ending()` (stopped, finished or idle) is only in the state for the owner.
 6. Agent finishes with `release_access`, which always closes the SSH session.
@@ -397,7 +384,7 @@ loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 403 "invalid or revoked" clears the cached token.
 
 ### Managed sudo (`server._sudo`)
-Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end. The owner’s own terminal checks the saved value before typing it.
+Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end.
 
 `visible.check_and_record` refuses a sudo command, or a command with a secret, that contains anything but printable ASCII,
 space, tab and line feed. This happens before anything is asked. Keep it a
@@ -424,7 +411,7 @@ The command runs through the account's own login shell, so a hostile agent there
 capture the password; this is documented, not solved. Every command asks the owner; nothing is remembered.
 
 ### Secrets for agents (`saved_secrets.py`, `secret_use.py`, `hiding.py`)
-* `SecretUse.use` checks the agent, machine and expiry, then looks for an approval with the same `covers` (grant, secret ids, command,
+* `SecretUse.use` checks the agent, the machine and that the secret does not wait for an answer (`ask_keep`), then looks for an approval with the same `covers` (grant, secret ids, command,
   delivery, sudo). Without one it opens a request (`secret_request` event, `/api/secret-requests/{id}/decide`, action `secret_use` with target
   `id/scope`). A call waits `HOLD_SECONDS` and then returns `approved: null`; the same call finds the same request again. Permission is
   checked once more after the decision. `on_ended` ends requests and approvals of the grant.
@@ -438,10 +425,13 @@ capture the password; this is documented, not solved. Every command asks the own
 * **Why an approval covers one exact command:** an agent that may run any command with a secret can print it in another form and read it.
   For the same reason these were considered and not built: approving a secret for a whole connection, listing the commands in the
   connection request, and giving the agent a token that stands for an approved command.
-* `service` and `account` say what the secret is for and where to replace it. They are labels: Hilait cannot check where a program sends a
-  value. The list of machines is what it enforces. The owner's own terminals hide values too, and replacing a value keeps its approvals.
+* **Nothing ends by itself.** `saved_secrets.modern` converts what versions up to 1.3.5 saved, at the unlock and when a backup is restored: service,
+  account and description go, `null` for all machines becomes those of that day, and one whose end date is over is deleted and logged. One
+  with an end date, or for one use, gets `ask_keep`: no agent can use it until `POST /api/secrets/{id}/keep` (action `secret_save`) or a change.
+* Saving a secret ends every approval to use it (`secret_use.forget`), whatever was changed.
+* Hilait cannot check where a program sends a value. The list of machines is what it enforces.
 * `HOLD_SECONDS` is short because some agent programs give up on a tool after about a minute, and then the decision would be lost.
-* Requests for secrets, like sudo requests, go to browsers and phones through Web Push only, not through ntfy.
+* Requests for secrets, like sudo requests, go to browsers and phones through Web Push.
 
 ---
 
@@ -520,9 +510,8 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
 * In-memory indexes (`_grants`, `_summaries`, `_grant_last`, `_hashes`) make
   `session(grant_id)` and log summaries cheap; `session()` re-verifies each
   record's hash and links.
-* Activity folder can be moved (`update_settings`): copy to a staging dir,
-  verify, rename into an empty private target; key and index stay in the
-  data dir. Retention: `None` (forever) or 1–3650 days; deletes only whole
+* A folder for the records that the owner chose in a version up to 1.3.5 stays in use; it cannot be changed any more.
+  Retention (`set_retention`): `None` (forever) or 1–3650 days; deletes only whole
   sessions whose last activity is older, never active or under-review ones,
   plus old non-session records; also prunes review files.
 * Common `kind`s: `signed_in`, `sign_in_failed`, `unlocked`, `passkey_*`, `connection_added/changed/deleted`,
@@ -532,8 +521,8 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `copy_completed`, `access_requested`, `access_state_changed` (`period` of an approval: once, hour, permanent, or standing: nobody was asked), `access_not_opened`,
   `sudo_requested/rejected/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
-  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `sudo_password_typed`, `activity_retention_applied`,
-  only in older logs: `session_log_deleted`, `transfer_*`, `automatic_approval_file_access_changed`.
+  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `activity_retention_applied`, `secret_kept`,
+  only in older logs: `sudo_password_typed`, `activity_exported`, `session_log_deleted`, `transfer_*`, `automatic_approval_file_access_changed`.
 
 ---
 
@@ -575,7 +564,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
 * `server._run_review` applies `limits()` after each review: `STOP_AT` (3 for safety and purpose), or a saved limit that is stricter, and
   nothing if the switch `stop` is off. It revokes matching authorizations and grants for that agent+machine+account with the reason
   `storage.STOPPED_BY_REVIEW` and closes the sessions; a saved `revoke_all_tiers_on_safety` widens a safety trigger to all accounts.
-  `review-revocations.json` makes this happen once per review. `review.alert()` decides whether ntfy and Web Push tell the owner:
+  `review-revocations.json` makes this happen once per review. `review.alert()` decides whether Web Push tells the owner:
   always after a stop, otherwise for newly low scores (`STOP_AT` or a saved alert limit).
 * `server.review_batch()` runs every 30 s over `Reviewer.pending()`. Provider failures are classified in
   `review._provider_error` (used by both model listing and reviews; it appends the
@@ -595,23 +584,20 @@ Public: `GET /`, `GET /approve/{grant_id}`, `GET /approve/sudo/{id}`, `GET /appr
 `POST /api/agent-enrollment`, `POST /api/agent-enrollment/{id}/status`,
 `/static/*`.
 
-Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-store: the waiting request, or its `answer` once it ended), `/api/notifications/ntfy` (+ `test`), `GET /api/state`,
+Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-store: the waiting request, or its `answer` once it ended), `GET /api/state`,
 `/api/agent-enrollment/{id}/approve|reject`, `POST /api/address` (reads a pasted address), `POST /api/profiles` (adds a machine, or an account to the machine with this address),
 `POST /api/profiles/{id}/accounts` (adds, or changes the one in `account`), `POST /api/profiles/{id}/accounts/{account}/remove`, `POST /api/profiles/{id}/address|name`,
-`POST /api/profiles/order` `{ids, groups?: {connection: group or null}}`, `DELETE /api/profiles/{id}`,
-`POST /api/groups` `{id?, name, connection_ids?}` (the ids are then all its members), `POST /api/groups/order`, `DELETE /api/groups/{id}`,
-`POST /api/secrets` (add or change; never returns the value), `DELETE /api/secrets/{id}`, `POST /api/secret-requests/{id}/decide` `{approved, scope: once|connection, password?}`,
+`DELETE /api/profiles/{id}`,
+`POST /api/secrets` (add or change; never returns the value), `POST /api/secrets/{id}/keep`, `DELETE /api/secrets/{id}`, `POST /api/secret-requests/{id}/decide` `{approved, scope: once|connection, password?}`,
 `POST /api/secret-approvals/{id}/revoke`,
-`POST /api/profiles/{id}/check` `{fingerprint?}`, `POST|DELETE /api/sessions[/{id}]`,
-`POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `DELETE {id}`, which ends everything of this agent), `POST /api/authorizations/{id}/revoke`, `GET /api/grants/{id}`,
+`POST /api/profiles/{id}/check` `{fingerprint?}`, `/api/agents` (+ `{id}/permissions`, `DELETE {id}`, which ends everything of this agent), `POST /api/authorizations/{id}/revoke`, `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|continue}`, `POST /api/agents/{id}/stop`,
 `/api/logs?limit=&before=` (one page; + `{id}`),
-`GET|PUT /api/activity/settings`, `POST /api/activity/export` `{days, encrypted, passphrase, passkey}` (sets a
-one-minute, single-use cookie) then `GET /api/activity/export/download`, `POST /api/old-files/seen`, `POST /api/review/connect` `{provider, endpoint|api_key, model?}` (`{models}` if there is a choice; `{}` tries again), `POST /api/review/disconnect`, `POST /api/review/stop` `{stop}`,
+`PUT /api/activity/settings` `{retention_days}`, `POST /api/old-files/seen`, `POST /api/review/connect` `{provider, endpoint|api_key, model?}` (`{models}` if there is a choice; `{}` tries again), `POST /api/review/disconnect`, `POST /api/review/stop` `{stop}`,
 `POST /api/sudo/{id}/decide`,
 `GET /api/update[?refresh=true]` (current, releases with notes/newer/current flags, updater state, status,
-open sessions/grants), `GET /api/update/status`, `POST /api/update {version,
-passkey}` (validated before the check is spent).
+working agents), `GET /api/update/status`, `POST /api/update {version,
+passkey}` (only the newest version; validated before the check is spent).
 `GET /health` returns `{status, version}` so the browser can see the new version answer.
 
 Sign-in (public): `POST /api/auth/passkey/options`, `POST /api/auth/passkey/verify` `{passkey, prf}` →
@@ -631,7 +617,7 @@ endpoints/keys, but with `endpoint_sha256`, so that a browser finds itself), `PO
 must be a known push service), `POST /api/push/devices/remove` `{id}|{endpoint}`,
 `POST /api/push/devices/{id}/test`. Public app shell: `GET /sw.js` (service
 worker, root scope, no caching of requests) and `GET /manifest.webmanifest`.
-`Runtime.notify_pending` fans pending requests out to ntfy and Web Push; agent
+`Runtime.notify_pending` sends pending requests through Web Push; agent
 token requests, sudo requests (`_sudo`), requests for secrets and review alerts also go to
 `runtime.push`. A 404/410 from a push service deletes that device.
 
@@ -664,8 +650,8 @@ WebSockets: `/ws/events` (state snapshot then events), `/ws/terminal/{id}`
 (client → `input` {base64|text}, `resize` {columns, rows},
 `screen_response`; server → `output` {base64}, `reset` (the full buffer follows; sent when a slow browser fell behind), `screen_request`, `closed`).
 
-`GET /api/state` returns `profiles, groups, sessions, agents, tokenRequests, grants,
-authorizations, reviewSettings, sudoRequests, secrets, secretRequests, secretApprovals, passkeys, activityProblems, canRestore, oldFiles` — the UI's main
+`GET /api/state` returns `profiles, sessions, agents, tokenRequests, grants,
+authorizations, reviewSettings, sudoRequests, secrets, secretRequests, secretApprovals, passkeys, activityProblems, retentionDays, canRestore, oldFiles` — the UI's main
 model.
 
 ---
@@ -675,9 +661,12 @@ model.
 * **The log** is two pages in `#page`: `renderLog()` draws `log` (read by `readLog()`), and `renderEntry()` draws `entry`. `readShown()` reads
   the open one again after every event and every 20 seconds, but not while text is marked. `entryEvents()` makes one block of each
   record; whatever an agent wrote goes through `visibleText` or `name`. `/#log` and `/#log=<access id>` open them; `/logs` leads there.
-* **Groups** (`renderMachines`, `groupHeading`, `dropMachine`): the list is flat, headings and rows in one container, so a dropped
-  row belongs to the heading above it. Folded groups are remembered per browser (`localStorage`). Without groups there are no
-  headings. Agents never see groups, and a group must not change access unless that is built with a passkey check (invariant 12).
+* **Pages and the way back.** `index.html` has the navigation (`.nav`), the page (`#page` with one box for each kind) and the terminal
+  of an agent (`#session-view`). `page` in app.js says what is open, and `openPage`/`openSession` are the only ways to change it. Each new
+  place is one entry of the browser's history (`arrive`, `places`), so that the back gesture of a phone goes back one page; `leave` keeps
+  how far a page was scrolled. Nothing opens by itself, also not a new session.
+* **Settings** (`openSettings(name)`): `true` is the list (`renderOverview`), whose lines say how things are. `SETTINGS` has a title and a function for each page.
+  What is not in the state (devices, the newest version) is read by `readFacts` when the list opens.
 * **Design language:** [DESIGN.md](DESIGN.md) has the logo, colors, fonts and words, with their rules. Follow it for every screen.
 * **Design tokens** live in `theme.css`: `--font-sans` (bundled Inter,
   `Hilait Sans`) and `--font-mono` (bundled JetBrains Mono), type scale
@@ -685,18 +674,12 @@ model.
   (44/40 px on coarse pointers), z-layers `--z-*`, and per-theme colours
   including `--line-strong` (≥3:1 control borders) and `--warning*`. Use
   tokens instead of literal values when adding styles.
-* **Responsive layout** (app.css) uses grid areas: desktop
-  `machines | sessions | main`; ≤1100 px two columns with sessions under
-  connections; ≤700 px `#workspace[data-view]` is `list`, `session`, or
-  `welcome` (set in `render()`), with `#back-to-list` and session chips.
-  Dialogs are bottom sheets on phones; `openModal(markup, narrow, 'tall')`
-  gives Settings/logs a fixed height. Inputs are 16 px on touch screens so
-  iOS Safari does not zoom. Pages use `viewport-fit=cover` and
-  `env(safe-area-inset-*)`.
+* **Responsive layout** (app.css): the navigation beside the page, and below it up to 700 px. Dialogs are then bottom sheets. Only `#page`
+  scrolls; it is `position: relative` so that hidden labels in it do not make the window longer. Inputs are 16 px on touch screens so
+  iOS Safari does not zoom. Pages use `viewport-fit=cover` and `env(safe-area-inset-*)`.
 * No framework and no bundler for app code: `app.js` is one IIFE using a
   `$()` helper, `api(path, method, body)` (adds the Bearer token, throws
-  with server `error`/`detail`), `escaped()` for HTML interpolation, and
-  `<dialog>`-based settings panes. Token is kept in `sessionStorage`
+  with server `error`/`detail`), and `escaped()` for HTML interpolation. Token is kept in `sessionStorage`
   (`hilait-token`).
 * CSP in `index.html` is `'self'` only — no inline scripts/styles, no CDNs.
   Keep it that way; all assets are vendored.
@@ -753,19 +736,8 @@ model.
   puts an error under its box. The forms of a login share `loginParts` and `prepareLogin`, and the
   switches for accounts are `accountSwitches`. The page that waits for an agent turns only into a request that arrived after it was opened
   (`page.before`): anybody who reaches Hilait can send one. The page of an agent forgets switches that were not saved when it is left.
-* Phone navigation (≤700 px): `renderOpenSessions()` lists every session in
-  `#open-sessions` above the machine list; tapping a machine
-  opens its page;
-  `renderSessions()` appends a **+ New session** row/chip; `sessionLabel()`
-  adds the 6-character session id shown in the terminal title. The
-  `/ws/events` handler only follows `session_opened` / approved grants into the
-  terminal on wider layouts (`narrow()` → status line instead), so another
-  device or an approved agent never replaces the terminal you are in.
-* Settings → Updates (`updateSettings`) pages release notes `RELEASE_PAGE` (10)
-  at a time; the version picker keeps every release (Recent / Older groups) and
-  choosing one jumps to its page.
 * `showSignIn()` covers sign-in, unlocking and "not set up yet"; `showSetup(token, first)` adds a passkey from
-  a `#setup=`/`#add=` link. `backupSettings()` shows restore on a fresh install, otherwise create.
+  a `#setup=`/`#add=` link. Restoring (`restoreSettings`) is offered only on the first page of a fresh installation.
 * Static URLs are cache-busted with `?v={{VERSION}}`, so **bump the version
   whenever static assets change**. `{{BUILD}}` shows the pip VCS commit
   (`build_id()`), `package`, or `source`.
@@ -789,12 +761,12 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
   `test_tiered_access`, `test_file_copies`, `test_review`, `test_storage`,
   `test_passkeys` (setup, unlocking, vault), `test_hardening` (one test per problem found before 1.0),
   `test_backup`, `test_agent_enrollment`,
-  `test_ntfy`, `test_lan`, `test_mcp`, `test_build_info`,
-  `test_profile_shell`, `test_pending_requests`, `test_push`, `test_sudo_password`, `test_reachability`, `test_uploaded_keys` (fixture accepts an optional
+  `test_deciding_requests`, `test_lan`, `test_mcp`, `test_build_info`,
+  `test_profile_shell`, `test_pending_requests`, `test_push`, `test_settings_in_browser` (navigation, settings, first page), `test_reachability`, `test_uploaded_keys` (fixture accepts an optional
   authorized_keys path for key login), `test_decisions` (readiness, and how requests end), `test_every_approval_asks` (passkey and sudo).
 * `test_approve_in_browser` uses the real pages in Chrome on Linux, with `tests/browser.py`: DevTools over `websockets`, a virtual
   passkey, and a `Wire` that cuts the connection without closing it. Without Chrome it is skipped, but in CI Chrome must be there.
-* `python tests/pictures.py <folder> [computer|medium|phone|small-phone]` takes pictures of every state of a request, in dark and
+* `python tests/pictures.py <folder> [computer|zoomed|medium|phone|small-phone]` takes pictures of every state of a request, in dark and
   light mode, with invented data. The `ui-ux` stage checks a change with them. `test_pictures` runs it.
 * Versioning: bump `version` in `pyproject.toml` **and** `__version__` in
   `src/hilait/__init__.py` together on each user-visible change (history
@@ -842,13 +814,13 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 8. Session tokens never appear in URLs. Invitation tokens appear only in the fragment (`#setup=`, `#add=`),
    which browsers do not send to the server.
 9. The data key is never written to disk, logged, or returned; there is no way in without a passkey and no
-   recovery. Do not add one. A backup exists only under its passphrase. The one unencrypted way out is the activity log
-   export, which the owner must choose and confirm with a passkey.
+   recovery. Do not add one. A backup exists only under its passphrase. The log cannot be exported.
 10. The browser UI loads nothing from third-party origins.
-11. An agent can copy between two accounts or machines only while it has an approved grant for both. This is checked again during
+11. Every SSH session belongs to one grant of an agent; the owner has none of their own (`SessionManager.open` needs an `owner`).
+    An agent can copy between two accounts or machines only while it has an approved grant for both. This is checked again during
     the copy. Nothing of a copied file is written on the Hilait server.
 12. Actions that grant or widen access go through `require_passkey()` in
-    server.py, always: no setting, account or saved value can switch it off (`passkeys.ACTIONS`). The browser side is
+    server.py, always: no setting, account or saved value can switch it off (`passkeys.ACTIONS`). Keeping a secret that would have ended widens access too. The browser side is
     automatic: `api()` in app.js/approve.js routes through
     `HilaitPasskey.attach()`, whose `stepFor()` or server-supplied step must cover every such
     endpoint. Narrowing actions (reject, pause, stop, revoke, remove) never require one.
@@ -862,10 +834,8 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
     allowlist in `push.endpoint_allowed` (HTTPS, port 443, known hosts), so the
     subscription API cannot turn Hilait into a request proxy; payloads are always
     encrypted per device and carry no secrets. The restart notice names nothing.
-16. The saved sudo password is typed only into the human's own sessions (never a
-    grant's session, so agents still go through `request_sudo` approval), only at
-    a visible password prompt, only after a passkey check, and is never sent
-    to the browser or written to the audit log in clear.
+16. The saved sudo password goes only to `sudo` on the channel of a command that the owner approved (`remote_exec`), never into a terminal,
+    to the browser, to an agent or to the audit log.
 17. No page, API answer, agent tool, log record or exception contains the value of a saved secret. A value is used only for a command
     that the owner approved with a passkey, exactly as shown, by an allowed agent on an allowed machine.
 18. A command that the owner decides about has only printable ASCII, spaces, tabs and line feeds (`visible.check_command`), and

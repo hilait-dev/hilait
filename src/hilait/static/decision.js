@@ -78,11 +78,6 @@
       add(body, 'small', 'Approve runs this command once.');
       return;
     }
-    for (const secret of item.secrets) {
-      const service = [secret.service, secret.account, secret.description].filter(Boolean).join(' · ');
-      if (service) add(body, 'small', secret.name + ' · ' + service);
-      if (secret.once) add(body, 'p', 'Hilait deletes ' + secret.name + ' after the command succeeds.', 'caution');
-    }
     const names = item.secrets.map(secret => secret.name), one = names.length === 1;
     for (const secret of names) add(body, 'small', `The command gets ${secret} ` + {file: `in a temporary file: $${secret}_FILE.`,
       env: `as a variable: $${secret}.`, stdin: 'as its input.'}[item.delivery]);
@@ -91,7 +86,7 @@
       'If you are not sure what the command does, or what is in a script that it runs, deny.']);
     if (item.exposed.length) add(body, 'p', 'Other users of ' + item.connection + ' may see ' + item.exposed.join(', ') +
       ' while the command runs.', 'caution');
-    if (!item.secrets.some(secret => secret.once)) choices(body, [['once',['This once']],
+    choices(body, [['once',['This once']],
       ['connection',['This same command until ', name(item.agent), ' is finished']]]);
   }
   // Approve is possible only after everything in `body` was on the screen. `changed` is called when that is so.

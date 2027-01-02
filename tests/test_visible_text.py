@@ -315,14 +315,7 @@ async def test_notifications_show_the_marks(tmp_path, unlock, monkeypatch):
     monkeypatch.setattr(runtime.push, "_send", send)
     await runtime.push.notify("test", {}, title="Old\u202e name", body="b\u2066c", url="/", tag="t")
 
-    def answer(request):
-        sent.append(json.loads(request.content)["title"] + json.loads(request.content)["message"])
-        return httpx.Response(200)
-
-    client = httpx.AsyncClient
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: client(transport=httpx.MockTransport(answer)))
-    await runtime.ntfy._post({"server_url": "https://ntfy.example"}, {"topic": "t", "title": "Old\u202e name", "message": "b\u2066c"})
-    assert sent == ["Old[U+202E] nameb[U+2066]c"] * 2
+    assert sent == ["Old[U+202E] nameb[U+2066]c"]
 
 
 def test_hiding_comes_before_marking():
