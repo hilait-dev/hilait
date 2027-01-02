@@ -6,6 +6,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from machines import add_machine
 from hilait.server import create_app
 from soft_authenticator import confirmed
 
@@ -35,12 +36,8 @@ async def test_sudo_password_is_typed_only_at_a_prompt_in_your_own_session(tmp_p
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        saved = await client.post("/api/profiles", headers=headers, json={
-            "name": "Box", "host": "127.0.0.1", "port": fixture_port, "username": "harbor-test", "platform": "unix",
-            "auth_method": "password", "secret": "loopback-fixture-only", "sudo_secret": "fixture-sudo-secret"})
-        profile = saved.json()["id"]
-        first = await client.post("/api/sessions", headers=headers, json={"profile": profile})
-        await client.post("/api/hosts/trust", headers=headers, json={"host": first.json()["host"], "fingerprint": first.json()["fingerprint"]})
+        profile = (await add_machine(client, headers, address=f"127.0.0.1:{fixture_port}", username="harbor-test",
+                                     secret="loopback-fixture-only", sudo=True, sudo_secret="fixture-sudo-secret"))["id"]
         session = (await client.post("/api/sessions", headers=headers, json={"profile": profile})).json()["session"]
         state = (await client.get("/api/state", headers=headers)).json()
         assert next(s for s in state["sessions"] if s["id"] == session)["sudoPassword"] is True

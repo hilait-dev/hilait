@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from machines import allow_all
 from hilait.push import b64url, encrypt, endpoint_allowed, unb64url
 from hilait.server import create_app
 
@@ -130,6 +131,7 @@ async def test_pending_access_request_is_pushed(tmp_path, unlock):
     runtime.push.subscribe(browser.subscription(name="Phone"))
     runtime.store.save_profiles([{"id": "box", "name": "backup-01", "host": "localhost", "username": "ada"}])
     agent, _ = runtime.store.create_agent("Claude")
+    allow_all(runtime.store)
     grant = await runtime.agents.request(agent, "box", "Check the saved machine's state and report what is available, without changing anything at all.")
     for _ in range(50):  # on_pending runs as a background task
         if service.requests:

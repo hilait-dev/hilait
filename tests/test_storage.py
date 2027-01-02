@@ -19,14 +19,14 @@ def test_nothing_private_is_readable_or_writable_while_locked(tmp_path):
 
 def test_encrypted_storage_and_deletion_markers(tmp_path):
     store = open_store(tmp_path)
-    store.save_profiles([{"id": "one", "name": "Fixture", "secret": store.encrypt("unique-private-password")}])
+    store.save_profiles([{"id": "one", "name": "Fixture", "host": "web-01.example.com", "username": "deploy", "secret": store.encrypt("unique-private-password")}])
     store.write("known-hosts.json", {"private.example:22": "fingerprint"})
     store.write("authorizations.json", [{"connection": "Fixture", "profile_id": "one"}])
     store.write_secure("reviews.enc", {"g1": {"rationale": "sensitive session finding"}})
     everything = b"".join(path.read_bytes() for path in tmp_path.rglob("*") if path.is_file())
     for private in (b"unique-private-password", b"Fixture", b"private.example", b"sensitive session finding"):
         assert private not in everything
-    assert store.decrypt(store.profiles()[0]["secret"]) == "unique-private-password"
+    assert store.decrypt(store.profiles()[0]["accounts"][0]["secret"]) == "unique-private-password"
     assert store.read("known-hosts.json", {}) == {"private.example:22": "fingerprint"}
 
     audit = Audit(store)

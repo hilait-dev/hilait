@@ -6,6 +6,8 @@ import os
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
 
 from hilait import backup, cli, log_export
 from hilait.server import create_app
@@ -28,14 +30,15 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
     old = old_app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(old)}
     async with client_for(old_app) as client:
-        machine = (await client.post("/api/profiles", headers=headers, json={
-            "name": "web-01", "host": "10.0.0.1", "username": "root", "secret": "ssh-password", "sudo_secret": "sudo-password"})).json()
-        keyed = (await client.post("/api/profiles", headers=headers, json={
-            "name": "Box", "host": "10.0.0.2", "username": "ada", "auth_method": "key", "key_source": "generate"})).json()
         agent, token = old.store.create_agent("Claude")
+        login = {"agents": [agent["id"]], "unchecked": True}
+        machine = (await client.post("/api/profiles", headers=headers, json={
+            **login, "address": "10.0.0.1", "username": "ada", "secret": "ssh-password", "sudo": True, "sudo_secret": "sudo-password"})).json()["profile"]
+        key = Ed25519PrivateKey.generate().private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, NoEncryption()).decode()
+        keyed = (await client.post("/api/profiles", headers=headers, json={
+            **login, "address": "10.0.0.2", "username": "ada", "auth_method": "key", "private_key": key})).json()["profile"]
         old.agents.create_authorization(agent["id"], machine["id"], None, "Remote", permanent=True)
         old.store.write("known-hosts.json", {"[10.0.0.1]:22": "SHA256:abc"})
-        old.store.write("unchecked-logins.json", {"[10.0.0.1]:22": "SHA256:abc"})
         old.reviewer.save_settings({"provider": "openai", "model": "m", "api_key": "sk-secret", "alert_thresholds": {"safety": 4}})
         old.ntfy.save({"server_url": "https://ntfy.sh", "topic": "t", "token": "ntfy-secret"})
         old.save_activity_settings(str(old.audit.path), 90)
@@ -51,7 +54,7 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
         assert made.status_code == 200 and "hilait-backup-" in made.headers["content-disposition"]
         blob = made.content
         assert (await restore(client, headers, blob)).status_code == 400  # not over existing data
-    for private in (b"web-01", b"ssh-password", b"Claude", token.encode()):
+    for private in (b"10.0.0.1", b"ssh-password", b"Claude", token.encode()):
         assert private not in blob
     assert not [p for p in tmp_path.rglob("*") if p.is_file() and p.read_bytes().startswith(backup.MAGIC)]
 
@@ -76,15 +79,15 @@ async def test_backup_rebuilds_a_new_server_exactly(tmp_path, unlock):
     sign_in(restarted.passkeys, new.authenticator)
     restarted.load_unlocked()
     for original, copy in zip(old.store.profiles(), restarted.store.profiles(), strict=True):
-        for name in backup.SECRET_FIELDS:
-            assert old.store.decrypt(original.get(name)) == restarted.store.decrypt(copy.get(name))
-        hide = lambda item: {k: v for k, v in item.items() if k not in backup.SECRET_FIELDS}
-        assert hide(original) == hide(copy)
-    assert restarted.store.profile(keyed["id"])["private_key_data"]
+        for before, after in zip(original.pop("accounts"), copy.pop("accounts"), strict=True):
+            for name in backup.SECRET_FIELDS:
+                assert old.store.decrypt(before.pop(name)) == restarted.store.decrypt(after.pop(name))
+            assert before == after and before["unchecked"], "still not checked"
+        assert original == copy
+    assert restarted.store.decrypt(restarted.store.profile(keyed["id"])["accounts"][0]["private_key_data"]).strip() == key.strip()
     assert restarted.store.agent_for_token(token)["name"] == "Claude"  # agents need no new setup
     assert len(restarted.agents.active_authorizations()) == 1
     assert restarted.store.read("known-hosts.json", {}) == {"[10.0.0.1]:22": "SHA256:abc"}
-    assert restarted.store.read("unchecked-logins.json", {}) == {"[10.0.0.1]:22": "SHA256:abc"}, "still not checked"
     assert restarted.store.decrypt(restarted.reviewer.settings()["api_key"]) == "sk-secret"
     assert restarted.ntfy.settings()["token"] == "ntfy-secret"
     assert restarted.audit.retention_days == 90 and restarted.audit.problems == []

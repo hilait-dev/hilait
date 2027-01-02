@@ -23,6 +23,10 @@ class KeyPassphraseNeeded(ValueError):
     """The key is encrypted and no passphrase was supplied."""
 
 
+class KeyPassphraseWrong(ValueError):
+    """The supplied passphrase does not open the key."""
+
+
 def _parse(text: str, passphrase: str | None):
     if not isinstance(text, str) or not text.strip():
         raise ValueError("Choose a private key file to upload.")
@@ -51,7 +55,7 @@ def _parse(text: str, passphrase: str | None):
         raise ValueError("This key type is not supported. Use an RSA, ECDSA or Ed25519 key.") from exc
     except ValueError as exc:
         if password is not None:
-            raise ValueError("The passphrase does not unlock this private key.") from exc
+            raise KeyPassphraseWrong("The passphrase does not unlock this private key.") from exc
         raise ValueError("That file is not a readable SSH private key.") from exc
 
 
@@ -73,22 +77,7 @@ def load_private_key(text: str, passphrase: str | None = None) -> paramiko.PKey:
     return _load(text, passphrase)[0]
 
 
-def generate_keypair(comment: str) -> tuple[str, dict]:
-    """Create an Ed25519 key for a connection: returns the private key (OpenSSH format) and its public facts."""
-    key = ed25519.Ed25519PrivateKey.generate()
-    private = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
-                                serialization.NoEncryption()).decode()
-    safe = "".join(ch if ch.isalnum() or ch in "._-" else "-" for ch in comment)[:60].strip("-") or "connection"
-    public = key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode()
-    paramiko_key = _load(private, None)[0]
-    return private, {"type": paramiko_key.get_name(), "fingerprint": paramiko_key.fingerprint, "encrypted": False,
-                     "generated": True, "public": f"{public} hilait-{safe}"}
-
-
 def describe_private_key(text: str, passphrase: str | None = None) -> dict:
-    """Validate an upload and return non-secret facts shown in the UI (type, SHA-256 fingerprint)."""
-    try:
-        key, encrypted = _load(text, passphrase)
-    except KeyPassphraseNeeded:
-        return {"type": None, "fingerprint": None, "encrypted": True}
+    """Check a key and return the facts that are not secret."""
+    key, encrypted = _load(text, passphrase)
     return {"type": key.get_name(), "fingerprint": key.fingerprint, "encrypted": encrypted}

@@ -32,15 +32,6 @@ def test_responsive_shell_and_bundled_fonts():
     assert "--line-strong" in theme and "font-size: 16px" in css  # control contrast; no iOS focus zoom
 
 
-def test_connection_form_hides_unix_only_fields_for_windows():
-    from pathlib import Path
-    app = (Path(__file__).parents[1] / "src/hilait/static/app.js").read_text(encoding="utf-8")
-    assert "$('#single-sudo').classList.toggle('hidden',windows)" in app
-    assert 'id="account-setup"' not in app
-    assert "p.platform==='windows'||a.id==='normal'" in app
-    assert "form.platform.onchange=updatePlatform" in app
-
-
 def test_passkey_link_has_a_qr_code_drawn_in_the_browser():
     app = (STATIC / "app.js").read_text(encoding="utf-8")
     html = (STATIC / "index.html").read_text(encoding="utf-8")

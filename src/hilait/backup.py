@@ -26,6 +26,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from . import __version__
+from .accounts import mark_unchecked, modern, validate
 from .saved_secrets import FILE as SECRETS_FILE, Secrets
 from .storage import SECRET_FIELDS, Audit, Store, utc_now
 
@@ -33,8 +34,7 @@ MAGIC = b"HILAIT-BACKUP-1\n"
 MIN_PASSPHRASE = 20
 MAX_FILE = 256 * 1024 * 1024
 MAX_CONTENT = 2 * 1024 * 1024 * 1024
-BACKED_UP = ("connection-groups.json", "known-hosts.json", "unchecked-logins.json", "authorizations.json", "ntfy.enc",
-             "passkey-settings.enc")
+BACKED_UP = ("connection-groups.json", "known-hosts.json", "authorizations.json", "ntfy.enc", "passkey-settings.enc")
 # Restored when an older backup has them.
 PLAIN_FILES = ("review-revocations.json",)
 SECURE_FILES = BACKED_UP + ("reviews.enc", "review-alerts.enc", "push-review-alerts.enc")
@@ -85,11 +85,11 @@ def _swap(item: dict, names: tuple[str, ...], change) -> dict:
 
 
 def _connection(item, transform):
-    result = _swap(item, SECRET_FIELDS, transform)
+    """A machine with its secrets decrypted or encrypted. Older backups keep them outside the accounts."""
+    names = tuple(prefix + name for prefix in ("", "elevated_") for name in SECRET_FIELDS)
+    result = _swap(item, names, transform)
     if "accounts" in item:
-        from .accounts import account, validate
         validate(item["accounts"])
-        account(item)
         result["accounts"] = [_swap(row, SECRET_FIELDS, transform) for row in item["accounts"]]
     return result
 
@@ -100,8 +100,8 @@ def create(store: Store, audit: Audit, passphrase: str, saved_secrets: Secrets) 
     review = store.read("review-settings.json", {})
     values = saved_secrets.export()
     content = {
-        # Hilait 1.0 would leave the secrets out without a word, so it must refuse such a file.
-        "format": 3 if any("accounts" in p for p in store.profiles()) else 2 if values else 1, "secrets": values, "version": __version__, "created_utc": utc_now(),
+        # An older Hilait could not read these machines, so it must refuse such a file.
+        "format": 4, "secrets": values, "version": __version__, "created_utc": utc_now(),
         "connections": [_connection(item, store.decrypt) for item in store.profiles()],
         "agents": [_swap(item, ("token",), store.decrypt) for item in store.agents()],
         "review": _swap(review, ("api_key",), store.decrypt),
@@ -124,7 +124,7 @@ def restore(store: Store, audit: Audit, blob: bytes, passphrase: str, saved_secr
     if not is_fresh(store):
         raise ValueError("A backup can be restored only on a new installation, before any connection, agent or secret is added.")
     content = unseal(blob, passphrase)
-    if content.get("format") not in (1, 2, 3):
+    if content.get("format") not in (1, 2, 3, 4):
         raise ValueError("This backup was made by a newer Hilait. Update Hilait first.")
     # Read everything before writing anything, so an unusable file changes nothing.
     try:
@@ -136,6 +136,8 @@ def restore(store: Store, audit: Audit, blob: bytes, passphrase: str, saved_secr
         plain = {name: content["plain"].get(name) for name in PLAIN_FILES}
         secure = {name: content["secure"].get(name) for name in SECURE_FILES}
         push, activity, retention = content["push"], content["activity"], Audit._retention(content["retention_days"])
+        connections = [modern(item, store, agents) for item in connections]
+        mark_unchecked(connections, content["secure"].get("known-hosts.json") or {}, content["secure"].get("unchecked-logins.json") or {})
         names = [item["id"] + item["name"] + item["host"] for item in connections] + [item["token_hash"] for item in agents]
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("The backup file is incomplete.") from exc

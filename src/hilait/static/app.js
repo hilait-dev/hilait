@@ -25,8 +25,8 @@
   function status(message) { $('#status').textContent = message; }
   let toastTimer;
   function toast(message, bad = false) { const box = $('#toast'); clearTimeout(toastTimer); box.textContent = ''; write(box, [].concat(message)); box.classList.remove('hidden'); box.classList.toggle('error-toast', bad); box.setAttribute('role', bad ? 'alert' : 'status'); toastTimer = setTimeout(() => box.classList.add('hidden'), 4800); }
-  async function api(path, method = 'GET', body, stops = false) {
-    const call = (path, method, body) => rawApi(path, method, body, stops);
+  async function api(path, method = 'GET', body, stops = false, signal) {
+    const call = (path, method, body) => rawApi(path, method, body, stops, signal);
     try {
       return await call(path, method, await window.HilaitPasskey.attach(path, method, body, call));
     } catch (error) {
@@ -38,19 +38,19 @@
     }
   }
   /** `stops` marks what takes access away: it never waits for the live channel, and not longer than 10 seconds for an answer. */
-  async function rawApi(path, method = 'GET', body, stops = false) {
+  async function rawApi(path, method = 'GET', body, stops = false, signal) {
     const headers = {...(token ? {'Authorization': 'Bearer ' + token} : {}), ...(body === undefined ? {} : {'Content-Type': 'application/json'})};
     const offlineError = () => Object.assign(new Error('No connection to Hilait. Trying again…'), {offline: true});
     if (method !== 'GET' && offline && !stops) throw offlineError();
     let response, data;
     try {
       response = await fetch(path, {method, headers, body: body === undefined ? undefined : JSON.stringify(body), keepalive: path === '/api/auth/logout' /* the page is left; for others, giving up after 10 seconds must be final */,
-        signal: stops || ['/api/state', '/api/agent-setup-messages'].includes(path) ? AbortSignal.timeout(10000) : undefined});
+        signal: stops || ['/api/state', '/api/agent-setup-messages'].includes(path) ? AbortSignal.timeout(10000) : signal});
       let foreign = stops && response.status >= 502;
       data = await response.json().catch(error => { if (error.name !== 'SyntaxError') throw error; foreign ||= stops || response.ok; return {}; });
       if (path === '/api/state' && response.ok && !Array.isArray(data?.grants)) foreign = true;
       if (foreign) throw new Error('Something between this page and Hilait answered, such as the sign-in page of a proxy.');
-    } catch { askHilait(); throw offlineError(); }
+    } catch { if (!signal?.aborted) askHilait(); throw offlineError(); }
     if (!response.ok) { const error = new Error(data.error || data.detail?.message || data.detail || `Request failed (${response.status})`); error.details = data; error.status = response.status; throw error; }
     return data;
   }
@@ -58,7 +58,7 @@
   let drawn = '';
   async function refresh(onlyNews = false) { state = await api('/api/state'); if (onlyNews && JSON.stringify(state) === drawn) return; if (selectedProfile && !state.profiles.some(p => p.id === selectedProfile)) selectedProfile = null; if (selectedSession && !selectedConnection() && !(watched() && terminal?.sessionId === selectedSession)) selectedSession = null; render(); }
   let failedStatus = '';
-  async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { if (error.details?.fingerprint) { showHostKey(error.details, task); return; } toast(error.message, true); status(error.message); failedStatus = error.message; } }
+  async function action(task, afterRefresh) { try { const result = await task(); if (failedStatus && $('#status').textContent === failedStatus) status('Ready'); failedStatus = ''; await refresh(); await afterRefresh?.(result); } catch (error) { toast(error.message, true); status(error.message); failedStatus = error.message; } }
   // ---- Taking access away. These buttons stay on without the live channel, and a press without an answer says so. ----
   const stop = (path, method = 'POST', body = method === 'POST' ? {} : undefined) => api(path, method, body, true);
   const {write, name, target} = window.HilaitRequests;
@@ -196,14 +196,15 @@
     const key = JSON.stringify(rows.map(grant => [grant.access, grant.state, agentProblem(grant), grant.session === selectedSession]));
     if (list.dataset.drawn === key) return;
     list.dataset.drawn = key; list.replaceChildren();
-    for (const grant of rows) {
-      const session = state.sessions.find(item => item.id === grant.session), row = document.createElement('div'), about = document.createElement('div'), problem = document.createElement('p');
-      row.className = 'working-agent' + (grant.session === selectedSession ? ' selected' : '');
-      write(about.appendChild(document.createElement('strong')), [name(grant.agent), ' on ', name(grant.connection)]);
-      write(about.appendChild(document.createElement('small')), grant.state === 'Paused' ? ['Paused'] : [name(grant.account), ` · since ${sessionTime(session)}`]);
-      problem.className = 'form-error'; problem.setAttribute('role', 'alert'); write(problem, agentProblem(grant) || []);
-      row.append(about, agentButton('Watch', () => openSession(session)), stopFor(grant), problem); list.append(row);
-    }
+    list.append(...rows.map(workingRow));
+  }
+  function workingRow(grant) {
+    const session = state.sessions.find(item => item.id === grant.session), row = document.createElement('div'), about = document.createElement('div'), problem = document.createElement('p');
+    row.className = 'working-agent' + (grant.session === selectedSession ? ' selected' : '');
+    write(about.appendChild(document.createElement('strong')), [name(grant.agent), ' on ', name(grant.connection)]);
+    write(about.appendChild(document.createElement('small')), grant.state === 'Paused' ? ['Paused'] : [name(grant.account), ` · since ${sessionTime(session)}`]);
+    problem.className = 'form-error'; problem.setAttribute('role', 'alert'); write(problem, agentProblem(grant) || []);
+    row.append(about, agentButton('Watch', () => openSession(session)), stopFor(grant), problem); return row;
   }
   /** What Hilait did for the agent beside the terminal, drawn into it. Nothing in `item` can send a control character. */
   const DONE = {list: 'Listed', stat: 'Looked at', read: 'Read', write: 'Wrote', mkdir: 'Created', symlink: 'Created the link', rename: 'Renamed', delete: 'Deleted', chmod: 'Changed the permissions of', copy: 'Copied'};
@@ -240,8 +241,8 @@
   const sessionsFor = profileId => state.sessions.filter(s => s.profile === profileId).sort((a, b) => b.createdUtc.localeCompare(a.createdUtc));
   const sessionTime = session => new Date(session.createdUtc).toLocaleTimeString([], {hour:'numeric', minute:'2-digit'});
   // "Your session · 3fa2c1": the short id matches the terminal title, so two sessions on one machine differ.
-  const sessionLabel = session => `${session.owner === 'You' ? 'Your session' : session.owner}${state.profiles.find(p => p.id === session.profile)?.accounts.length > 1 ? ` · ${(session.account || tierLabel(session.privilege))}` : ''} · ${session.id.slice(0, 6)}`;
-  function openSession(session) { selectedProfile = session.profile; selectedSession = session.id; closeModal(); render(); }
+  const sessionLabel = session => `${session.owner === 'You' ? 'Your session' : session.owner}${state.profiles.find(p => p.id === session.profile)?.accounts.length > 1 ? ` · ${session.account}` : ''} · ${session.id.slice(0, 6)}`;
+  function openSession(session) { page = null; selectedProfile = session.profile; selectedSession = session.id; closeModal(); render(); }
   function selectedMachine() { return state?.profiles.find(p => p.id === selectedProfile); }
   function selectedConnection() { return state?.sessions.find(s => s.id === selectedSession); }
   function menu(items, x, y) { contextMenu?.remove(); contextMenu = document.createElement('div'); contextMenu.className = 'context-menu'; contextMenu.style.left = Math.min(x, innerWidth - 220) + 'px'; contextMenu.style.top = Math.min(y, innerHeight - 230) + 'px'; for (const [label, callback] of items) { const button = document.createElement('button'); button.textContent = label; button.onclick = () => { contextMenu.remove(); contextMenu = null; callback(); }; contextMenu.appendChild(button); } document.body.appendChild(contextMenu); }
@@ -253,7 +254,7 @@
   function pressBegins(event) { clearTimeout(pressed?.timer); pressed = {pointer: event.pointerId, waiting: pressed?.waiting, timer: setTimeout(pressEnds, 10000)}; }
   function pressReleased(event) { if (pressed && pressed.pointer === event.pointerId) { clearTimeout(pressed.timer); pressed.timer = setTimeout(pressEnds, 500); } }
   function pressEnds() { if (!pressed) return; const {timer, waiting} = pressed; clearTimeout(timer); pressed = null; if (waiting) render(); }
-  const agentPress = event => event.target.closest?.('#watch button, #working button');
+  const agentPress = event => event.target.closest?.('#watch button, #working button, #machine-page button');
   document.addEventListener('pointerdown', event => { if (agentPress(event)) pressBegins(event); });
   document.addEventListener('keydown', event => { if (event.key === ' ' && !event.repeat && agentPress(event)) pressBegins(event); });
   for (const end of ['pointerup', 'pointercancel', 'keyup']) document.addEventListener(end, pressReleased);
@@ -263,11 +264,13 @@
     if (pressed) { pressed.waiting = true; return; }
     drawn = JSON.stringify(state);
     seeStops(); seeUnseen();
+    const onPage = renderPage();
     renderMachines(); renderWorking(); renderOpenSessions(); renderSessions(); renderSelected();
-    $('#workspace').dataset.view = selectedConnection() || watched() ? 'session' : state.profiles.length ? 'list' : 'welcome';
+    $('#workspace').dataset.view = onPage || selectedConnection() || watched() ? 'session' : state.profiles.length ? 'list' : 'welcome';
     renderWaiting();
     const hasProfiles = state.profiles.length > 0;
-    $('#welcome-title').textContent = hasProfiles ? (touch() ? 'Tap a machine to connect' : 'Double-click a machine to connect') : 'Add a connection';
+    $('#welcome-title').textContent = hasProfiles ? 'Choose a machine' : 'Add your first machine';
+    $('#find-machine').classList.toggle('hidden', state.profiles.length <= 10);
     $('#welcome-copy').classList.toggle('hidden', hasProfiles);
     $('#welcome-new').classList.toggle('hidden', hasProfiles);
     $('#welcome-restore').classList.toggle('hidden', !state.canRestore);
@@ -345,14 +348,13 @@
     $('#input-dialog-form').elements.group.value = groupOf(profile);
   }
   function machineRow(profile, list) {
-      const row = document.createElement('div'); row.className = 'machine' + (selectedProfile === profile.id ? ' selected' : ''); row.draggable = true; row.dataset.id = profile.id; row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label',`Connection ${profile.name}`);
+      const row = document.createElement('div'); row.className = 'machine' + (selectedProfile === profile.id ? ' selected' : ''); row.draggable = true; row.dataset.id = profile.id; row.tabIndex = 0; row.setAttribute('role','button'); row.setAttribute('aria-label', profile.name);
       const open = sessionsFor(profile.id).length;
-      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}${open ? `<span class="session-count" title="${open} open session${open === 1 ? '' : 's'}">${open}</span>` : ''}</strong><small>${profile.accounts.length===1?escaped(profile.accounts[0].username)+'@':''}${escaped(profile.host)}:${profile.port}${profile.accounts.length>1?' · '+profile.accounts.length+' accounts':''}</small>${machineProblem(profile) ? `<small class="machine-problem">${machineProblem(profile)}</small>` : ''}`;
-      // Touch: a machine with no session connects; one with sessions opens a sheet to pick a session or start a new one.
-      row.onclick = () => { if (profile.check !== 'ready' && !open) { machineSheet(profile); return; } if (touch()) { if (open) machineSheet(profile); else connect(profile.id); return; } selectedProfile = profile.id; selectedSession = state.sessions.filter(s => s.profile === profile.id).at(-1)?.id || null; list.querySelectorAll('.machine').forEach(item => item.classList.toggle('selected', item === row)); renderSessions(); renderSelected(); };
-      row.ondblclick = () => { if (profile.check === 'ready') connect(profile.id); };
-      row.onkeydown = event => { if (event.key === 'Enter') { event.preventDefault(); const existing=state.sessions.filter(item=>item.profile===profile.id).at(-1); if (existing) { selectedProfile=profile.id; selectedSession=existing.id; render(); } else if (profile.check !== 'ready') machineSheet(profile); else connect(profile.id); } else if (event.key === ' ') { event.preventDefault(); row.click(); } };
-      row.oncontextmenu = event => { event.preventDefault(); selectedProfile = profile.id; render(); menu([...(state.sessions.some(item=>item.profile===profile.id) ? [endItem(state.sessions.filter(item=>item.profile===profile.id).at(-1)), ["New session", () => connect(profile.id)]] : [["Connect", () => connect(profile.id)]]), ["Open in Files", () => { const found = state.sessions.find(s => s.profile === profile.id && !s.grant); if (found) { selectedSession = found.id; render(); showFiles(); } else connect(profile.id); }], ["Edit connection", () => profileDialog(profile)], ...(state.groups.length ? [["Move to group", () => moveDialog(profile)]] : []), ["Delete connection", () => deleteProfile(profile)]], event.clientX, event.clientY); };
+      const names = profile.accounts.map(a => a.username), [who, caution] = mayAsk([...new Set(profile.accounts.flatMap(a => a.allowed_agent_ids))]), problem = machineProblem(profile);
+      row.innerHTML = `<strong>${open ? '<i class="connected-dot"></i>' : ''}${escaped(profile.name)}</strong><small>${escaped(shownAddress(profile))} · ${names.length > 2 ? `${names.length} accounts` : `account${names.length > 1 ? 's' : ''} ${escaped(names.join(' and '))}`}</small><small class="${problem || caution ? 'machine-problem' : ''}">${escaped(problem || who)}</small>`;
+      row.onclick = () => openPage({machine: profile.id});
+      row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); row.click(); } };
+      row.oncontextmenu = event => { event.preventDefault(); const last = state.sessions.filter(item => item.profile === profile.id).at(-1); menu([...(last ? [endItem(last)] : []), ...profile.accounts.map(a => [`New session as ${a.username}`, () => connect(profile, a.id)]), ...(state.groups.length ? [['Move to group', () => moveDialog(profile)]] : [])], event.clientX, event.clientY); };
       row.ondragstart = event => { draggedMachine = profile; event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', profile.id); dragPlaceholder = document.createElement('div'); dragPlaceholder.className = 'machine-placeholder'; dragPlaceholder.textContent = profile.name; requestAnimationFrame(() => { row.classList.add('dragging'); row.after(dragPlaceholder); if (state.groups.length && !list.querySelector('.group-heading[data-group=""]')) list.appendChild(groupHeading({id: '', name: 'No group'}, [], false, '')); }); };
       row.ondragover = event => { if (!draggedMachine || draggedMachine.id === profile.id) return; event.preventDefault(); const before = event.clientY < row.getBoundingClientRect().top + row.offsetHeight / 2; row.parentNode.insertBefore(dragPlaceholder, before ? row : row.nextSibling); };
       row.ondragend = () => { draggedMachine = null; dragPlaceholder?.remove(); dragPlaceholder = null; row.classList.remove('dragging'); renderMachines(); };
@@ -370,42 +372,255 @@
     const list = $('#open-session-list'); list.innerHTML = '';
     for (const session of sessions) list.appendChild(sessionRow(session, true));
   }
-  const machineProblem = profile => ({unchecked: 'Not checked yet. Agents cannot use it until you check the login.', changed: 'Identity changed. Agents cannot use it until you check it.'})[profile.check] || '';
-  function machineSheet(profile, account = profile.default_account, error = '') {
-    const sessions = sessionsFor(profile.id), unchecked = profile.check !== 'ready';
-    const key = authMethod(profile.accounts.find(a => a.id === account) || profile, false) === 'key';
-    const why = profile.check === 'changed' ? `${profile.name} does not identify itself as before. If you reinstalled it, this is normal. If not, somebody else may be answering at its address. Press Check now in both cases: it compares the fingerprint first. If it is a new one, your ${key ? 'key is not used' : 'password is not sent'} before you say yes.`
-      : unchecked && error ? 'Agents cannot use it until the login works.' : machineProblem(profile);
-    openModal(head(profile.name, sessions.length ? `${sessions.length} open session${sessions.length === 1 ? '' : 's'}` : '') + `${why ? `<p class="machine-problem">${escaped(why)}</p>` : ''}<div id="sheet-sessions" class="list sheet-sessions"></div><p id="sheet-error" class="form-error${error ? '' : ' hidden'}" role="alert">${escaped(error)}</p><div class="actions"><button type="button" id="sheet-edit">Edit connection</button><button type="button" class="${unchecked ? '' : 'primary'}" id="sheet-new">New session</button>${unchecked ? '<button type="button" class="primary" id="sheet-check">Check now</button>' : ''}</div>`, true);
-    const list = $('#sheet-sessions');
-    for (const session of sessions) list.appendChild(sessionRow(session, false));
-    $('#sheet-new').onclick = () => { closeModal(); connect(profile.id); };
-    $('#sheet-edit').onclick = () => { closeModal(); profileDialog(profile); };
-    if (unchecked) $('#sheet-check').onclick = () => checkMachine(profile, account);
+  // ---- Pages: one machine, and the forms for a machine, an account and an address ----
+  // `page` is {machine, ...} or {form}. A form stays in the page, hidden, until it is saved: going back loses nothing.
+  let page = null;
+  const forms = new Map();
+  const shownAddress = ({host, port}) => port === 22 ? host : host.includes(':') ? `[${host}]:${port}` : `${host}:${port}`;
+  const agentNames = ids => state.agents.filter(agent => agent.active && ids.includes(agent.id)).map(agent => agent.name);
+  const both = names => names.length > 2 ? `${names.length} agents` : names.join(' and ');
+  const clock = value => new Date(value).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'});
+  const unchecked = profile => profile.accounts.some(account => account.unchecked) || profile.check === 'unchecked';
+  const NOT_CHECKED = 'Not checked yet. Agents cannot use it until you check the login.';
+  const machineProblem = profile => ({unchecked: NOT_CHECKED, changed: 'Identity changed. Agents cannot use it until you check it.'})[profile.check] || '';
+  const make = (tag, cls = '', parts = []) => { const el = document.createElement(tag); el.className = cls; write(el, [].concat(parts)); return el; };
+  const press = (label, go, cls = '', stops = false) => { const button = make('button', cls, label); button.type = 'button'; button.onclick = go; if (stops) button.dataset.stops = ''; return button; };
+  const backTo = (label, go) => { const button = press('', go, 'page-back'); write(button, ['‹ ', label]); button.setAttribute('aria-label', label); return button; };
+  function openPage(next) { if (pressed) { clearTimeout(pressed.timer); pressed = null; } page = next; selectedSession = null; if (next?.machine) selectedProfile = next.machine; closeModal(); render(); $('#page').scrollTop = 0; if (next) ($('#page > :not(.hidden) [aria-invalid="true"]') || $('#page > :not(.hidden) h1'))?.focus({preventScroll: true}); }
+  function heading(text) { const title = make('h1', '', text); title.tabIndex = -1; return title; }
+
+  function renderPage() {
+    for (const [key, form] of forms) if (form.machine && !state.profiles.some(p => p.id === form.machine && (!form.account || p.accounts.some(a => a.id === form.account)))) { form.remove(); forms.delete(key); }
+    if (page?.machine && !state.profiles.some(p => p.id === page.machine) || page?.form && !forms.has(page.form)) page = null;
+    const shown = page && !selectedSession;
+    $('#page').classList.toggle('hidden', !shown);
+    for (const [key, form] of forms) { form.classList.toggle('hidden', page?.form !== key); showAgents(form); }
+    $('#machine-page').classList.toggle('hidden', !page?.machine);
+    if (shown && page.machine) renderMachine(state.profiles.find(p => p.id === page.machine));
+    return Boolean(shown);
   }
-  /** Why the check failed, for the owner only. What agents are told has no address and no username. */
-  function checkProblem(profile, account, error) {
-    const login = profile.accounts.find(a => a.id === account) || profile, host = profile.host;
-    return ({
-      login: authMethod(login, false) === 'key' ? `${profile.name} refused this key for ${login.username}. Check the username, and that the key is allowed there.` : `${profile.name} refused this username and password. Check both, then try again.`,
-      no_answer: `${host} did not answer. Check the address and that the machine is on.`,
-      refused: `${host} is on, but does not accept SSH here. Check that SSH is running. If it uses another port, add it, such as ${host.includes(':') ? `[${host}]` : host}:2222.`,
-      not_ssh: `Something else than SSH answered at ${host}. Check the port.`,
-      unknown_name: 'There is no machine with this address. Check the spelling.',
-      key_file: `Hilait cannot read the private key file of ${profile.name} on its own server. Press Edit connection and enter the key again.`,
-    })[error.details?.reason] || error.message;
+  function card(title, lines, button) {
+    const box = make('div', 'card'), about = make('div'); about.append(make('strong', '', title));
+    for (const [text, cls = ''] of lines) about.append(make('small', cls, text));
+    box.append(about, ...[].concat(button || [])); return box;
   }
-  /** Compare the fingerprint and try the saved login. Only then can agents ask for this machine. */
-  async function checkMachine(profile, account) {
-    const button = $('#sheet-check'); if (button) { button.disabled = true; button.textContent = 'Checking…'; }
-    try {
-      await api(`/api/profiles/${encodeURIComponent(profile.id)}/check`, 'POST', {account});
-      closeModal(); await refresh(); toast(`Checked today at ${new Date().toLocaleTimeString([], {hour:'numeric', minute:'2-digit'})}`);
-    } catch (error) {
-      if (error.details?.fingerprint) { showHostKey(error.details, () => checkMachine(profile, account), profile, account); return; }
-      await refresh().catch(() => {});
-      const now = state.profiles.find(p => p.id === profile.id); if (now) machineSheet(now, account, checkProblem(now, account, error));
+  const mayAsk = ids => { const names = agentNames(ids); return names.length ? [`${both(names)} may ask`] : ['No agent may use it', 'caution-text']; };
+  function renderMachine(profile) {
+    const box = $('#machine-page'), busy = grant => grant.profile === profile.id && working(grant) && state.sessions.some(item => item.id === grant.session);
+    const standing = state.authorizations.filter(item => item.profile_id === profile.id), key = JSON.stringify([profile, page, standing, state.agents.map(a => [a.id, a.name, a.active]), state.grants.filter(busy).map(grant => [grant.access, grant.state, agentProblem(grant)])]);
+    if (box.dataset.drawn === key) return;  // drawing it again would take the focus away
+    box.dataset.drawn = key; box.replaceChildren(backTo('Machines', () => openPage(null)));
+    if (page.ask) { box.append(heading(profile.name), fingerprintQuestion(page.ask, profile.accounts.every(a => a.auth_method === 'key'), () => openPage({machine: profile.id}), () => checkMachine(profile, page.ask.fingerprint))); return; }
+    const top = make('div', 'page-top'); top.append(heading(profile.name), press('Rename', () => renameDialog(profile))); box.append(top);
+    if (page.saved) { const note = make('p', 'page-note', page.saved); note.setAttribute('role', 'status'); box.append(note); }
+    const rows = state.grants.filter(busy);
+    if (rows.length) box.append(make('h2', '', 'Working now'), ...rows.map(workingRow));
+    box.append(make('h2', '', 'Accounts'));
+    for (const account of profile.accounts) {
+      const free = standing.filter(item => (item.privilege || 'legacy') === account.id).map(item => [`${state.agents.find(a => a.id === item.agent_id)?.name} may use it without asking, until ${item.permanent ? 'you revoke it' : clock(item.expires_utc)}`]);
+      box.append(card(account.username, [mayAsk(account.allowed_agent_ids), window.HilaitRequests.sudoLine(account.sudo_line, profile.name),
+        ...(account.unchecked && profile.check !== 'unchecked' ? [[NOT_CHECKED, 'caution-text']] : []), ...free], press('Change', () => accountForm(profile, account))));
     }
+    const add = make('div', 'page-actions'); add.append(press('Add an account', () => accountForm(profile))); box.append(add, make('h2', '', 'Address'));
+    const last = profile.accounts.map(a => a.checked_utc).filter(Boolean).sort().at(-1), today = last && new Date(last).toDateString() === new Date().toDateString();
+    const how = profile.check === 'changed' ? [`${profile.name} does not identify itself as before. If you reinstalled it, this is normal. If not, somebody else may be answering at its address. Press Check now in both cases: it compares the fingerprint first. If it is a new one, your ${profile.accounts.every(a => a.auth_method === 'key') ? 'key is not used' : 'password is not sent'} before you say yes.`, 'caution-text']
+      : profile.check === 'unchecked' ? [page.problem ? 'Agents cannot use it until the login works.' : NOT_CHECKED, 'caution-text'] : [last ? `Checked ${today ? 'today' : new Date(last).toLocaleDateString()} at ${clock(last)}` : 'Checked'];
+    const buttons = [press('Change', () => addressForm(profile))];
+    if (unchecked(profile) || profile.check === 'changed') { const check = press(page.checking ? 'Checking…' : 'Check now', () => checkMachine(profile), 'primary'); check.disabled = Boolean(page.checking); buttons.unshift(check); }
+    const address = card(shownAddress(profile), [how], buttons); box.append(address); address.classList.toggle('long', profile.check === 'changed');
+    if (page.problem) { const problem = make('p', 'form-error', page.problem); problem.setAttribute('role', 'alert'); address.append(problem); }
+    box.append(press(`Remove ${profile.name}`, () => removeMachine(profile), 'danger page-remove', true));
+  }
+  const renameDialog = profile => inputDialog(`Rename ${profile.name}`, [{label: 'Name', name: 'name', value: profile.name, extra: 'required maxlength="60"'}], 'Save', data => api(`/api/profiles/${profile.id}/name`, 'POST', data));
+  const removeMachine = profile => stopDialog(`Remove ${profile.name}?`, 'Its accounts and passwords are deleted from Hilait, and agents that use it are stopped. Nothing changes on ' + profile.name + '. The log stays.', `Remove ${profile.name}`,
+    {path: `/api/profiles/${profile.id}`, method: 'DELETE', gone: () => !state.profiles.some(item => item.id === profile.id)}, () => openPage(null));
+
+  /** What went wrong, as [box, text]. Only the owner sees it: what agents are told has no address and no username. */
+  function loginProblem(error, {host, name, username, key}) {
+    const {reason, field, code} = error.details || {};
+    if (field) return [field, error.message];
+    return ({
+      login: key ? ['private_key', `${name} refused this key for ${username}. Check the username, and that the key is allowed there.`] : ['secret', `${name} refused this username and password. Check both, then try again.`],
+      no_answer: ['address', `${host} did not answer. Check the address and that the machine is on. Or save it now, and check it later.`],
+      refused: ['address', `${host} is on, but does not accept SSH here. Check that SSH is running. If it uses another port, add it, such as ${host.includes(':') ? `[${host}]` : host}:2222.`],
+      not_ssh: ['address', `Something else than SSH answered at ${host}. Check the port.`],
+      unknown_name: ['address', 'There is no machine with this address. Check the spelling.'],
+    })[reason] || [code === 'login' ? (key ? 'private_key' : 'secret') : '', error.message];
+  }
+  /** Compare the fingerprint and try the saved logins. Only then can agents ask for this machine. */
+  async function checkMachine(profile, fingerprint) {
+    const mine = page = {machine: profile.id, checking: true}; render();
+    const show = next => { if (page === mine) openPage({machine: profile.id, ...next}); };
+    try { await api(`/api/profiles/${profile.id}/check`, 'POST', fingerprint ? {fingerprint} : {}); await refresh(); show({}); }
+    catch (error) {
+      if (error.details?.fingerprint) { show({ask: error.details}); return; }
+      await refresh().catch(() => {});
+      const now = state.profiles.find(p => p.id === profile.id), account = now?.accounts.find(a => a.unchecked) || now?.accounts[0];
+      if (!now) return;
+      if (error.details?.field === 'sudo_secret') { const form = accountForm(now, now.accounts.find(a => a.id === error.details.account)); form.sudoBox = true; form.refresh(); fail(form, 'sudo_secret', error.message); return; }
+      show({problem: loginProblem(error, {host: now.host, name: now.name, username: account.username, key: account.auth_method === 'key'})[1].replace(' Or save it now, and check it later.', '')});
+    }
+  }
+  /** The one question about a fingerprint. Approving a request never asks it. */
+  function fingerprintQuestion(details, key, no, yes) {
+    const box = make('section', 'ask'), host = details.host.replace(/^\[(.*)\]:22$/, '$1').replace(/^\[([^\]:]*)\]/, '$1');
+    const title = heading('Is this your machine?'); box.append(title);
+    box.append(make('p', '', `${host} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}`), make('div', 'code', details.fingerprint));
+    if (details.previous) box.append(make('p', '', 'The fingerprint before, which is different:'), make('div', 'code', details.previous));
+    box.append(make('p', '', 'To compare, run this on the machine itself:'), make('div', 'code', `ssh-keygen -lf /etc/ssh/ssh_host_${details.key_type}_key.pub`), make('p', '', 'Press Yes only if it shows the fingerprint at the top. If it shows another one, press No.'));
+    const actions = make('div', 'page-actions end'); actions.append(press('No, cancel', no), press('Yes, it is my machine', yes, 'primary')); box.append(actions);
+    return box;
+  }
+
+  const input = (label, name, type = 'text', extra = '') => `<label class="page-field">${label}<input name="${name}" type="${type}" autocomplete="${type === 'password' ? 'new-password' : 'off'}" autocapitalize="off" spellcheck="false" ${extra}></label>`;
+  /** A form as a page. `parts` are its boxes, `send` is where it goes, and `saved` goes on after it. */
+  function openForm(key, {title, back, parts, send, about, done, machine, account, prepare}) {
+    let form = forms.get(key);
+    if (!form) {
+      form = make('form', 'page-form'); form.noValidate = true; Object.assign(form, {machine, account, about, send, done, back});
+      form.innerHTML = `<div class="page-fields">${parts}<p class="form-error" data-problem="" role="alert"></p><div class="page-actions end"><button type="button" class="hidden" data-unchecked>Save without checking</button><button type="button" class="hidden" data-cancel>Cancel</button><button type="submit" class="primary">Check and save</button></div></div>`;
+      form.prepend(backTo(back.label, () => { form.stop?.abort(); openPage(back.page); }), heading(title));
+      form.refresh = () => {}; $('#page').append(form); forms.set(key, form); prepare?.(form);
+      form.addEventListener('input', event => { if (event.target.name) clear(form, event.target.name); if (event.target.name === 'address') { form.confirmed = null; offerUnchecked(form, false); } form.refresh(); });
+      form.addEventListener('submit', event => { event.preventDefault(); checkAndSave(form); });
+      form.querySelector('[data-unchecked]').onclick = () => checkAndSave(form, {unchecked: true});
+      form.querySelector('[data-cancel]').onclick = () => form.stop?.abort();
+    }
+    openPage({form: key}); form.refresh();
+    return form;
+  }
+  function clear(form, field) { form.querySelectorAll(`[data-problem="${field}"]`).forEach(text => text.replaceChildren()); form.elements[field]?.removeAttribute?.('aria-invalid'); }
+  /** An error stands under its box, and nothing that was typed is lost. */
+  function fail(form, field, text, extra) {
+    const box = form.elements[field]; let place = form.querySelector(`[data-problem="${box ? field : ''}"]`);
+    if (!place) { place = make('p', 'form-error'); place.dataset.problem = field; place.id = `problem-${field}-${[...forms.values()].indexOf(form)}`; place.setAttribute('role', 'alert'); box.closest('.page-field').after(place); box.setAttribute('aria-describedby', place.id); }
+    write(place, text); if (extra) place.append(' ', extra);
+    if (box) { box.setAttribute('aria-invalid', 'true'); box.focus(); } else place.scrollIntoView({block: 'nearest'});
+  }
+  function offerUnchecked(form, offer) { form.querySelector('[data-unchecked]').classList.toggle('hidden', !offer); form.again = offer; form.querySelector('[type="submit"]').textContent = offer ? 'Check again' : 'Check and save'; }
+  async function checkAndSave(form, extra = {}) {
+    if (form.stop) return;
+    form.querySelectorAll('[data-problem]').forEach(text => clear(form, text.dataset.problem));
+    const body = {...form.values(), ...(form.confirmed ? {fingerprint: form.confirmed} : {}), ...extra}, about = form.about(), stop = form.stop = new AbortController();
+    const buttons = form.querySelectorAll('[type="submit"], [data-unchecked]'), submit = buttons[1], still = () => form.isConnected;
+    buttons.forEach(button => { button.disabled = true; }); submit.textContent = 'Checking…'; form.querySelector('[data-cancel]').classList.remove('hidden');
+    let result, problem;
+    try { result = await api(...form.send, body, false, stop.signal); } catch (error) { problem = error; }
+    form.stop = null; buttons.forEach(button => { button.disabled = false; }); form.querySelector('[data-cancel]').classList.add('hidden'); offerUnchecked(form, form.again);
+    if (result) {
+      const open = page?.form && forms.get(page.form) === form;
+      form.remove(); forms.forEach((item, key) => { if (item === form) forms.delete(key); });
+      await refresh().catch(() => {});
+      if (open) openPage({machine: result.profile.id, saved: form.done(result)}); else render();
+      return;
+    }
+    if (!still() || stop.signal.aborted) return;
+    if (problem.status === 401 || problem.status === 423) { await showSignIn(); return; }
+    const details = problem.details || {};
+    if (details.fingerprint) {
+      const fields = form.querySelector('.page-fields'), back = () => { ask.remove(); fields.classList.remove('hidden'); };
+      const ask = fingerprintQuestion(details, body.auth_method === 'key', back, () => { back(); form.confirmed = details.fingerprint; checkAndSave(form, extra); });
+      fields.classList.add('hidden'); form.querySelector('.ask')?.remove(); form.append(ask); ask.querySelector('h1').focus({preventScroll: true});
+      return;
+    }
+    if (problem.offline) { fail(form, '', `Hilait did not answer, so this may not have happened. Press ${submit.textContent} again.`); return; }
+    if (details.field === 'sudo_secret') { form.sudoBox = true; form.refresh(); }
+    if (details.field === 'passphrase') { form.locked = true; form.refresh(); }
+    const [field, text] = loginProblem(problem, {...about, username: body.username, key: body.auth_method === 'key'});
+    offerUnchecked(form, ['no_answer', 'refused', 'unknown_name'].includes(details.reason));
+    fail(form, field, text, details.machine && press('Open it', () => openPage({machine: details.machine}), 'link'));
+  }
+
+  /** The switches for the agents, also for those that were connected or removed while the form was open. */
+  function showAgents(form) {
+    const box = form.querySelector('.agents'); if (!box) return;
+    const agents = state.agents.filter(agent => agent.active), old = new Map([...box.querySelectorAll('input')].map(item => [item.value, item.checked]));
+    if (box.dataset.drawn !== JSON.stringify(agents.map(a => [a.id, a.name]))) {
+      box.dataset.drawn = JSON.stringify(agents.map(a => [a.id, a.name]));
+      box.replaceChildren(...agents.map(agent => { const row = make('label', 'toggle'), toggle = make('input'); toggle.type = 'checkbox'; toggle.value = agent.id; toggle.checked = old.get(agent.id) ?? form.chosen.includes(agent.id); row.append(make('span', '', visibleText(agent.name)), toggle); return row; }));
+      box.classList.toggle('hidden', !agents.length);
+    }
+    const note = form.querySelector('.no-agent'), none = !box.querySelector('input:checked');
+    note.classList.toggle('hidden', !none); note.classList.toggle('caution', agents.length > 0);
+    note.textContent = agents.length ? 'No agent can use this machine until you choose one.' : 'No agent is connected yet. You can choose one later.';
+  }
+  // An encrypted key says so itself, in the part that is not secret.
+  function keyIsLocked(text) {
+    if (!/OPENSSH/.test(text)) return /ENCRYPTED/.test(text);
+    try { return !atob(text.replace(/-----[^-]+-----|\s/g, '').slice(0, 64)).startsWith('openssh-key-v1\0\0\0\0\x04none'); } catch { return false; }
+  }
+  const KEEP = 'Leave empty to keep the saved one';
+  function loginParts(address) {
+    return `${address ? input('Address', 'address', 'text', 'placeholder="web-01.example.com or ssh deploy@web-01.example.com"') + '<p class="known-machine hidden" role="status"></p>' : ''}${input('Username', 'username')}
+      <div class="segments" role="group" aria-label="Login with"><button type="button" data-method="password">Password</button><button type="button" data-method="key">Key</button></div>
+      <div data-for="password">${input('Password', 'secret', 'password')}</div>
+      <div data-for="key"><label class="page-field">Private key<textarea name="private_key" class="masked" rows="3" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Paste the key, or choose its file"></textarea></label>
+        <div class="page-actions"><button type="button" data-choose>Choose file</button><input type="file" hidden></div>
+        <div class="key-passphrase hidden">${input('Passphrase of the key', 'passphrase', 'password')}</div></div>
+      <fieldset class="choices"><legend>Which agents may ask to use it?</legend><div class="agents switches"></div><p class="no-agent"></p></fieldset>
+      <div class="sudo"><div class="switches"><label class="toggle"><span>Agents may ask to use sudo</span><input type="checkbox" name="sudo"></label></div><div class="sudo-secret hidden">${input('Sudo password', 'sudo_secret', 'password')}</div></div>
+      <p class="caution stops-agents hidden"></p>`;
+  }
+  /** The boxes of a login behave the same for a new machine, a new account and a saved one. */
+  function prepareLogin(form, profile, account) {
+    const box = form.elements, el = selector => form.querySelector(selector); let method = account?.auth_method || 'password', known = null;
+    form.chosen = account?.allowed_agent_ids || [];
+    box.username.value = account?.username || ''; box.sudo.checked = Boolean(account?.has_saved_sudo_secret);
+    form.refresh = () => {
+      const same = account?.auth_method === method, root = box.username.value.trim() === 'root' || profile?.platform === 'windows';
+      form.querySelectorAll('[data-method]').forEach(button => button.setAttribute('aria-pressed', String(button.dataset.method === method)));
+      form.querySelectorAll('[data-for]').forEach(part => part.classList.toggle('hidden', part.dataset.for !== method));
+      box.secret.placeholder = same && account.has_saved_secret ? KEEP : ''; box.private_key.placeholder = same && account.has_key ? KEEP : 'Paste the key, or choose its file';
+      if (!box.private_key.value.trim()) form.locked = false;
+      el('.key-passphrase').classList.toggle('hidden', !(form.locked || keyIsLocked(box.private_key.value)));
+      el('.sudo').classList.toggle('hidden', root);
+      el('.sudo-secret').classList.toggle('hidden', !box.sudo.checked || method !== 'key' && !form.sudoBox);
+      box.sudo_secret.placeholder = account?.has_saved_sudo_secret ? KEEP : '';
+      el('.stops-agents').classList.toggle('hidden', !account || !(box.username.value.trim() !== account.username || !same || box.secret.value || box.private_key.value || box.sudo_secret.value || box.sudo.checked !== account.has_saved_sudo_secret));
+      if (account) el('.stops-agents').textContent = `This stops agents that use ${account.username} now, and they have to ask again.`;
+      const here = known && state.profiles.find(p => p.host.toLowerCase() === known.host.toLowerCase() && p.port === known.port), user = box.username.value.trim(), line = el('.known-machine');
+      if (line) { line.classList.toggle('hidden', !here || !user || here.accounts.some(a => a.username === user)); if (here) write(line, [name(here.name), ' is already in Hilait. This adds the account ', name(user), ' to it.']); }
+      showAgents(form);
+    };
+    form.querySelectorAll('[data-method]').forEach(button => button.onclick = () => { method = button.dataset.method; form.refresh(); });
+    form.addEventListener('change', event => { if (event.target.type === 'checkbox') form.refresh(); });
+    const file = el('[type="file"]'); el('[data-choose]').onclick = () => file.click();
+    file.onchange = async () => { const chosen = file.files[0]; file.value = ''; if (!chosen) return; clear(form, 'private_key'); box.private_key.value = chosen.size > 65536 ? 'too large' : await chosen.text(); form.refresh(); };
+    if (box.address) {
+      const read = async () => { const text = box.address.value.trim(); if (!text) { known = null; form.refresh(); return; }
+        try { const found = await api('/api/address', 'POST', {address: text}); if (box.address.value.trim() !== text) return; known = found; if (found.username && !box.username.value) box.username.value = found.username; if (found.username || /^ssh\b/.test(text)) box.address.value = shownAddress(found); form.refresh(); }
+        catch (error) { known = null; if (error.details?.field && box.address.value.trim() === text) { fail(form, 'address', error.message); if (document.activeElement === box.address) box.address.blur(); } } };
+      box.address.addEventListener('change', read);
+      form.about = () => ({host: known?.host || box.address.value.trim(), name: (known?.host || box.address.value.trim()).replace(/^([^.:]*[a-z][^.:]*)\..*$/i, '$1')});
+    }
+    form.values = () => ({address: box.address?.value, account: account?.id, username: box.username.value, auth_method: method, secret: method === 'password' ? box.secret.value : '', private_key: method === 'key' ? box.private_key.value : '', passphrase: box.passphrase.value,
+      agents: [...form.querySelectorAll('.agents input:checked')].map(item => item.value), sudo: box.sudo.checked, sudo_secret: el('.sudo-secret').classList.contains('hidden') ? '' : box.sudo_secret.value});
+  }
+  function savedText({profile, account}) {
+    const row = profile.accounts.find(a => a.id === account), names = agentNames(row.allowed_agent_ids), what = profile.accounts.length > 1 ? `The account ${row.username} on ${profile.name}` : profile.name;
+    return `${what} is saved.${names.length && !row.unchecked ? ` ${both(names)} can ask to use it now.` : ''}`;
+  }
+  const addMachine = async () => { if (!state) await refresh().catch(() => {}); if (state) openForm('add', {title: 'Add a machine', back: {label: 'Machines', page: null}, parts: loginParts(true), send: ['/api/profiles', 'POST'], done: savedText, prepare: form => prepareLogin(form)}); };
+  function accountForm(profile, account) {
+    return openForm(`${profile.id}/${account?.id || ''}`, {title: account ? `Change ${account.username} on ${profile.name}` : `Add an account on ${profile.name}`, back: {label: profile.name, page: {machine: profile.id}}, parts: loginParts(false),
+      send: [`/api/profiles/${profile.id}/accounts`, 'POST'], about: () => profile, done: savedText, machine: profile.id, account: account?.id, prepare: form => {
+        prepareLogin(form, profile, account);
+        if (account && profile.accounts.length > 1) form.append(press(`Remove ${account.username}`, () => removeAccount(profile, account), 'danger page-remove', true));
+      }});
+  }
+  function removeAccount(profile, account) {
+    const saved = () => state.profiles.find(item => item.id === profile.id);
+    stopDialog(`Remove ${account.username} from ${profile.name}?`, `Its password is deleted from Hilait, and agents that use it are stopped. Nothing changes on ${profile.name}.`, `Remove ${account.username}`,
+      {path: `/api/profiles/${profile.id}/accounts/${account.id}/remove`, gone: () => !saved()?.accounts.some(item => item.id === account.id)}, () => openPage(saved() ? {machine: profile.id} : null));
+  }
+  function addressForm(profile) {
+    return openForm(`${profile.id}/address`, {title: `Change the address of ${profile.name}`, back: {label: profile.name, page: {machine: profile.id}}, parts: input('Address', 'address') + '<p class="caution"></p>',
+      send: [`/api/profiles/${profile.id}/address`, 'POST'], done: () => `${profile.name} is saved.`, machine: profile.id, prepare: form => {
+        form.elements.address.value = shownAddress(profile);
+        form.querySelector('.caution').textContent = `This stops agents that use ${profile.name} now, and they have to ask again.`;
+        form.values = () => ({address: form.elements.address.value, auth_method: profile.accounts.every(a => a.auth_method === 'key') ? 'key' : 'password', username: profile.accounts[0].username});
+        form.about = () => ({host: form.elements.address.value.trim(), name: profile.name});
+      }});
   }
   // Requests wait here until the owner opens one. None of them ever covers what is on the screen.
   function renderWaiting() {
@@ -426,16 +641,16 @@
     $('#workspace').classList.toggle('no-sessions', sessions.length === 0);
     $('#workspace').classList.toggle('single-session', sessions.length <= 1);
     for (const session of sessions) { const row = document.createElement('div'); row.className = 'session-row' + (selectedSession === session.id ? ' selected' : ''); row.tabIndex = 0; row.setAttribute('role','button'); row.innerHTML = `<strong>${escaped(sessionLabel(session))}</strong><small>${sessionTime(session)} · ${escaped(session.state)}</small><small class="session-purpose" title="${agentText(session.purpose)}">${agentText(session.purpose)}</small>`; row.onclick = () => { selectedSession = session.id; render(); }; row.onkeydown = event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); selectedSession = session.id; render(); } }; row.oncontextmenu = event => { event.preventDefault(); menu([...(session.grant ? [] : [["Open files", () => { selectedSession = session.id; render(); showFiles(); }]]), endItem(session)], event.clientX, event.clientY); }; list.appendChild(row); }
-    if (sessions.length) { const add = document.createElement('button'); add.type = 'button'; add.className = 'session-row new-session'; add.innerHTML = '<strong>+ New session</strong><small>Another terminal on this machine</small>'; add.onclick = () => connect(selectedProfile); list.appendChild(add); }
+    if (sessions.length) { const add = document.createElement('button'); add.type = 'button'; add.className = 'session-row new-session'; add.innerHTML = '<strong>+ New session</strong><small>Another terminal on this machine</small>'; add.onclick = () => connect(selectedMachine()); list.appendChild(add); }
   }
   function renderSelected() {
     const session = selectedConnection(), grant = watched();
-    $('#welcome').classList.toggle('hidden', Boolean(session || grant)); $('#session-view').classList.toggle('hidden', !session && !grant);
+    $('#welcome').classList.toggle('hidden', Boolean(session || grant || page)); $('#session-view').classList.toggle('hidden', !session && !grant);
     renderWatch(grant);
     if (!session) { terminalSocket?.close(); terminalSocket = null; if (!grant) { terminal?.dispose(); terminal = null; } else terminal?.type(false); return; }
     $('#own-session').classList.toggle('hidden', Boolean(grant));
     if (grant) $('#files-pane').classList.add('hidden');
-    $('#terminal-title').textContent = session.connection + ' · ' + (session.account || tierLabel(session.privilege)) + ' · ' + session.id.slice(0,6);
+    $('#terminal-title').textContent = session.connection + ' · ' + session.account + ' · ' + session.id.slice(0,6);
     $('#terminal-subtitle').textContent = session.owner + ' · ' + session.purpose;
     $('#sudo-password').classList.toggle('hidden', !session.sudoPassword);
     if (!terminal || terminal.sessionId !== session.id) openTerminal(session.id);
@@ -470,348 +685,11 @@
     current.onResize = (columns, rows) => { if (socket.readyState === 1) socket.send(JSON.stringify({type:'resize', columns, rows})); };
     current.onStatus = status;
   }
-  function authMethod(profile, elevated) {
-    return elevated ? (profile.elevated_auth_method || (profile.elevated_private_key || profile.has_uploaded_elevated_key ? 'key' : 'password'))
-      : (profile.auth_method || (profile.private_key || profile.has_uploaded_key ? 'key' : 'password'));
-  }
-  // An uploaded key known to be unencrypted needs no passphrase prompt.
-  function secretKnown(profile, elevated) {
-    const info = elevated ? profile.elevated_private_key_info : profile.private_key_info;
-    const uploaded = elevated ? profile.has_uploaded_elevated_key : profile.has_uploaded_key;
-    return (elevated ? profile.has_saved_elevated_secret : profile.has_saved_secret)
-      || (authMethod(profile, elevated) === 'key' && uploaded && info?.encrypted === false);
-  }
-  function keyChoice(prefix, p) {
-    const elevated = prefix === 'elevated';
-    const name = elevated ? 'elevated_' : '';
-    const info = elevated ? p.elevated_private_key_info : p.private_key_info;
-    const uploaded = elevated ? p.has_uploaded_elevated_key : p.has_uploaded_key;
-    const saved = !uploaded ? '' : info?.type ? `Saved key: ${escaped(info.type)} · ${escaped(info.fingerprint)}${info.encrypted ? ' · passphrase-protected' : ''}. Choose a file only to replace it.`
-      : 'Saved key: passphrase-protected (type shown once its passphrase is saved). Choose a file only to replace it.';
-    const generated = info?.generated && authMethod(p, elevated) === 'key';
-    const generatePanel = generated
-      ? `<p class="setting-hint">Hilait's key for this account: ${escaped(info.type)} · ${escaped(info.fingerprint)}. The private key never leaves Hilait.</p><textarea class="public-key" readonly rows="3" aria-label="Public key">${escaped(info.public)}</textarea><div class="key-actions"><button type="button" data-setup-script="${elevated ? 'elevated' : 'login'}">Setup script…</button><button type="button" data-copy-public="${escaped(info.public)}">Copy public key</button></div><label class="toggle setting-row">Replace it with a new key when I save<input type="checkbox" name="${name}generate_key"></label>`
-      : '<p class="setting-hint">Hilait creates an Ed25519 key when you save and gives you a setup script to run on the machine. For eligible Unix accounts, generating a key also saves a sudo password if none is set. The setup script asks whether to enable sudo. The private key never leaves Hilait.</p>';
-    return `<div class="full key-choice" id="${prefix}-key-path"><label>${elevated ? 'Elevated private key' : 'Private key'}<select name="${name}key_source"><option value="generate">Generate a key for this connection (recommended)</option><option value="upload">Upload a key file</option><option value="path">Use a key file already on the Hilait server</option></select></label>
-      <div id="${prefix}-key-generate">${generatePanel}</div>
-      <div id="${prefix}-key-upload"><label>${elevated ? 'Elevated private key file' : 'Private key file'}<input type="file" name="${name}private_key_file"></label><p class="setting-hint">${saved || 'OpenSSH or PEM private key (RSA, ECDSA or Ed25519), for example id_ed25519. It is stored encrypted and never shown again.'}</p></div>
-      <div id="${prefix}-key-server">${field(elevated ? 'Elevated private key path on Hilait server' : 'Private key path on Hilait server', name + 'private_key', (elevated ? p.elevated_private_key : p.private_key) || '')}<p class="setting-hint">Enter a path readable by the Hilait service account.</p></div></div>`;
-  }
-  async function setupDialog(profile, account) {
-    const row = profile.accounts.find(a=>a.id===account) || profile.accounts[0];
-    const elevated = false;
-    const info = row.private_key_info;
-    const username = row.username;
-    const windows = profile.platform === 'windows';
-    const role = row.id === 'normal' ? 'normal' : 'single';
-    let script = '', filename = 'hilait-setup';
-    try {
-      const response = await fetch(`/api/profiles/${encodeURIComponent(profile.id)}/setup-script?account=${account}`, {headers: {Authorization: 'Bearer ' + token}});
-      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || `Could not build the script (${response.status})`);
-      script = await response.text(); filename = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') || '')?.[1] || filename;
-    } catch (error) { toast(error.message, true); return; }
-    const run = windows ? `powershell -ExecutionPolicy Bypass -File .\\${filename}` : `sudo sh ${filename}`;
-    const sudoStep = windows ? `whether <strong>${escaped(username)}</strong> becomes an administrator`
-      : role === 'normal' ? 'nothing about sudo: this is the restricted account, so it gets none'
-      : `sudo: <em>none</em>, <em>with a password</em> (Hilait ${(elevated ? profile.has_saved_elevated_sudo_secret : profile.has_saved_sudo_secret) ? 'already saved a sudo password for this account' : 'needs the password in the connection’s sudo field'}; agents need your approval for every sudo command), or <em>passwordless</em> (agents can run anything as root without asking you)`;
-    openModal(head(`Install Hilait's key on ${profile.name}`, `${escaped(username)} · ${escaped(info?.fingerprint || '')}`) + `<ol class="setup-steps">
-        <li>Download the setup script, or copy it and save it as <code>${escaped(filename)}</code>.</li>
-        <li>On ${escaped(profile.name)}, run it ${windows ? 'in PowerShell opened with <strong>Run as administrator</strong>' : 'as root'}:<pre class="setup-command">${escaped(run)}</pre></li>
-        <li>It asks whether to use a <strong>new</strong> or an <strong>existing</strong> account (it suggests <strong>${escaped(username)}</strong>), and ${sudoStep}.</li>
-        <li>Then connect to ${escaped(profile.name)} here and trust its host key.</li></ol>
-      <details class="setup-manual"><summary>Install it by hand instead</summary><p class="setting-hint">Add this line to ${windows ? 'the account’s <code>.ssh\\authorized_keys</code> (administrators: <code>C:\\ProgramData\\ssh\\administrators_authorized_keys</code>)' : `<code>~${escaped(username)}/.ssh/authorized_keys</code>`}:</p><textarea class="public-key" readonly rows="3">${escaped(info?.public || '')}</textarea></details>
-      <div class="modal-actions"><button type="button" id="setup-copy">Copy script</button><button type="button" class="primary" id="setup-download">Download script</button></div>`, true);
-    $('#setup-download').onclick = () => { const url = URL.createObjectURL(new Blob([script], {type: 'text/plain'})); const a = document.createElement('a'); a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 5000); };
-    $('#setup-copy').onclick = () => action(async () => { await navigator.clipboard.writeText(script); toast('Setup script copied'); });
-  }
-  function connect(profileId) {
-    const profile = state.profiles.find(p => p.id === profileId); if (!profile) return;
-    const selected = () => profile.accounts.find(a => a.id === (form.privilege?.value || profile.default_account));
-    openModal(head('Connect to ' + profile.name, `${profile.host}:${profile.port}`) + `<form id="connect-form" class="connect-form">
-      ${profile.accounts.length > 1 ? `<label>Account<select name="privilege">${profile.accounts.map(a=>`<option value="${escaped(a.id)}" ${a.id===profile.default_account?'selected':''}>${escaped(a.name)} · ${escaped(a.username)}</option>`).join('')}</select></label>` : `<p>SSH account <strong>${escaped(profile.accounts[0].username)}</strong></p>`}
-      <label id="connect-secret-label" class="hidden"><span></span><input name="secret" type="password" autocomplete="off"></label>
-      <p id="connect-secret-hint" class="setting-hint hidden"></p>
-      <label id="connect-elevated" class="check elevated-confirm hidden"><input name="elevated_confirmed" type="checkbox">I confirm that I want to open this account. Activity is recorded and reviewed.</label>
-      <p id="connect-error" class="form-error hidden" role="alert"></p>
-      <div class="actions"><button type="button" data-close>Cancel</button><button class="primary" type="submit">Connect</button></div>
-    </form>`, true);
-    const form = $('#connect-form');
-    const update = () => {
-      const elevated = selected().extra_checks;
-      form.secret.value=''; form.elevated_confirmed.checked=false;
-      const method = authMethod(selected(), false);
-      const saved = secretKnown(selected(), false);
-      $('#connect-secret-label').classList.toggle('hidden', saved);
-      $('#connect-secret-label span').textContent = method === 'key' ? 'Private-key passphrase' : 'SSH password';
-      $('#connect-secret-hint').classList.toggle('hidden', saved || method !== 'key');
-      $('#connect-secret-hint').textContent = 'Leave blank if the private key has no passphrase.';
-      $('#connect-elevated').classList.toggle('hidden', !elevated);
-      form.elevated_confirmed.required = elevated;
-      if (!elevated) form.elevated_confirmed.checked = false;
-    };
-    if (form.privilege) form.privilege.onchange = update;
-    update();
-    const openSession = async (retrying = false) => {
-      const privilege = selected().id;
-      const saved = secretKnown(selected(), false);
-      const button = form.querySelector('[type="submit"]'); button.disabled = true;
-      // After "Trust key and connect" this runs again with the connect dialog already replaced.
-      $('#connect-error')?.classList.add('hidden');
-      try {
-        const result = await api('/api/sessions', 'POST', {profile: profileId, privilege, ...(!saved ? {secret: form.secret.value} : {})});
-        selectedProfile = profileId; selectedSession = result.session;
-        closeModal(); await refresh(); status(`Connected · ${profile.name} · ${selected().name}`);
-      } catch (error) {
-        if (error.details?.fingerprint) showHostKey(error.details, () => openSession(true), profile, selected().id);
-        else if (retrying) throw error;
-        else { const message=$('#connect-error'); if(message){message.textContent=error.message;message.classList.remove('hidden');}else toast(error.message,true); }
-      } finally { button.disabled = false; }
-    };
-    form.onsubmit = event => { event.preventDefault(); if (form.reportValidity()) openSession(); };
-  }
+  /** A terminal of your own. */
+  const connect = (profile, account = profile.default_account || profile.accounts[0].id) => profile.check !== 'ready' ? openPage({machine: profile.id}) : action(() => api('/api/sessions', 'POST', {profile: profile.id, privilege: account}), result => openSession(state.sessions.find(item => item.id === result.session)));
   /** The entry of a menu that ends this session. */
   function endItem(session) { const grant = state.grants.find(item => item.access === session.grant); return grant ? ['Stop', () => stopAgent(grant)] : ['Disconnect', () => disconnect(session.id)]; }
   function disconnect(sessionId) { stopDialog('Disconnect session', 'A running foreground command or file operation may be interrupted.', 'Disconnect', {path: `/api/sessions/${sessionId}`, method: 'DELETE', about: ['this session may still be open'], gone: () => !state.sessions.some(item => item.id === sessionId)}); }
-  function deleteProfile(profile) { stopDialog('Delete ' + profile.name, 'Saved credentials and permissions for this machine will be removed.', 'Delete connection', {path: `/api/profiles/${profile.id}`, method: 'DELETE', gone: () => !state.profiles.some(item => item.id === profile.id)}); }
-  /** The one question about a fingerprint. Approving a request never asks it. */
-  function showHostKey(details, retry, profile, account) {
-    const host = details.host.replace(/^\[(.*)\]:22$/, '$1').replace(/^\[([^\]:]*)\]/, '$1');
-    const key = profile && authMethod(profile.accounts.find(a => a.id === account) || profile, false) === 'key';
-    const file = `${profile?.platform === 'windows' ? 'C:\\ProgramData\\ssh\\' : '/etc/ssh/'}ssh_host_${details.key_type}_key.pub`;
-    openModal(head('Is this your machine?') + `<p>${escaped(host)} answered with this fingerprint. It is like a passport: if it is the right one, nobody else is pretending to be your machine. ${key ? 'Your key has not been used yet.' : 'Your password has not been sent yet.'}</p><div class="code">${escaped(details.fingerprint)}</div>${details.previous ? `<p>The fingerprint before, which is different:</p><div class="code">${escaped(details.previous)}</div>` : ''}<p>To compare, run this on the machine itself:</p><div class="code">ssh-keygen -lf ${escaped(file)}</div><p>Press Yes only if it shows the fingerprint at the top. If it shows another one, press No.</p><div class="actions"><button data-close>No, cancel</button><button id="trust-host" class="primary">Yes, it is my machine</button></div>`, true);
-    $('#trust-host').onclick = () => action(async () => { await api('/api/hosts/trust', 'POST', {host:details.host, fingerprint:details.fingerprint}); closeModal(); await retry(); });
-  }
-
-  function accountList(p) {
-    const rows = p.accounts.map(a=>{
-      const names = state.agents.filter(x=>x.active && (!a.allowed_agent_ids || a.allowed_agent_ids.includes(x.id))).map(x=>x.name);
-      const first = p.default_account===a.id;
-      return `<div class="setting-row account-row">
-        <div><strong>${escaped(a.name)} ${first?'<span class="account-default">Default</span>':''}</strong>
-        <p>${escaped(a.description)}</p>${a.extra_checks?'<p>Confirmation required</p>':''}</div>
-        <div>May request access<strong>${escaped(a.allowed_agent_ids===null?'All agents, including future agents':names.join(', ')||'No agents')}</strong></div>
-        <button type="button" data-edit="${a.id}">Edit</button>
-        ${first?'':`<button type="button" data-default="${a.id}">Make default</button>`}</div>`;
-    }).join('');
-    const current=p.accounts.find(a=>a.id===p.default_account);
-    return `<div class="full"><div class="modal-header"><h2>SSH accounts</h2><button class="primary" type="button" id="add-account">Add account</button></div>
-      <p>Requests without an account name use <strong>${escaped(current.name)}</strong>. Only you can change the default.</p>${rows}</div>`;
-  }
-  function saveAccount(p, data, after) {
-    return action(()=>api(`/api/profiles/${p.id}/accounts`,'POST',data), saved=>after ? after(saved) : profileDialog(saved,true));
-  }
-  function accountEditor(p, row) {
-    const a=row||{}, first=p.accounts[0], second=!row&&p.accounts.length===1;
-    openModal(head(`${row?'Edit':'Add'} account · ${p.name}`)+`<form id="account-editor">
-      ${second?`<h3>Current account · default</h3><div class="form-grid">${field('Account name','current_name',first.name,'text','required maxlength="48"') }${field('Short description','current_description',first.description,'text','maxlength="200"')}</div>`:''}
-      <p>Only the machine can limit what this account does.</p>
-      <h3>What agents see</h3><div class="form-grid">
-      ${field('Account name','name',a.name||'','text','required maxlength="48"')}
-      ${field('Short description','description',a.description||'','text','maxlength="200"')}</div>
-      <h3>SSH account</h3><div class="form-grid">
-      ${field('SSH username','username',a.username||'','text','required')}
-      <label>Authentication<select name="auth_method"><option value="password">Username and password</option><option value="key">Username and private key</option></select></label>
-      ${keyChoice('primary',a)}
-      ${field('SSH password','secret','','password','autocomplete="new-password"')}
-      ${p.platform==='windows'||a.id==='normal'?'':`<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label>
-      ${sudoField(a.has_saved_sudo_secret)}`}
-      <div><label class="toggle">Require confirmation<input type="checkbox" name="extra_checks" ${a.extra_checks?'checked':''}></label>
-      <p class="setting-hint">Ask for confirmation on approval. Passkey and activity review settings apply.</p></div></div>
-      ${row?'<p>Leave saved passwords blank to keep them. Changing the login or confirmation setting ends this account’s authorizations.</p>':''}
-      <h3>Who can ask for access?</h3>${row?'':'<p>No agents are selected. You can allow them now or later.</p>'}
-      ${a.allowed_agent_ids===null?'<label class="toggle">All agents, including future agents<input type="checkbox" name="everyone" checked></label>':''}
-      <div class="form-grid" id="account-agents">${state.agents.filter(x=>x.active).map(x=>`<label class="toggle setting-row">${escaped(x.name)}<input type="checkbox" data-allow="${x.id}" ${row&&(!a.allowed_agent_ids||a.allowed_agent_ids.includes(x.id))?'checked':''}></label>`).join('')||'No agents registered yet.'}</div>
-      ${row&&p.accounts.length>1&&a.id===p.default_account?'<p>Choose another default before deleting this account.</p>':''}
-      <div class="actions">${row&&a.id!==p.default_account?'<button class="danger" type="button" data-stops id="delete-account">Delete account</button>':''}<button type="button" id="account-cancel">Cancel</button><button class="primary">${row?'Save account':'Add account'}</button></div></form>`);
-    const f=$('#account-editor');
-    setupSudoField(f);
-    $('#account-cancel').onclick=()=>profileDialog(p,true);
-    if(f.everyone){
-      f.everyone.onchange=()=>$('#account-agents').classList.toggle('hidden',f.everyone.checked);
-      f.everyone.onchange();
-    }
-    if($('#delete-account')) $('#delete-account').onclick=()=>{const saved=()=>state.profiles.find(x=>x.id===p.id);stopDialog(`Delete ${a.name} on ${p.name}?`,'This removes its login from Hilait and ends its authorizations.','Delete account',{path:`/api/profiles/${p.id}/accounts`,body:{delete:a.id},gone:()=>!saved()?.accounts.some(x=>x.id===a.id)},()=>saved()&&profileDialog(saved(),true));};
-    f.auth_method.value=a.auth_method||'password';
-    if(f.sudo_policy) f.sudo_policy.value=a.sudo_policy||'per_request';
-    f.key_source.value=a.private_key_info?.generated?'generate':a.has_uploaded_key?'upload':a.private_key?'path':'generate';
-    const sync=()=>{
-      const key=f.auth_method.value==='key';
-      $('#primary-key-path').classList.toggle('hidden',!key);
-      for(const part of ['upload','server','generate']) {
-        const el=$('#primary-key-'+part);
-        if(el) el.classList.toggle('hidden',f.key_source.value!==(part==='server'?'path':part));
-      }
-      f.secret.parentElement.closest('label').firstChild.textContent=key?'Private-key passphrase':'SSH password';
-    };
-    f.auth_method.onchange=()=>{f.secret.value='';sync();}; f.key_source.onchange=sync;sync();
-    f.querySelectorAll('[data-setup-script]').forEach(b=>b.onclick=()=>setupDialog(p,a.id));
-    f.querySelectorAll('[data-copy-public]').forEach(b=>b.onclick=()=>navigator.clipboard.writeText(b.dataset.copyPublic));
-    f.onsubmit=async e=>{
-      e.preventDefault();
-      const data=formData(f);
-      data.id=a.id;
-      data.extra_checks=f.extra_checks.checked;
-      if(f.everyone?.checked) delete data.allowed_agent_ids;
-      else data.allowed_agent_ids=[...f.querySelectorAll('[data-allow]:checked')].map(x=>x.dataset.allow);
-      delete data.private_key_file;
-      if(f.generate_key) data.generate_key=f.generate_key.checked;
-      const file=f.private_key_file.files[0];
-      if(data.auth_method==='key'&&data.key_source==='upload'&&file){
-        if(file.size>32768)return toast('That file is too large to be an SSH private key.',true);
-        data.private_key_upload=await file.text();
-      }
-      saveAccount(p,data,saved=>{
-        const updated=saved.accounts.find(x=>x.name===data.name.trim());
-        if(updated?.private_key_info?.generated&&updated.private_key_info.fingerprint!==a.private_key_info?.fingerprint)setupDialog(saved,updated.id);
-        else profileDialog(saved,true);
-      });
-    };
-  }
-  function sudoField(saved) {
-    return `<div class="full">${field(saved?'Sudo password (saved value kept if blank)':'Sudo password (optional)','sudo_secret','','password','autocomplete="new-password" aria-describedby="sudo-hint"')}
-      <p class="setting-hint" id="sudo-hint">Without a saved password, agents can’t request sudo through Hilait. Root or passwordless sudo may still work in the terminal.</p>
-      ${saved?'<label class="toggle">Remove saved sudo password<input type="checkbox" name="clear_sudo_secret"></label><p class="setting-hint">Removal ends this account’s agent sessions and authorizations.</p>':''}</div>`;
-  }
-  function setupSudoField(form) {
-    const clear = form.clear_sudo_secret;
-    if (clear) clear.onchange = () => { form.sudo_secret.disabled = clear.checked; };
-  }
-  function profileDialog(profile, access=false) {
-    if (!state) return;
-    const existing = !!profile; const p = profile || {};
-    const agentChoices=(ids)=>state.agents.filter(a=>a.active).map(a=>`<label class="toggle setting-row">${escaped(a.name)}<input type="checkbox" value="${escaped(a.id)}" ${ids?.includes(a.id) ? 'checked' : ''}></label>`).join('') || '<small>No agents registered yet.</small>';
-    openModal(head(existing ? `Edit connection · ${p.name}` : 'New connection') + `<form id="profile-form" novalidate>
-      <nav class="modal-tabs" role="tablist" aria-label="Connection settings">
-        <button type="button" id="connection-tab-details" role="tab" data-connection-tab="details" aria-controls="connection-details">Connection</button>
-        <button type="button" id="connection-tab-access" role="tab" data-connection-tab="access" aria-controls="connection-access">Authentication &amp; access</button>
-      </nav>
-      <div id="connection-details" class="form-grid" role="tabpanel" aria-labelledby="connection-tab-details" data-connection-panel="details">
-        ${field('Name','name',p.name,'text','required')}${field('Host','host',p.host,'text','required')}
-        ${field('Port','port',p.port || 22,'number','required min="1" max="65535"')}
-        <label>Remote platform<select name="platform"><option value="unix">Unix / Linux / macOS</option><option value="windows">Windows SSH</option></select></label>
-        ${field('Agent inactivity timeout (minutes)','agent_idle_timeout_minutes',p.agent_idle_timeout_minutes ?? 10,'number','required min="0"')}
-        <label>Group<select name="group_id"><option value="">No group</option>${state.groups.map(g=>`<option value="${escaped(g.id)}">${escaped(g.name)}</option>`).join('')}<option value="new">New group…</option></select></label>
-        <div id="new-group-name" class="hidden">${field('Name of the new group','group_name','','text','maxlength="60"')}</div>
-      </div>
-      <div id="connection-access" class="form-grid hidden" role="tabpanel" aria-labelledby="connection-tab-access" data-connection-panel="access">
-        <h3 class="full" id="primary-account-heading">SSH account</h3>
-        ${field('SSH username','username',p.username,'text','required')}
-        <label>Authentication<select name="auth_method"><option value="password">Username and password</option><option value="key">Username and private key</option></select></label>
-        ${keyChoice('primary', p)}
-        <div class="full" id="primary-login-secret">${field('Save SSH password','secret','','password','autocomplete="new-password"')}</div>
-        <label class="toggle full">Require confirmation<input type="checkbox" name="extra_checks" ${p.accounts?.[0]?.extra_checks?'checked':''}></label>
-        <p class="setting-hint full">Only the machine can limit what this account does.</p>
-        <div class="full" id="single-sudo">${sudoField(p.has_saved_sudo_secret)}<label>Sudo approval<select name="sudo_policy"><option value="per_request">Every request</option><option value="per_connection">Once per connection</option><option value="per_authorization">Once per authorization period</option><option value="never">Automatic</option></select></label></div>
-        <h3 class="full">Agent authorization</h3>
-        <label id="primary-agent-label">Agents allowed to request this account<select name="agent_access"><option value="all">All agents, including future agents</option><option value="selected">Selected agents only</option></select></label>
-        <div class="full" id="agent-choices">${agentChoices(p.allowed_agent_ids)}</div>
-      </div>
-      <div class="actions"><button type="button" data-close>Cancel</button><button type="submit" class="primary">Save connection</button></div>
-    </form>`);
-    const form = $('#profile-form'); form.platform.value = p.platform || 'unix';
-    form.group_id.value = existing ? groupOf(p) : '';
-    form.group_id.onchange = () => { const adding = form.group_id.value === 'new'; $('#new-group-name').classList.toggle('hidden', !adding); form.group_name.required = adding; if (adding) form.group_name.focus(); };
-    const showTab = which => {
-      form.querySelectorAll('[data-connection-tab]').forEach(button => {
-        const active=button.dataset.connectionTab===which;
-        button.classList.toggle('active',active);
-        button.setAttribute('aria-selected',String(active));
-        button.tabIndex=active?0:-1;
-      });
-      form.querySelectorAll('[data-connection-panel]').forEach(panel => panel.classList.toggle('hidden',panel.dataset.connectionPanel!==which));
-    };
-    form.querySelector('.modal-tabs').onclick=event=>{const button=event.target.closest('[data-connection-tab]');if(button)showTab(button.dataset.connectionTab);};
-    form.querySelector('.modal-tabs').onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();const tabs=[...form.querySelectorAll('[data-connection-tab]')];const current=tabs.indexOf(document.activeElement);const next=event.key==='Home'?0:event.key==='End'?tabs.length-1:(current+(event.key==='ArrowRight'?1:-1)+tabs.length)%tabs.length;showTab(tabs[next].dataset.connectionTab);tabs[next].focus();};
-    showTab(access?'access':'details');
-    if(existing && (p.access_mode==='named' || p.access_mode==='tiered')){
-      $('#connection-access').innerHTML=accountList(p);
-      const footer=form.querySelector(':scope > .actions');
-      const syncFooter=()=>footer.classList.toggle('hidden',!$('#connection-access').classList.contains('hidden'));
-      syncFooter();
-      new MutationObserver(syncFooter).observe($('#connection-access'),{attributes:true,attributeFilter:['class']});
-      form.platform.disabled=true;
-      form.group_id.querySelector('[value="new"]').remove();
-      $('#add-account').onclick=()=>accountEditor(p);
-      form.querySelectorAll('[data-edit]').forEach(b=>b.onclick=()=>accountEditor(p,p.accounts.find(a=>a.id===b.dataset.edit)));
-      form.querySelectorAll('[data-default]').forEach(b=>b.onclick=()=>{
-        const a=p.accounts.find(x=>x.id===b.dataset.default);
-        confirmDialog(`Make ${a.name} the default on ${p.name}?`,'New requests without an account name will use this account. Pending requests and existing authorizations stay with their original accounts.','Make default',()=>api(`/api/profiles/${p.id}/accounts`,'POST',{default_account:a.id}),()=>profileDialog(state.profiles.find(x=>x.id===p.id),true));
-      });
-      form.onsubmit=e=>{
-        e.preventDefault();
-        if(!form.reportValidity())return;
-        const connection=formData(form);
-        saveAccount(p,{connection},closeModal);
-      };
-      return;
-    }
-    setupSudoField(form);
-    form.sudo_policy.value = p.sudo_policy || 'per_request';
-    form.auth_method.value = authMethod(p,false);
-    form.key_source.value = p.private_key_info?.generated?'generate':p.has_uploaded_key?'upload':p.private_key?'path':'generate';
-    form.querySelectorAll('[data-copy-public]').forEach(button => button.onclick = () => action(async () => { await navigator.clipboard.writeText(button.dataset.copyPublic); toast('Public key copied'); }));
-    form.querySelectorAll('[data-setup-script]').forEach(button => button.onclick = () => setupDialog(p, button.dataset.setupScript));
-    const updateAuth = () => {
-      const key=form.auth_method.value==='key', source=form.key_source.value;
-      const upload=source==='upload', replacing=key&&upload&&form.private_key_file.files.length>0;
-      $('#primary-key-path').classList.toggle('hidden',!key);
-      $('#primary-key-upload').classList.toggle('hidden',!upload);
-      $('#primary-key-server').classList.toggle('hidden',source!=='path');
-      $('#primary-key-generate').classList.toggle('hidden',source!=='generate');
-      $('#primary-login-secret').classList.toggle('hidden',key&&source==='generate');
-      form.private_key.required=key&&source==='path';
-      form.private_key_file.required=key&&upload&&!p.has_uploaded_key;
-      const saved=p.has_saved_secret&&authMethod(p,false)===form.auth_method.value&&!replacing;
-      $('#primary-login-secret label').firstChild.textContent=`${key?'Private-key passphrase':'SSH password'} (optional${saved?', saved value kept if blank':replacing?', the previous passphrase is not kept':''})`;
-    };
-    form.key_source.onchange=form.private_key_file.onchange=updateAuth;
-    form.auth_method.onchange=()=>{form.secret.value='';updateAuth();};
-    updateAuth();
-    form.agent_access.value = p.allowed_agent_ids === null || p.allowed_agent_ids === undefined ? 'all' : 'selected';
-    const updateChoices = () => $('#agent-choices').classList.toggle('hidden', form.agent_access.value === 'all'); form.agent_access.onchange = updateChoices; updateChoices();
-    const updatePlatform=()=>{
-      const windows=form.platform.value==='windows';
-      $('#single-sudo').classList.toggle('hidden',windows);
-    };
-    form.platform.onchange=updatePlatform;
-    updatePlatform();
-    if(existing){
-      $('#primary-account-heading').insertAdjacentHTML('beforeend','<button type="button" id="add-account">Add another account</button>');
-      $('#add-account').onclick=()=>accountEditor(p);
-    }else{
-      form.agent_access.value='selected';
-      $('#agent-choices').classList.remove('hidden');
-    }
-    form.onsubmit = event => {
-      event.preventDefault();
-      const invalid=[...form.elements].find(input=>input.willValidate&&!input.checkValidity());
-      if(invalid){showTab(invalid.closest('[data-connection-panel]')?.dataset.connectionPanel||'details');invalid.reportValidity();return;}
-      const data=formData(form);
-      data.id=p.id;
-      data.extra_checks=form.extra_checks.checked;
-      data.port=Number(data.port);
-      if(data.group_id!=='new')delete data.group_name;else delete data.group_id;
-      data.agent_idle_timeout_minutes=Number(data.agent_idle_timeout_minutes);
-      data.allowed_agent_ids=data.agent_access==='all'?null:[...$('#agent-choices').querySelectorAll('input:checked')].map(el=>el.value);
-      delete data.agent_access;
-      delete data.private_key_file;
-      action(async()=>{
-        const file=form.private_key_file.files[0];
-        if(data.auth_method==='key'&&data.key_source==='upload'&&file){
-          if(file.size>32768)throw new Error('That file is too large to be an SSH private key.');
-          data.private_key_upload=await file.text();
-        }
-        data.generate_key=!!form.generate_key?.checked;
-        const saved=await api('/api/profiles','POST',data);
-        selectedProfile=saved.id;
-        closeModal();
-        return saved;
-      },saved=>{
-        if(saved.private_key_info?.generated&&saved.private_key_info.fingerprint!==p.private_key_info?.fingerprint)setupDialog(saved,'login');
-      });
-    };
-  }
-
   function showFiles() { if (!selectedSession) return; $('#files-pane').classList.remove('hidden'); loadFiles(); }
   function fileExtras(entry, full) {
     const choices = [["Copy to another session", () => {
@@ -887,7 +765,7 @@
     const requests=state.tokenRequests||[];
     // Another request arriving redraws this list; keep what is already typed and chosen.
     const kept=[...box.querySelectorAll('[data-token-request]')].map(row=>({id:row.dataset.tokenRequest,code:row.querySelector('[data-token-code]').value,focused:row.contains(document.activeElement)&&document.activeElement.matches('[data-token-code]'),machines:[...row.querySelectorAll('.token-machine-choices input:checked')].map(input=>input.value)}));
-    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${agentText(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${agentText(request.reason)}</p>${cautionBelow(request.name+'\n'+request.reason,'Reject')}<div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the default account on each selected machine can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped(profile.accounts.find(a=>a.id===profile.default_account).name):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
+    box.innerHTML=`${requests.length?`<h3>Token requests · ${requests.length}</h3><p class="setting-hint">Names and reasons are written by whoever sent the request and are not verified. Approve only agents you started, with the code the agent itself gave you.</p>${requests.map(request=>`<div class="setting-row token-request" data-token-request="${escaped(request.id)}"><strong>${agentText(request.name)}</strong><small>Requested ${escaped(new Date(request.created_utc).toLocaleString())}</small><p>${agentText(request.reason)}</p>${cautionBelow(request.name+'\n'+request.reason,'Reject')}<div class="token-machine-choices"><strong>Allowed machines</strong><small>Only the account that is named here can be requested. None are selected by default. Each connection still needs separate approval.</small>${state.profiles.map(profile=>`<label class="toggle setting-row">${escaped(profile.name)}${profile.accounts.length>1?" · "+escaped((profile.accounts.find(a=>a.id===profile.default_account)||profile.accounts[0]).username):""}<input type="checkbox" value="${escaped(profile.id)}"></label>`).join('')||'<p class="empty-message">No machines saved.</p>'}</div><label class="token-code">Six-digit code from the agent<input data-token-code inputmode="numeric" autocomplete="off" maxlength="7" placeholder="000000"></label><div class="actions"><button data-enrollment-action="reject">Reject</button><button data-enrollment-action="approve" class="primary">Approve agent</button></div></div>`).join('')}`:''}
       <div class="setting-row connect-agent"><strong>Connect an agent</strong><p>Send this message to your agent. It connects itself and tells you a six-digit code. Its request appears here, and you type the code to approve it.</p>
         <label>Your agent<select id="agent-message-client"></select></label>
         <div class="code config-snippet" id="agent-message-text"></div>
@@ -1343,8 +1221,8 @@
     const agent=state.agents.find(a=>a.id===agentId);
     openModal(head(`Allowed connections · ${agent.name}`,'Choose which accounts this agent may request. Each needs its own approval.')+
       `<form id="permissions-form">${state.profiles.map(p=>`<div class="setting-row"><strong>${escaped(p.name)}</strong>
-        ${p.accounts.map(a=>`<label class="toggle">${escaped(a.name)}${a.id===p.default_account&&p.accounts.length>1?' · Default':''}
-          <input type="checkbox" data-machine="${escaped(p.id)}" value="${escaped(a.id)}" ${!a.allowed_agent_ids||a.allowed_agent_ids.includes(agentId)?'checked':''}></label>`).join('')}</div>`).join('')}
+        ${p.accounts.map(a=>`<label class="toggle">${escaped(a.username)}
+          <input type="checkbox" data-machine="${escaped(p.id)}" value="${escaped(a.id)}" ${a.allowed_agent_ids.includes(agentId)?'checked':''}></label>`).join('')}</div>`).join('')}
         <div class="actions"><button type="button" data-close>Cancel</button><button class="primary">Save permissions</button></div></form>`,true);
     $('#permissions-form').onsubmit=e=>{
       e.preventDefault();
@@ -1371,10 +1249,10 @@
     scope.onchange=updateScope;updateScope();
     form.onsubmit=e=>{e.preventDefault();action(()=>api(`/api/authorizations/${id}/file-access`,'POST',{file_access:scope.value}),()=>settings('authorizations'));};
   }
-  function authorizationDialog(){openModal(head('New authorization','Future requests are approved only for this agent, machine, account, and file scope.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>a.active).map(a=>`<option value="${escaped(a.id)}">${escaped(a.name)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Account<select name="privilege"></select></label><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><label>File access<select name="file_access">${fileAccessOptions('None')}</select></label><p class="setting-hint full">File access controls Hilait file tools. SSH commands can still read or change files.</p><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I authorize standing SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create authorization</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{
+  function authorizationDialog(){openModal(head('New authorization','Future requests are approved only for this agent, machine, account, and file scope.')+`<form id="authorization-form" class="form-grid"><label>Agent<select name="agent_id">${state.agents.filter(a=>a.active).map(a=>`<option value="${escaped(a.id)}">${escaped(a.username)}</option>`).join('')}</select></label><label>Machine<select name="profile_id">${state.profiles.map(p=>`<option value="${escaped(p.id)}">${escaped(p.name)}</option>`).join('')}</select></label><label>Account<select name="privilege"></select></label><label>Authorization duration<select name="hours">${authorizationDurationOptions(false,'1')}</select></label><label>File access<select name="file_access">${fileAccessOptions('None')}</select></label><p class="setting-hint full">File access controls Hilait file tools. SSH commands can still read or change files.</p><p class="setting-hint full" id="authorization-tier-hint"></p><label class="toggle full" id="authorization-elevated-confirm">I authorize standing SSH access for this agent and machine<input name="elevated_confirmed" type="checkbox"></label><div class="actions full"><button type="button" data-close>Cancel</button><button class="primary">Create authorization</button></div></form>`,true);const form=$('#authorization-form');const updateTier=()=>{
       const p=state.profiles.find(p=>p.id===form.profile_id.value);
-      const available=(p?.accounts||[]).filter(a=>!a.allowed_agent_ids||a.allowed_agent_ids.includes(form.agent_id.value));
-      form.privilege.innerHTML=available.map(a=>`<option value="${escaped(a.id)}" ${a.id===p.default_account?'selected':''}>${escaped(a.name)}${a.id===p.default_account?' · Default':''}</option>`).join('');
+      const available=(p?.accounts||[]).filter(a=>a.allowed_agent_ids.includes(form.agent_id.value));
+      form.privilege.innerHTML=available.map(a=>`<option value="${escaped(a.id)}" ${a.id===p.default_account?'selected':''}>${escaped(a.username)}</option>`).join('');
       form.querySelector('.primary').disabled=!available.length;
       $('#authorization-tier-hint').textContent=available.length?'':'This agent cannot request any account on this machine.';
       updateConfirmation();
@@ -1789,7 +1667,7 @@
     // On a phone only one pane shows, so never switch away from what the user is looking at; the session
     // appears under Working now or Open sessions instead. Wider layouts keep following new sessions as before.
     // Nor away from an agent: the next press of Stop would be meant for that one.
-    const follow = (profile, session, label) => { if (narrow() || watched()) { if (session !== selectedSession) status(label); return; } selectedProfile = profile; selectedSession = session; render(); };
+    const follow = (profile, session, label) => { if (narrow() || watched() || page) { if (session !== selectedSession) status(label); return; } selectedProfile = profile; selectedSession = session; render(); };
     if (data.type === 'session_opened') follow(data.profile, data.session, 'Session opened');
     if (data.type === 'access' && data.grant.state === 'Approved' && data.grant.session) follow(data.grant.profile, data.grant.session, `${data.grant.agent} connected to ${data.grant.connection}`);
   }
@@ -1799,7 +1677,7 @@
   async function showSignIn(message=''){
     clearTimeout(heartbeat);const old=eventsSocket;eventsSocket=null;old?.close();
     // A form that is open comes back after the sign-in, without what is secret in it.
-    if(!logsPage){$('#modal-backdrop').classList.add('signed-out');window.HilaitReveal.empty($('#modal'));}
+    if(!logsPage){$('#modal-backdrop').classList.add('signed-out');window.HilaitReveal.empty($('#modal'));window.HilaitReveal.empty($('#page'));}
     let mode=null;try{mode=await rawApi('/api/auth/mode');}catch(error){
       if(error.offline){if(!shownPage())showPage('login');$('#passkey-login').classList.add('hidden');setOffline(true);heartbeat=setTimeout(()=>showSignIn(message),TRY_EVERY);return;}
       message=error.message;}
@@ -1823,8 +1701,7 @@
     const place=pendingPlace;pendingPlace=null;
     if(place.watch){const session=state.sessions.find(item=>item.id===place.watch);if(session)openSession(session);return;}
     const profile=state.profiles.find(item=>item.id===place.machine);if(!profile)return;
-    const account=profile.accounts.find(item=>item.id===place.account);
-    if(profile.check==='ready'&&account)accountEditor(profile,account);else machineSheet(profile,account?.id);
+    openPage({machine:profile.id});
   }
   async function signedIn(session){token=session;sessionStorage.setItem('hilait-token',token);await login();}
   $('#passkey-login').onclick=async()=>{$('#login-error').textContent='';const button=$('#passkey-login');button.disabled=true;try{await signedIn((await window.HilaitPasskey.signIn(rawApi)).session);}catch(error){$('#login-error').textContent=error.message;}finally{button.disabled=false;}};
@@ -1842,7 +1719,7 @@
   }
   $('#back-to-list').onclick=()=>{selectedSession=null;render();};
   $('#sign-out').onclick=async()=>{window.HilaitReveal.empty(document);await Promise.race([rawApi('/api/auth/logout','POST',{},true).catch(()=>{}),new Promise(done=>setTimeout(done,2000))]);sessionStorage.removeItem('hilait-token');token='';eventsSocket?.close();terminalSocket?.close();location.replace(location.pathname);};
-  $('#new-profile').onclick=()=>profileDialog();$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=()=>profileDialog();$('#open-settings').onclick=()=>settings();$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#welcome-restore').onclick=()=>settings('backup');
+  $('#new-profile').onclick=addMachine;$('#new-group').onclick=()=>state&&groupDialog();$('#welcome-new').onclick=addMachine;$('#open-settings').onclick=()=>settings();$('#open-logs').onclick=openLogs;$('#backup-notice').onclick=()=>settings('passkeys');$('#welcome-restore').onclick=()=>settings('backup');
   $('#search-profiles').oninput=()=>state&&renderMachines();
   $('#terminal-close').onclick=()=>selectedSession&&disconnect(selectedSession);
   $('#sudo-password').onclick=typeSudoPassword;
@@ -1858,7 +1735,8 @@
   $('#upload-input').onchange=e=>{for(const file of e.target.files)action(()=>uploadFile(file));e.target.value='';};
   $('#files-download').onclick=()=>action(downloadFile);
   document.addEventListener('keydown',e=>{
-    if(e.ctrlKey&&e.key.toLowerCase()==='n'&&$('#modal-backdrop').classList.contains('hidden')){e.preventDefault();profileDialog();}
+    if(e.ctrlKey&&e.key.toLowerCase()==='n'&&$('#modal-backdrop').classList.contains('hidden')){e.preventDefault();addMachine();}
+    if(e.key==='Escape'&&page&&!e.defaultPrevented&&$('#modal-backdrop').classList.contains('hidden')&&!$('#page').classList.contains('hidden'))$('#page > :not(.hidden) .page-back')?.click();
   });
   if(linkToken)showSetup(linkToken,fragment.has('setup'));else login();
 })();

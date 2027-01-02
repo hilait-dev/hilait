@@ -12,10 +12,12 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import browser as chrome
+from hilait.agents import login_profile
 from hilait.encoding import b64url
 from hilait.server import create_app, run_agent_tool
 from hilait.sessions import SSHConnectionError
 from hilait.visible import visible
+from machines import allow_all, change_account, with_accounts
 from soft_authenticator import SoftAuthenticator, set_up
 from test_decisions import Machine
 
@@ -45,7 +47,7 @@ class World:
         await self.page.sees("Is this your machine?", "Your password has not been sent yet.", "/etc/ssh/ssh_host_ed25519_key.pub")
         await self.page.click("Yes, it is my machine")
         await self.page.sees("Checked today at")
-        await self.page.until("!document.querySelector('.machine-problem')")
+        await self.page.click("Machines", "#page")
 
     async def restart(self) -> None:
         await self.server.stop()
@@ -78,9 +80,9 @@ async def world(tmp_path, screen: str, check: bool = True):
             login = {"host": "127.0.0.1", "port": self.machine.port, "username": "harbor-test", "platform": "unix",
                      "allowed_agent_ids": None, "secret": runtime.store.encrypt("loopback-fixture-only"),
                      "sudo_secret": runtime.store.encrypt("fixture-sudo-secret")}
-            runtime.store.save_profiles([{**login, "id": "web", "name": "web-01"}, {**login, "id": "backup", "name": "backup-01"}])
             for name in ("Claude Code", "Codex"):
                 runtime.store.create_agent(name)
+            runtime.store.save_profiles([{**login, "id": "web", "name": "web-01"}, {**login, "id": "backup", "name": "backup-01"}])
             runtime.passkeys.set_policy("all")
             if check:
                 await page.open(self.url)
@@ -169,24 +171,14 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         runtime.passkeys.set_policy("off")
 
         saved = runtime.store.profiles()
-        runtime.store.save_profiles([{**p, "secret": runtime.store.encrypt("wrong")} for p in saved])
+        change_account(runtime.store, secret=runtime.store.encrypt("wrong"))
         await page.click("Approve")
         await page.sees("You cannot approve this now. web-01 refused the saved login of harbor-test. Open web-01 to correct the login, "
                         "then come back and approve. A request waits 10 minutes at most.", "Open web-01")
         assert await page.js("![...document.querySelectorAll('button')].some(b => b.innerText === 'Approve' && b.getClientRects().length)")
         await page.click("Open web-01")
-        await page.sees("Edit account · web-01")
-
-        runtime.store.save_profiles([{**p, "auth_method": "key", "secret": None, "private_key": "/nonexistent/web-01.key"} for p in saved])
-        await hilait.notification(page, access)
-        await page.click("Approve")
-        await page.sees("You cannot approve this now. Hilait cannot read the private key file of web-01 on its own server. Open web-01 to correct it, "
-                        "then come back and approve. A request waits 10 minutes at most.", "Deny", "Open web-01")
-        assert "refused" not in await page.text() and "/nonexistent" not in await page.text()
-        assert await page.js("![...document.querySelectorAll('button')].some(b => b.innerText === 'Approve' && b.getClientRects().length)")
-        assert hilait.grant(access).state == "Pending"
-        await page.click("Open web-01")
-        await page.sees("Edit account · web-01")
+        await page.sees("Address", "127.0.0.1")
+        assert await page.js("document.activeElement.innerText") == "web-01"
 
         runtime.store.save_profiles(saved)
         known = runtime.store.read("known-hosts.json", {})
@@ -202,12 +194,13 @@ async def test_why_it_cannot_be_approved_and_the_way_out(tmp_path):
         await page.click("Check now")
         await page.sees("Is this your machine?", "The fingerprint before, which is different: SHA256:Ex4mple",
                         "Press Yes only if it shows the fingerprint at the top. If it shows another one, press No.")
-        boxes = await page.js("""[...document.querySelectorAll('#modal .code')].slice(0, 2).map(box => {
+        boxes = await page.js("""[...document.querySelectorAll('#page .code')].slice(0, 2).map(box => {
           const style = getComputedStyle(box); return [style.font, style.color, style.borderColor, box.scrollWidth <= box.clientWidth, box.innerText.slice(0, 7)]; })""")
         assert boxes[0] == boxes[1] and boxes[0][3:] == [True, "SHA256:"], "both can be read whole, and compared"
-        assert await page.js("document.querySelector('#modal').scrollWidth <= document.querySelector('#modal').clientWidth")
+        assert await page.js("document.querySelector('#page').scrollWidth <= document.querySelector('#page').clientWidth")
         await page.click("Yes, it is my machine")
         await page.sees("Checked today at")
+        await page.click("Machines", "#page")
         await page.click("Claude Code wants to use web-01", "#waiting")
         await page.click("Approve")
         await page.sees("Claude Code can use web-01 now, this once.")
@@ -257,20 +250,20 @@ async def test_requests_wait_in_a_list_and_cover_nothing(tmp_path, screen):
 async def test_a_lost_connection_says_so_and_recovers(tmp_path):
     async with world(tmp_path, "phone") as (hilait, page):
         lost = "No connection to Hilait. Trying again… What you see may be old."
-        await page.click("New connection")
-        await page.type("#profile-form [name=name]", "build-01")
+        await page.click("Add a machine")
+        await page.type("#page [name=address]", "build-01.example.com")
         hilait.wire.cut()
         await page.sees(lost, seconds=10)
         for width in (844, 390):  # the phone is turned while there is no connection: nothing is pushed off the screen
             await page.size(width, 844, True)
             await page.until("Math.abs(document.querySelector('#workspace').getBoundingClientRect().bottom - innerHeight) < 2")
-        assert await page.js("[...document.querySelectorAll('#profile-form .primary')].every(b => b.disabled)")
+        assert await page.js("[...document.querySelectorAll('#page form .primary')].every(b => b.disabled)")
         hilait.wire.repair()
         access = await hilait.ask()
         await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
-        assert await page.js("document.querySelector('#profile-form [name=name]').value") == "build-01"
-        assert await page.js("[...document.querySelectorAll('#profile-form .primary')].every(b => !b.disabled)")
-        await page.click("Close", "#modal")
+        assert await page.js("document.querySelector('#page [name=address]').value") == "build-01.example.com"
+        assert await page.js("[...document.querySelectorAll('#page form .primary')].every(b => !b.disabled)")
+        await page.click("Machines", "#page")
         await page.sees("Claude Code wants to use web-01")
 
         await page.click("Claude Code wants to use web-01", "#waiting")
@@ -301,16 +294,15 @@ async def test_a_lost_connection_says_so_and_recovers(tmp_path):
 async def test_after_a_restart_the_sign_in_page_is_in_front(tmp_path):
     async with world(tmp_path, "phone") as (hilait, page):
         access = await hilait.ask()
-        await page.click("New connection")
-        await page.type("#profile-form [name=name]", "build-01")
-        await page.click("Authentication & access")
-        await page.type("#profile-form [type=password]", "invented-password")
+        await page.click("Add a machine")
+        await page.type("#page [name=address]", "build-01.example.com")
+        await page.type("#page [type=password]", "invented-password")
         await hilait.restart()
         await page.sees("Hilait restarted", "Requests from before the restart are gone. Ask the agent to send them again.")
         await page.click("Unlock with passkey")
-        await page.until("document.querySelector('#profile-form')?.getClientRects().length")
-        assert await page.js("document.querySelector('#profile-form [name=name]').value") == "build-01"
-        assert await page.js("document.querySelector('#profile-form [type=password]').value") == ""
+        await page.until("document.querySelector('#page form')?.getClientRects().length")
+        assert await page.js("document.querySelector('#page [name=address]').value") == "build-01.example.com"
+        assert await page.js("document.querySelector('#page [type=password]').value") == ""
 
         access = await hilait.ask()
         await hilait.notification(page, access)
@@ -339,16 +331,19 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
         saved = runtime.store.profiles()
 
         def login(**changed) -> None:
-            runtime.store.save_profiles([{**p, **changed} if p["id"] == "web" else p for p in saved])
+            change_account(runtime.store, "web", **changed)
         login(secret=runtime.store.encrypt("wrong"))
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
-        assert await page.js("""getComputedStyle(document.querySelector('#modal .machine-problem')).color
+        assert await page.js("""getComputedStyle(document.querySelector('#machine-page .caution-text')).color
           === getComputedStyle(document.querySelector('#machine-list .machine-problem')).color"""), "the caution color"
-        await page.click("Check now")
-        await page.click("Yes, it is my machine")
+
+        async def press_check() -> None:
+            await page.click("Check now")
+            await page.click("Yes, it is my machine")
+        await press_check()
         await page.sees("web-01 refused this username and password. Check both, then try again.", failed)
-        assert unchecked not in await page.js("document.querySelector('#modal').innerText")
+        assert unchecked not in await page.js("document.querySelector('#machine-page').innerText")
         assert await page.js("document.querySelector('#machine-list .machine').innerText.includes('Not checked yet.')")
         with pytest.raises(PermissionError, match="web-01 is not ready"):
             await hilait.ask()
@@ -356,23 +351,16 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
         key = Ed25519PrivateKey.generate().private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
         login(auth_method="key", secret=None, private_key_data=runtime.store.encrypt(key))
-        await page.click("Check now")
+        await press_check()
         await page.sees("web-01 refused this key for harbor-test. Check the username, and that the key is allowed there.", failed)
-
-        def says(reason):
-            async def check(profile):
-                raise SSHConnectionError("A text for agents.", "unreachable", reason)
-            return check
-        login(auth_method="key", secret=None, private_key="/nonexistent/web-01.key")
+        login(private_key_data=None)  # its key was in a file that is gone
         await page.click("Check now")
-        await page.sees("Hilait cannot read the private key file of web-01 on its own server. Press Edit connection and enter the key again.", failed)
-        assert "/nonexistent" not in await page.text() and await page.js(
-            "[...document.querySelectorAll('#modal button')].some(b => b.innerText === 'Edit connection')")
+        await page.sees("The private key of this account is not saved in Hilait. Enter it again.", failed)
 
-        login(host="web-01.example.com")
+        runtime.store.save_profiles([{**p, "host": "web-01.example.com"} if p["id"] == "web" else p for p in saved])
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
-        real = runtime.sessions.check
+        real = runtime.sessions.examine
         for reason, text in {
             "no_answer": "web-01.example.com did not answer. Check the address and that the machine is on.",
             "refused": "web-01.example.com is on, but does not accept SSH here. Check that SSH is running. "
@@ -380,15 +368,17 @@ async def test_a_check_that_fails_says_why_and_can_be_repeated(tmp_path):
             "not_ssh": "Something else than SSH answered at web-01.example.com. Check the port.",
             "unknown_name": "There is no machine with this address. Check the spelling.",
         }.items():
-            runtime.sessions.check = says(reason)
+            async def examine(*_, reason=reason, **__):
+                raise SSHConnectionError("A text for agents.", "unreachable", reason)
+            runtime.sessions.examine = examine
             await page.click("Check now")
             await page.sees(text, failed)
             assert "save it now" not in await page.text()
-        runtime.sessions.check = real
+        runtime.sessions.examine = real
         runtime.store.save_profiles(saved)
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
-        await page.click("Check now")  # the fingerprint was confirmed before
+        await press_check()
         await page.sees("Checked today at")
         assert await hilait.ask()
 
@@ -397,10 +387,7 @@ async def test_an_account_is_called_an_account_only_if_there_is_a_choice(tmp_pat
     async with world(tmp_path, "phone") as (hilait, page):
         runtime = hilait.app.state.runtime
         login, other = runtime.store.profiles()
-        shared = {key: value for key, value in login.items() if key not in ("username", "secret", "sudo_secret")}
-        accounts = [{"id": name, "name": name, "description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": False,
-                     "sudo_policy": "per_request", **{key: login[key] for key in ("username", "secret", "sudo_secret")}} for name in ("deploy", "admin")]
-        runtime.store.save_profiles([{**shared, "accounts": accounts, "default_account": "deploy"}, other])
+        runtime.store.save_profiles([with_accounts(login, "deploy", "admin"), other])
         for decision, text in {"Approve": "Codex can use the account admin on web-01 now, this once.",
                                "Deny": "Codex cannot use the account admin on web-01."}.items():
             access = (await hilait.agent("Codex", "request_access", connection="web", purpose=PURPOSE, account="admin"))["access"]
@@ -452,12 +439,11 @@ async def test_a_changed_machine_with_a_key_says_that_the_key_is_not_used(tmp_pa
         runtime = hilait.app.state.runtime
         key = Ed25519PrivateKey.generate().private_bytes(
             serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()).decode()
-        runtime.store.save_profiles([{**p, "auth_method": "key", "secret": None, "private_key_data": runtime.store.encrypt(key)}
-                                     for p in runtime.store.profiles()])
+        change_account(runtime.store, auth_method="key", secret=None, private_key_data=runtime.store.encrypt(key))
         known = runtime.store.read("known-hosts.json", {})
         runtime.store.write("known-hosts.json", {name: "SHA256:Ex4mpleEx4mpleEx4mpleEx4mpleEx4mpleEx4mple0" for name in known})
         with pytest.raises(Exception):  # Hilait notices the other identity at the next sign-in
-            await runtime.sessions.check(runtime.store.profiles()[0])
+            await runtime.sessions.examine(login_profile(runtime.store.profile("web"), None))
         await page.open(hilait.url)
         await page.click("web-01", "#machine-list")
         await page.sees("Press Check now in both cases: it compares the fingerprint first. If it is a new one, your key is not used before you say yes.")
@@ -854,7 +840,7 @@ async def test_a_stop_without_an_answer_is_sent_until_it_happened(tmp_path, scre
         assert hilait.grant(access).state == "Pending"
 
         # Your own session keeps its Disconnect, with its question.
-        session = await runtime.sessions.open({**runtime.store.profile("web"), "privilege": "legacy"})
+        session = await runtime.sessions.open(login_profile(runtime.store.profile("web"), None))
         await page.open(f"{hilait.url}/#watch={session.id}")
         await page.click("Disconnect", ".terminal-top")
         await page.js("window.fetch = (real => (path, options) => options?.method === 'DELETE' ? Promise.reject(new TypeError('Failed to fetch')) : real(path, options))(window.real = window.fetch)")
@@ -929,7 +915,7 @@ async def test_agent_access_does_not_move_after_it_is_drawn(tmp_path, screen, la
 
 
 SECRET_BOXES = {  # where to go, the boxes there, and one that is not secret
-    "connection": (["New connection", "Authentication & access"], ["#profile-form [name=secret]", "#profile-form [name=sudo_secret]"], "#profile-form [name=username]"),
+    "machine": (["Add a machine", "Key", "Agents may ask to use sudo"], ["#page [name=private_key]", "#page [name=sudo_secret]"], "#page [name=username]"),
     "secret": (["Settings", "Secrets", "Add secret"], ["#secret-form [name=value]"], "#secret-form [name=service]"),
     "review": (["Settings", "Activity review"], ["#review-form [name=api_key]"], "#review-form [name=endpoint]"),
     "backup": (["Settings", "Backup"], ["#backup-form [name=passphrase]", "#backup-form [name=again]"], None),
@@ -947,9 +933,9 @@ async def test_signed_out_means_emptied(tmp_path, place):
             await page.type(box, "invented-password")
         if plain:
             await page.type(plain, "invented-words")
-        eyes = "#modal .reveal button"
+        eyes = ":is(#modal, #page) .reveal button"
         await page.js(f"document.querySelectorAll('{eyes}').forEach(eye => eye.click())")
-        left = "[...document.querySelectorAll('#modal :is(input,textarea)')].filter(box => box.value.includes('invented-password')).length"
+        left = "[...document.querySelectorAll(':is(#modal, #page) :is(input,textarea)')].filter(box => box.value.includes('invented-password')).length"
         assert await page.js(left) == len(secret)
         await hilait.restart()
         await page.sees("Hilait restarted")
@@ -967,8 +953,8 @@ async def test_signing_out_empties_the_boxes_and_ends_the_session_without_the_li
         hilait.wire.cut_live()
         await page.sees(LINE, seconds=10)
         token = await page.js("sessionStorage.getItem('hilait-token')")
-        await page.js("""document.querySelector('#new-profile').click(), document.querySelector('#profile-form [name=secret]').value = 'invented-password',
-          document.querySelector('#sign-out').click(), window.box = document.querySelector('#profile-form [name=secret]').value""")
+        await page.js("""document.querySelector('#new-profile').click(), document.querySelector('#page [name=secret]').value = 'invented-password',
+          document.querySelector('#sign-out').click(), window.box = document.querySelector('#page [name=secret]').value""")
         assert await page.js("window.box ?? ''") == ""
         await page.sees("Use your passkey to continue.")
         status = await page.js(f"fetch('/api/state', {{headers: {{Authorization: 'Bearer ' + {json.dumps(token)}}}}}).then(answer => answer.status)")
@@ -1110,11 +1096,9 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
     async with world(tmp_path, "computer") as (hilait, page):
         runtime = hilait.app.state.runtime
         login, other = runtime.store.profiles()
-        shared = {key: value for key, value in login.items() if key not in ("username", "secret", "sudo_secret")}
-        ids = {"deploy": "6b1f0a52-0c1d-4b7e-9a55-1d2f3c4b5a60", "admin": "6b1f0a52-0c1d-4b7e-9a55-1d2f3c4b5a61"}
-        accounts = [{"id": ids[name], "name": name, "description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": name == "admin",
-                     "sudo_policy": "per_request", **{key: login[key] for key in ("username", "secret", "sudo_secret")}} for name in ("deploy", "admin")]
-        runtime.store.save_profiles([{**shared, "access_mode": "named", "accounts": accounts, "default_account": ids["deploy"]}, other])
+        machine = with_accounts(login, "deploy", "admin")
+        machine["accounts"][1]["extra_checks"] = True
+        runtime.store.save_profiles([machine, other])
         runtime.secrets.save({"name": "DEPLOY_TOKEN", "value": "invented-value-123", "service": "example.com",
                               "agent_ids": [runtime.store.agents()[0]["id"]], "profile_ids": ["web"]})
         silent = "Hilait did not answer, so this may not have happened. Press {} again."
@@ -1138,21 +1122,21 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
         assert runtime.secrets.public() == []
         await page.click("Close", "#modal")
 
-        menu = """document.querySelector('.machine[data-id=%s]').dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: 50, clientY: 50}))"""
-        await page.js(menu % "web")
-        await page.click("Edit connection")
-        await page.click("Authentication & access")
-        await page.js(f"document.querySelector('[data-edit=\"{ids['admin']}\"]').click()")
-        assert not await enabled(page, "Save account"), "what can give access waits for the connection"
-        await page.click("Delete account", "#modal")
-        await press("Delete account")  # it requires confirmation, so the passkey is asked as before
-        await page.until("document.querySelectorAll('[data-edit]').length === 1")
-        assert [row["id"] for row in runtime.store.profile("web")["accounts"]] == [ids["deploy"]]
-        await page.click("Close", "#modal")
+        await page.click("web-01", "#machine-list")
+        await page.js("[...document.querySelectorAll('#machine-page .card')].find(card => card.innerText.startsWith('admin')).querySelector('button').click()")
+        await page.sees("Change admin on web-01")
+        assert not await enabled(page, "Check and save"), "what can give access waits for the connection"
+        await page.click("Remove admin", "#page")
+        await page.sees("Remove admin from web-01?", "Its password is deleted from Hilait, and agents that use it are stopped. Nothing changes on web-01.")
+        await press("Remove admin")  # it requires confirmation, so the passkey is asked as before
+        await page.until("!document.querySelector('#machine-page').innerText.includes('admin')")
+        assert [row["id"] for row in runtime.store.profile("web")["accounts"]] == ["deploy"]
 
-        await page.js(menu % "backup")
-        await page.click("Delete connection")
-        await press("Delete connection")
+        await page.click("backup-01", "#machine-list")
+        await page.click("Remove backup-01", "#page")
+        await page.sees("Remove backup-01?", "Its accounts and passwords are deleted from Hilait, and agents that use it are stopped. "
+                        "Nothing changes on backup-01. The log stays.")
+        await press("Remove backup-01")
         await page.until("!document.querySelector('.machine[data-id=backup]')")
         assert [p["id"] for p in runtime.store.profiles()] == ["web"]
         await page.sees(LINE)
@@ -1262,6 +1246,7 @@ async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp
     async with world(tmp_path, "computer") as (hilait, page):
         runtime = hilait.app.state.runtime
         runtime.store.create_agent(name)
+        allow_all(runtime.store)
 
         async def own_place(selector: str, *names: str) -> None:
             await page.until(f"document.querySelector({json.dumps(selector)})?.getClientRects().length")

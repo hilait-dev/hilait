@@ -6,6 +6,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from machines import add_machine, change_account
+from hilait.agents import login_profile
 from hilait.server import create_app
 from hilait.sessions import HostKeyApprovalNeeded
 from hilait.server import run_agent_tool
@@ -32,14 +34,16 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
     profile = {"id":"machine-1", "name":"Loopback", "host":"127.0.0.1", "port":fixture_server,
                "username":"harbor-test", "secret":runtime.store.encrypt("loopback-fixture-only"),
                "platform":"unix", "allowed_agent_ids":None}
+    agent, token = runtime.store.create_agent("Fixture agent")
     runtime.store.save_profiles([profile])
+    login = login_profile(runtime.store.profile("machine-1"), None)
     with pytest.raises(HostKeyApprovalNeeded) as warning:
-        await runtime.sessions.open(profile)
+        await runtime.sessions.open(login)
     assert warning.value.fingerprint.startswith("SHA256:")
     endpoint = warning.value.host
     runtime.store.write("known-hosts.json", {endpoint:warning.value.fingerprint})
-    first = await runtime.sessions.open(profile)
-    second = await runtime.sessions.open(profile)
+    first = await runtime.sessions.open(login)
+    second = await runtime.sessions.open(login)
     try:
         await asyncio.sleep(.25)
         before = first.base_cursor + len(first.output)
@@ -56,7 +60,6 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
         assert base64.b64decode((await runtime.files.operate(first.id,"read","/test.txt"))["base64"]) == b"hello files"
         await runtime.files.copy(first.id,"remote","/test.txt","/copy.txt", destination_id=second.id)
         assert (tmp_path/"remote"/"copy.txt").read_bytes() == b"hello files"
-        agent, token = runtime.store.create_agent("Fixture agent")
         assert runtime.agents.visible_connections(agent)[0]["name"] == "Loopback"
         assert "host" not in runtime.agents.visible_connections(agent)[0]
         purpose = "Inspect the loopback fixture, read its test file, compare the result, and report the outcome without changing unrelated data."
@@ -64,7 +67,7 @@ async def test_ssh_host_trust_terminal_sftp_and_agent_scope(tmp_path, fixture_se
         with pytest.raises(PermissionError):
             runtime.agents.owned(agent, pending.id, active=True)
         await runtime.agents.approve(pending.id)
-        runtime.store.save_profiles([{**profile, "sudo_secret": runtime.store.encrypt("fixture-sudo-secret"), "sudo_policy": "never"}])
+        change_account(runtime.store, sudo_secret=runtime.store.encrypt("fixture-sudo-secret"), sudo_policy="never")
         sudo = await run_agent_tool(runtime, agent, "request_sudo", {"access": pending.id, "command": "true", "reason": "Check managed sudo without changing state."})
         assert sudo["exitCode"] == 0
         assert "managed sudo succeeded" in sudo["output"]
@@ -98,15 +101,16 @@ async def test_api_token_and_machine_authorization(tmp_path, unlock):
         assert (await client.get("/static/fonts/jetbrains-mono-latin-400-normal.woff2")).status_code == 200
         assert (await client.get("/api/state")).status_code == 401
         headers = {"Authorization":"Bearer "+unlock(runtime)}
-        created = await client.post("/api/profiles", headers=headers, json={"name":"One","host":"localhost","username":"ada"})
-        assert created.status_code == 200, created.text
-        profile = created.json()
-        assert "secret" not in profile
         agent = (await client.post("/api/agents", headers=headers, json={"name":"Agent"})).json()
         token = agent["token"]
         agent_headers = {"Authorization":"Bearer "+token}
+        login = {"username":"ada","secret":"sample-password","unchecked":True}
+        created = await client.post("/api/profiles", headers=headers, json={**login,"address":"one.example.com","agents":[agent["agent"]["id"]]})
+        assert created.status_code == 200, created.text
+        profile = created.json()["profile"]
+        assert "sample-password" not in created.text and "secret" not in profile["accounts"][0]
         listed = await client.post("/agent/connections", headers=agent_headers, json={})
-        assert listed.json()[0]["name"] == "One"
+        assert listed.json()[0]["name"] == "one"
         assert "host" not in listed.json()[0]
         purpose = "Check the saved machine's state and report what is available, without changing files, services, settings, or other resources."
         request = await client.post("/agent/request_access", headers=agent_headers, json={"connection":profile["id"],"purpose":purpose,"fileAccess":"Remote"})
@@ -121,7 +125,7 @@ async def test_api_token_and_machine_authorization(tmp_path, unlock):
         assert saved.status_code == 200, saved.text
         listed = await client.post("/api/profiles/order", headers=headers, json={"ids":[profile["id"]]})
         assert listed.status_code == 200
-        changed = await client.post("/api/profiles", headers=headers, json={**profile, "allowed_agent_ids": []})
+        changed = await client.post(f"/api/profiles/{profile['id']}/accounts", headers=headers, json={**login, "account":created.json()["account"], "agents":[]})
         assert changed.status_code == 200, changed.text
         assert (await client.post("/agent/connections", headers=agent_headers, json={})).json() == []
         assert runtime.agents.active_authorization(agent["agent"]["id"], profile["id"]) is None
@@ -171,23 +175,17 @@ async def test_named_login_over_ssh(tmp_path, fixture_server, unlock):
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
     agent, _ = runtime.store.create_agent("Frame Finch")
-    runtime.store.save_profiles([dict(id="studio", name="Studio", host="127.0.0.1", port=fixture_server,
-                                      username="viewer", allowed_agent_ids=[])])
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers) as client:
-        response = await client.post("/api/profiles/studio/accounts", json=dict(
-            name="videos", description="Render clips", username="harbor-test",
-            secret="loopback-fixture-only", allowed_agent_ids=[agent["id"]]))
-        assert response.status_code == 200
+        machine = await add_machine(client, address=f"127.0.0.1:{fixture_server}", username="harbor-test",
+                                    secret="loopback-fixture-only", agents=[agent["id"]])
+        assert machine["name"] == "harbor-fixture", "an address made of numbers: the name that the machine gives itself"
         request = await run_agent_tool(runtime, agent, "request_access", dict(
-            connection="studio", account="videos",
+            connection=machine["id"], account="harbor-test",
             purpose="Render the trailer for Moon Orchard and save the finished clip in the project folder."))
-        assert request["account"] == "videos" and not request["usedDefault"]
-        with pytest.raises(HostKeyApprovalNeeded) as warning:
-            await runtime.agents.approve(request["access"])
-        runtime.store.write("known-hosts.json", {warning.value.host: warning.value.fingerprint})
+        assert request["account"] == "harbor-test" and not request["usedDefault"]
         grant = await runtime.agents.approve(request["access"], duration_hours=1)
         assert runtime.sessions.get(grant.session_id).profile["username"] == "harbor-test"
-        assert runtime.audit.log_summaries()[0]["account"] == "videos"
+        assert runtime.audit.log_summaries()[0]["account"] == "harbor-test"
         approval = runtime.agents.active_authorizations()[0]
         await client.post(f"/api/authorizations/{approval['id']}/revoke")
         assert grant.state == "Revoked" and grant.session_id not in runtime.sessions.sessions

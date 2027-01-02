@@ -43,7 +43,7 @@ Files are in `<data folder>/data`. "Encrypted" means Fernet (AES-128-CBC with HM
 | Data | Protection |
 | --- | --- |
 | Connections, trusted host keys, standing authorizations | Encrypted as whole files |
-| SSH and sudo passwords, passphrases, uploaded and generated private keys | Encrypted on their own, inside the encrypted connections file. Never returned to the browser |
+| SSH and sudo passwords, passphrases and private keys | Encrypted on their own, inside the encrypted connections file. Never returned to the browser |
 | Agents (`agents.json`) | Names and token hashes in clear, so a request can be told that Hilait is locked. The token copy used to show the setup command is encrypted |
 | Secrets for agents (`secrets.enc`) | Encrypted as a whole file, and each value once more inside it. No page, address or agent tool returns a value |
 | Activity log, reviews, ntfy settings, token requests, approval policy | Encrypted |

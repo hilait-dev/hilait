@@ -1,6 +1,7 @@
 """Groups sort the connection list. They never change what an agent may see or do."""
 import httpx
 
+from machines import allow_all
 from hilait import backup
 from hilait.server import create_app
 
@@ -24,15 +25,16 @@ async def test_groups_from_the_first_one_to_the_last(tmp_path, unlock):
             return answer.json()
 
         async def machine(name, **more):
-            return await send("/api/profiles", {"name": name, "host": name, "username": "ada", **more})
+            return (await send("/api/profiles", {"address": name, "username": "ada", "secret": "sample-password", "unchecked": True, **more}))["profile"]
 
         def groups_of():
             names = {g["id"]: g["name"] for g in runtime.state()["groups"]}
-            return {p["name"]: names.get(p["group_id"]) for p in runtime.state()["profiles"]}
+            return {p["name"]: names.get(p.get("group_id")) for p in runtime.state()["profiles"]}
 
         web, db, nas = [(await machine(name))["id"] for name in ("web", "db", "nas")]
         assert runtime.state()["groups"] == [] and set(groups_of().values()) == {None}
         _, token = runtime.store.create_agent("Claude")
+        allow_all(runtime.store)
         agent = runtime.store.agent_for_token(token)
         before = runtime.agents.visible_connections(agent)
 
@@ -43,12 +45,12 @@ async def test_groups_from_the_first_one_to_the_last(tmp_path, unlock):
         await send("/api/groups", {"name": "Test", "id": "nothing"}, 404)
         assert [g["name"] for g in runtime.groups.all()] == ["Work"]
 
-        # A new group can be added together with a connection, and later saves keep it.
-        pi = await machine("pi", group_name="Homelab")
-        home = pi["group_id"]
-        await send("/api/profiles", {"id": pi["id"], "name": "pi4", "host": "pi", "username": "ada"})
+        # A new machine has no group, and changing a machine keeps the one that it has.
+        pi = await machine("pi")
+        assert groups_of()["pi"] is None
+        home = (await send("/api/groups", {"name": "Homelab", "connection_ids": [pi["id"]]}))["id"]
+        await send(f"/api/profiles/{pi['id']}/name", {"name": "pi4"})
         assert groups_of()["pi4"] == "Homelab"
-        await send("/api/profiles", {"id": pi["id"], "name": "pi4", "host": "pi", "username": "ada", "group_id": "nothing"}, 404)
 
         # A drag saves the order and the group in one request, or neither.
         order = [nas, web, db, pi["id"]]

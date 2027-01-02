@@ -1,6 +1,8 @@
 import httpx
 import paramiko
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import BestAvailableEncryption, Encoding, PrivateFormat
 from datetime import datetime, timedelta, timezone
 
 from hilait.agents import login_profile
@@ -17,8 +19,8 @@ def test_authorizations_state_only_exposes_current_access(tmp_path, unlock):
     unlock(runtime)
     profile = {"id": "host", "name": "Host", "host": "localhost", "username": "viewer",
                "access_mode": "legacy", "credential_revisions": {"legacy": 0}}
-    runtime.store.save_profiles([profile])
     agent, _ = runtime.store.create_agent("Review agent")
+    runtime.store.save_profiles([profile])
     current = runtime.agents.create_authorization(agent["id"], "host", 1, "None")
     assert [item["id"] for item in runtime.state()["authorizations"]] == [current["id"]]
 
@@ -62,51 +64,27 @@ async def test_making_elevated_authorization_permanent_requires_confirmation(tmp
 
 
 @pytest.mark.asyncio
-async def test_authentication_methods_are_separate_and_switching_clears_old_secret(tmp_path, unlock, monkeypatch):
-    app = create_app(tmp_path)
-    runtime = app.state.runtime
-    headers = {"Authorization": "Bearer " + unlock(runtime)}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        initial = await client.post("/api/profiles", headers=headers, json={
-            "name": "Host", "host": "localhost", "username": "viewer", "secret": "normal-password",
-            "access_mode": "tiered", "normal_unprivileged_confirmed": True,
-            "elevated_username": "operator", "elevated_auth_method": "key",
-            "elevated_private_key": "/keys/operator", "elevated_secret": "key-passphrase"})
-        assert initial.status_code == 200, initial.text
-        public = initial.json()
-        assert public["auth_method"] == "password"
-        assert public["elevated_auth_method"] == "key"
-        saved = runtime.store.profile(public["id"])
-        assert login_profile(saved, "elevated")["auth_method"] == "key"
-        attempts = []
+async def test_each_account_signs_in_with_its_own_login(tmp_path, unlock, monkeypatch):
+    runtime = create_app(tmp_path / "data").state.runtime
+    unlock(runtime)
+    key = Ed25519PrivateKey.generate()
+    (tmp_path / "operator").write_text(key.private_bytes(Encoding.PEM, PrivateFormat.OpenSSH, BestAvailableEncryption(b"key-passphrase")).decode())
+    runtime.store.save_profiles([{
+        "id": "host", "name": "Host", "host": "localhost", "username": "viewer", "secret": runtime.store.encrypt("normal-password"),
+        "access_mode": "tiered", "elevated_username": "operator", "elevated_auth_method": "key",
+        "elevated_private_key": str(tmp_path / "operator"), "elevated_secret": runtime.store.encrypt("key-passphrase")}])
+    attempts = []
 
-        def capture_connect(self, *args, **kwargs):
-            attempts.append(kwargs)
-            raise RuntimeError("captured SSH arguments")
+    def capture_connect(self, *args, **kwargs):
+        attempts.append(kwargs)
+        raise RuntimeError("captured SSH arguments")
 
-        monkeypatch.setattr(paramiko.SSHClient, "connect", capture_connect)
-        for privilege in ("normal", "elevated"):
-            with pytest.raises(RuntimeError, match="captured SSH arguments"):
-                await runtime.sessions.open(login_profile(saved, privilege))
-        assert (attempts[0]["password"], attempts[0]["passphrase"], attempts[0]["key_filename"]) == (
-            "normal-password", None, None)
-        assert (attempts[1]["password"], attempts[1]["passphrase"], attempts[1]["key_filename"]) == (
-            None, "key-passphrase", "/keys/operator")
-
-        switched = await client.post("/api/profiles", headers=headers, json={
-            **public, "auth_method": "key", "private_key": "/keys/viewer",
-            "elevated_auth_method": "password"})
-        assert switched.status_code == 200, switched.text
-        new_public = switched.json()
-        assert not new_public["has_saved_secret"]
-        assert not new_public["has_saved_elevated_secret"]
-        changed = runtime.store.profile(public["id"])
-        assert changed["secret"] is None and changed["elevated_secret"] is None
-        assert changed["elevated_private_key"] == ""
-        assert login_profile(changed, "elevated")["auth_method"] == "password"
-        invalid = await client.post("/api/profiles", headers=headers, json={
-            **new_public, "auth_method": "key", "private_key": ""})
-        assert invalid.status_code == 400
+    monkeypatch.setattr(paramiko.SSHClient, "connect", capture_connect)
+    for privilege in ("normal", "elevated"):
+        with pytest.raises(RuntimeError, match="captured SSH arguments"):
+            await runtime.sessions.open(login_profile(runtime.store.profile("host"), privilege))
+    assert [(a["username"], a["password"]) for a in attempts] == [("viewer", "normal-password"), ("operator", None)]
+    assert attempts[0]["pkey"] is None and attempts[1]["pkey"].get_name() == "ssh-ed25519"
 
 
 @pytest.mark.asyncio
@@ -115,17 +93,16 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        ordinary = await client.post("/api/profiles", headers=headers, json={
-            "name": "Host", "host": "localhost", "username": "viewer", "access_mode": "tiered",
-            "elevated_username": "operator", "normal_unprivileged_confirmed": True,
-            "secret": "normal-pass", "elevated_secret": "elevated-pass"})
-        assert ordinary.status_code == 200, ordinary.text
-        profile = ordinary.json()
-        assert profile["has_saved_elevated_secret"] is True
-        assert "elevated_secret" not in profile
         agent_response = (await client.post("/api/agents", headers=headers, json={"name": "Test agent"})).json()
         agent = agent_response["agent"]
         token = agent_response["token"]
+        runtime.store.save_profiles([{
+            "id": "host", "name": "Host", "host": "localhost", "username": "viewer", "access_mode": "tiered", "elevated_username": "operator",
+            "secret": runtime.store.encrypt("normal-pass"), "elevated_secret": runtime.store.encrypt("elevated-pass"),
+            "sudo_secret": runtime.store.encrypt("never-used")}])
+        profile = runtime.state()["profiles"][0]
+        assert profile["accounts"][1]["has_saved_secret"] is True
+        assert "secret" not in profile["accounts"][1]
         agent_headers = {"Authorization": "Bearer " + token}
         connections = (await client.post("/agent/connections", headers=agent_headers, json={})).json()
         assert connections[0]["privileges"] == ["normal"]
@@ -134,8 +111,7 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
             "connection": profile["id"], "privilege": "elevated", "purpose": PURPOSE})
         assert denied.status_code == 403
         allowed = await client.post(f"/api/agents/{agent['id']}/permissions", headers=headers,
-                                    json={"connection_ids": [profile["id"]],
-                                          "elevated_connection_ids": [profile["id"]]})
+                                    json={"accounts": {"host": ["normal", "elevated"]}})
         assert allowed.status_code == 200, allowed.text
         connections = (await client.post("/agent/connections", headers=agent_headers, json={})).json()
         assert connections[0]["privileges"] == ["normal", "elevated"]
@@ -151,7 +127,7 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
             "connection": profile["id"], "privilege": "normal", "purpose": PURPOSE})
         assert normal.status_code == 200, normal.text
         normal_grant = runtime.agents.grants[normal.json()["access"]]
-        with pytest.raises(PermissionError, match="normal access"):
+        with pytest.raises(PermissionError, match="No sudo password is saved"):
             await _sudo(runtime, normal_grant, "id", "Check my privileges")
         unconfirmed = await client.post("/api/authorizations", headers=headers, json={
             "agent_id": agent["id"], "profile_id": profile["id"], "privilege": "elevated",
@@ -168,38 +144,15 @@ async def test_tiers_keep_credentials_permissions_and_authorizations_separate(tm
         elevated_login = login_profile(saved, "elevated")
         assert normal_login["username"] == "viewer"
         assert runtime.store.decrypt(normal_login["secret"]) == "normal-pass"
-        assert "elevated_secret" not in normal_login
         assert elevated_login["username"] == "operator"
         assert runtime.store.decrypt(elevated_login["secret"]) == "elevated-pass"
         normal_authorization = runtime.agents.create_authorization(
             agent["id"], profile["id"], None, "None", permanent=True, privilege="normal")
-        changed = await client.post("/api/profiles", headers=headers, json={
-            **profile, "elevated_secret": "new-elevated-pass"})
+        changed = await client.post("/api/profiles/host/accounts", headers=headers, json={
+            "account": "elevated", "username": "operator", "secret": "new-elevated-pass", "agents": [agent["id"]], "unchecked": True})
         assert changed.status_code == 200, changed.text
         assert runtime.agents.active_authorization(agent["id"], profile["id"], "normal")["id"] == normal_authorization["id"]
         assert runtime.agents.active_authorization(agent["id"], profile["id"], "elevated") is None
-
-
-@pytest.mark.asyncio
-async def test_legacy_profile_requires_opt_in_and_unprivileged_confirmation(tmp_path, unlock):
-    app = create_app(tmp_path)
-    runtime = app.state.runtime
-    headers = {"Authorization": "Bearer " + unlock(runtime)}
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
-        created = await client.post("/api/profiles", headers=headers,
-                                    json={"name": "Old", "host": "localhost", "username": "root"})
-        assert created.status_code == 200
-        assert created.json()["access_mode"] == "legacy"
-        profile_id = created.json()["id"]
-        invalid = await client.post("/api/profiles", headers=headers, json={
-            "id": profile_id, "name": "Old", "host": "localhost", "username": "root",
-            "access_mode": "tiered", "elevated_username": "admin"})
-        assert invalid.status_code == 400
-        same_account = await client.post("/api/profiles", headers=headers, json={
-            "id": profile_id, "name": "Old", "host": "localhost", "username": "root",
-            "access_mode": "tiered", "elevated_username": "root",
-            "normal_unprivileged_confirmed": True})
-        assert same_account.status_code == 400
 
 
 @pytest.mark.asyncio

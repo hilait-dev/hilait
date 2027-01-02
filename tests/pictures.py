@@ -17,7 +17,9 @@ import browser as chrome  # noqa: E402
 import test_approve_in_browser as approve  # noqa: E402
 from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
+from hilait.agents import login_profile  # noqa: E402
 from hilait.encoding import b64url  # noqa: E402
+from machines import allow_all, change_account, with_accounts  # noqa: E402
 from soft_authenticator import SoftAuthenticator, set_up  # noqa: E402
 
 # "zoomed" is the computer with everything at 200 percent.
@@ -70,14 +72,11 @@ class Camera:
 async def machines(hilait) -> None:
     """Five machines: two ready, one never checked, one with another identity, one with two accounts."""
     store = hilait.app.state.runtime.store
-    saved = {key: value for key, value in store.profiles()[0].items() if key not in ("id", "name", "host", "port")}
-    saved["username"] = "harbor-test"
-    login = {key: saved[key] for key in ("username", "secret", "sudo_secret")}
-    account = {**login, "description": "", "auth_method": "password", "allowed_agent_ids": None, "extra_checks": False, "sudo_policy": "per_request"}
-    rows = [{**saved, "id": name, "name": name, "host": f"{name}.example.com", "port": 22} for name in ("web-01", "backup-01", "db-01", "build-01", "files-01")]
-    shared = {key: value for key, value in rows[1].items() if key not in login}
-    rows[1] = {**shared, "accounts": [{**account, "id": "deploy", "name": "deploy"}, {**account, "id": "admin", "name": "admin"}], "default_account": "deploy"}
+    rows = [{**store.profiles()[0], "id": name, "name": name, "host": f"{name}.example.com", "port": 22} for name in ("web-01", "backup-01", "db-01", "build-01", "files-01")]
+    rows[0]["accounts"] = [{**rows[0]["accounts"][0], "username": "deploy"}]
+    rows[1] = with_accounts(rows[1], "deploy", "admin")
     store.save_profiles(rows)
+    change_account(store, "files-01", sudo="free")
     known = next(iter(store.read("known-hosts.json", {}).values()))
     store.write("known-hosts.json", {f"[{name}.example.com]:22": known for name in ("web-01", "backup-01", "files-01")} | {"[db-01.example.com]:22": OTHER})
 
@@ -100,6 +99,43 @@ async def read(page) -> None:
       if (!more.hidden) more.querySelector('button').click(); return !approve.disabled; })()""", 30)
 
 
+async def forms(hilait, page, take) -> None:
+    """The form of a machine with a password, a key and an error, and the page of a machine with its forms."""
+    async def write(name: str, text: str) -> None:
+        await page.until(f"[...document.querySelectorAll('#page [name={name}]')].some(box => box.getClientRects().length && (box.value = '', box.focus(), true))")
+        await page.send("Input.insertText", text=text)
+    await page.click("Add a machine")
+    await take("add")
+    await write("address", "app-01.example.com")
+    await write("username", "deploy")
+    await write("secret", "wrong")
+    await page.click("Agents may ask to use sudo", "#page")
+    await page.click("Claude Code", "#page")
+    await page.click("Check and save")
+    await page.sees("Is this your machine?")
+    await take("add-fingerprint")
+    await page.click("Yes, it is my machine")
+    await page.sees("refused this username and password")
+    await take("add-wrong")
+    await page.click("Key", "#page")
+    await page.js("document.querySelector('#page form:not(.hidden) [name=private_key]').value = '-----BEGIN ENCRYPTED PRIVATE KEY-----'")
+    await write("username", "deploy")
+    await take("add-key")
+    await page.click("Machines", "#page")
+    await page.open(hilait.url)
+    await page.click("backup-01", "#machine-list")
+    await page.sees("Checked")
+    await take("machine")
+    await page.click("Change", "#machine-page .card")
+    await write("secret", "another")
+    await take("account")
+    await page.click("backup-01", "#page")
+    await page.click("Change", "#machine-page .card:last-of-type")
+    await page.sees("Change the address")
+    await take("address")
+    await page.open(hilait.url)
+
+
 async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
     chrome.SCREENS[screen] = SCREENS[screen]
     camera = Camera(folder, screen, only)
@@ -111,6 +147,7 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             take = lambda name: camera.take(page, name)  # noqa: E731
             await machines(hilait)
             store.create_agent(LONG_AGENT)
+            allow_all(store)
             for name, value in (("DEPLOY_TOKEN", "invented-value-1"), ("TAILSCALE_KEY", "invented-value-2")):
                 runtime.secrets.save({"name": name, "service": "example.com", "value": value, "profile_ids": [p["id"] for p in store.profiles()],
                                       "agent_ids": [a["id"] for a in store.agents()]})
@@ -126,7 +163,9 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.open(hilait.url)
             await page.sees("build-01")
             await take("machines")
-            await page.click("Connection build-01", "#machine-list")
+            if not only or only & {"add", "add-key", "add-wrong", "add-fingerprint", "machine", "account", "address"}:
+                await forms(hilait, page, take)
+            await page.click("build-01", "#machine-list")
             await page.sees("Check now")
             await take("machine-not-checked")
             await page.click("Check now")
@@ -134,27 +173,21 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await take("fingerprint")
             await page.click("No, cancel")
             await page.open(hilait.url)
-            await page.click("Connection build-01", "#machine-list")
+            await page.click("build-01", "#machine-list")
             good = store.profiles()
-            store.save_profiles([{**p, "secret": store.encrypt("wrong")} if p["id"] == "build-01" else p for p in good])
+            change_account(store, "build-01", secret=store.encrypt("wrong"))
             await page.click("Check now")
             await page.click("Yes, it is my machine")
-            await page.until("document.querySelector('#sheet-error,.toast')?.innerText || document.querySelector('.toast,#toast')?.innerText")
-            await asyncio.sleep(1)
+            await page.sees("refused this username and password")
             await take("check-refused")
-            no_key_file = {"auth_method": "key", "secret": None, "private_key": "/nonexistent/example.key"}
-            store.save_profiles([{**p, **no_key_file} if p["id"] == "build-01" else p for p in good])
-            await page.click("Check now")
-            await page.sees("cannot read the private key file of build-01")
-            await take("check-key-file")
             store.save_profiles(good)
             try:  # Hilait notices the other identity at the next sign-in
-                await runtime.sessions.check(next(p for p in good if p["id"] == "db-01"))
+                await runtime.sessions.examine(login_profile(store.profile("db-01"), None))
             except Exception:
                 pass
             await page.open(hilait.url)
             await page.sees("Identity changed.")
-            await page.click("Connection db-01", "#machine-list")
+            await page.click("db-01", "#machine-list")
             await page.sees("If you reinstalled it, this is normal.")
             await take("machine-identity-changed")
             await page.click("Check now")
@@ -350,18 +383,12 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             access = await ask("Claude Code", "files-01")
             good = store.profiles()
             runtime.passkeys.set_policy("off")
-            store.save_profiles([{**p, "secret": store.encrypt("wrong")} if p["id"] == "files-01" else p for p in good])
+            change_account(store, "files-01", secret=store.encrypt("wrong"))
             await show(access)
             await read(page)
             await page.click("Approve")
             await page.sees("refused the saved login")
             await take("approve-login-refused")
-            store.save_profiles([{**p, **no_key_file} if p["id"] == "files-01" else p for p in good])
-            await show(access)
-            await read(page)
-            await page.click("Approve")
-            await page.sees("cannot read the private key file of files-01")
-            await take("approve-key-file")
             store.save_profiles(good)
             await hilait.machine.stop()
             await show(access)

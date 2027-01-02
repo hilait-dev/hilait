@@ -7,7 +7,7 @@ until someone signs in. Ordinary settings (folders, retention, review thresholds
 
 from __future__ import annotations
 
-from .accounts import accounts, default_id
+from .accounts import accounts, mark_unchecked, modern, sudo_line
 
 import base64
 import hashlib
@@ -44,11 +44,10 @@ def utc_now() -> str:
 
 
 # Always encrypted, whichever accessor is used: they map the owner's network.
-PRIVATE_FILES = {"connections.json", "connection-groups.json", "known-hosts.json", "unchecked-logins.json",
-                 "authorizations.json"}
-# Fields of a saved connection that are additionally encrypted on their own and never leave the server.
-SECRET_FIELDS = ("secret", "sudo_secret", "elevated_secret", "elevated_sudo_secret",
-                 "private_key_data", "elevated_private_key_data")
+PRIVATE_FILES = {"connections.json", "connection-groups.json", "known-hosts.json", "authorizations.json"}
+UNCHECKED = "unchecked-logins.json"  # up to 1.3.5; an account has a mark of its own now
+# Fields of an account that are additionally encrypted on their own and never leave the server.
+SECRET_FIELDS = ("secret", "sudo_secret", "private_key_data")
 
 def _private_file(path: Path) -> None:
     """Reject redirected or shared secret files before reading them."""
@@ -191,7 +190,20 @@ class Store:
         return self.read("connections.json", [])
 
     def save_profiles(self, profiles: list[dict]) -> None:
-        self.write("connections.json", profiles)
+        agents = self.agents()
+        self.write("connections.json", [modern(profile, self, agents) for profile in profiles])
+
+    def update_profiles(self) -> list[tuple[str, str, str]]:
+        """Bring what earlier versions saved into the form of today. Returns the key files that could not be read."""
+        problems: list[tuple[str, str, str]] = []
+        old, agents, waiting = self.profiles(), self.agents(), self.read_secure(UNCHECKED, {})
+        new = [modern(profile, self, agents, problems) for profile in old]
+        if waiting:
+            mark_unchecked(new, self.read("known-hosts.json", {}), waiting)
+        if new != old or waiting:
+            self.save_profiles(new)
+            self.path(UNCHECKED).unlink(missing_ok=True)
+        return problems
 
     def public_profile(self, profile: dict, *, agent: bool = False) -> dict:
         if agent:
@@ -200,21 +212,10 @@ class Store:
                 "platform": profile.get("platform", "unix"),
                 "capabilities": ["terminal", "files"] + ([] if profile.get("platform") == "windows" else ["sudo", "chmod", "symlink"]),
             }
-        result = self._public_login(profile)
-        result["accounts"] = [self._public_login(row) for row in accounts(profile)]
-        result["default_account"] = default_id(profile)
-        return result
-
-    @staticmethod
-    def _public_login(profile):
-        hidden = {"accounts", *SECRET_FIELDS, "setup_password_hash", "elevated_setup_password_hash"}
-        return {**{k: v for k, v in profile.items() if k not in hidden},
-                "has_saved_secret": bool(profile.get("secret")),
-                "has_uploaded_key": bool(profile.get("private_key_data")),
-                "has_uploaded_elevated_key": bool(profile.get("elevated_private_key_data")),
-                "has_saved_sudo_secret": bool(profile.get("sudo_secret")),
-                "has_saved_elevated_secret": bool(profile.get("elevated_secret")),
-                "has_saved_elevated_sudo_secret": bool(profile.get("elevated_sudo_secret"))}
+        return {**profile, "accounts": [{
+            **{k: v for k, v in row.items() if k not in SECRET_FIELDS and k != "old_name"},
+            "has_saved_secret": bool(row.get("secret")), "has_key": bool(row.get("private_key_data")),
+            "has_saved_sudo_secret": bool(row.get("sudo_secret")), "sudo_line": sudo_line(profile, row)} for row in accounts(profile)]}
 
     def profile(self, profile_id: str) -> dict:
         return next((p for p in self.profiles() if p["id"] == profile_id), None) or _missing("Connection")

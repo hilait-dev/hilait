@@ -61,8 +61,13 @@
       write(add(label, 'span'), title);
     }
   }
+  /** What the owner has to know about sudo, as [text, class]. */
+  const sudoLine = (kind, machine) => ({no: ['Sudo: no'], asks: ['Sudo: only after you approve each command'],
+    free: [`Sudo: yes, without asking you. ${machine} allows it without a password.`, 'caution-text'],
+    root: [`This account is root. It can change everything on ${machine}.`, 'caution-text']})[kind] || ['Sudo: Hilait has not checked this account yet'];
   function accessDetails(body, item) {
-    add(body, 'small', item.sudoAvailable ? 'Can request sudo through Hilait' : 'Hilait sudo requests unavailable');
+    const [sudo, caution] = sudoLine(item.sudo, item.connection);
+    add(body, caution ? 'p' : 'small', sudo, caution && 'caution');
     if (item.fileAccess === 'Remote') add(body, 'small', 'Includes file tools on this machine.');
     if (item.fileAccess === 'LocalTransfers') add(body, 'small', 'Includes file tools and a transfer folder on the Hilait server.');
     choices(body, [['once',['This once']],['hour',['One hour']],['permanent',['Until I revoke it']]]);
@@ -233,5 +238,5 @@
     everything = reading(panel, body, strip, more, status, paintApprove);
     return update;
   }
-  window.HilaitRequests = {waiting, asked, show, add, write, name, target};
+  window.HilaitRequests = {waiting, asked, show, add, write, name, target, sudoLine};
 })();

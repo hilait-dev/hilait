@@ -66,7 +66,7 @@ async def test_only_name_an_account_when_there_is_a_choice(tmp_path, unlock):
     one = await rt.agents.request(agent, "one", purpose)
     two = await rt.agents.request(agent, "two", purpose)
     assert one.notification_title() == "Frame Finch wants to use Studio"
-    assert two.notification_title() == "Frame Finch wants to use the account normal on Studio"
+    assert two.notification_title() == "Frame Finch wants to use the account demo on Studio"
     assert not one.public()["multipleAccounts"] and two.public()["multipleAccounts"]
 
 

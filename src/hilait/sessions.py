@@ -17,11 +17,10 @@ import paramiko
 from paramiko.ssh_exception import NoValidConnectionsError
 
 from .keys import KeyPassphraseNeeded, load_private_key
+from . import remote_exec
+from .accounts import account, accounts, endpoint
 from .hiding import Hiding
 from .storage import Audit, Store, utc_now
-
-
-UNCHECKED = "unchecked-logins.json"
 
 
 class HostKeyApprovalNeeded(Exception):
@@ -34,8 +33,8 @@ class SSHConnectionError(Exception):
     """The machine could not be reached or refused the login (reported as HTTP 502).
 
     `code` tells the page which of the two it was: "unreachable" or "login". It is empty for anything else.
-    `reason` is more exact, for the text that only the owner sees: "login", "no_answer", "refused", "not_ssh",
-    "unknown_name" or "key_file" (the key file on the Hilait server cannot be read).
+    `reason` is more exact, for the text that only the owner sees: "login", "no_answer", "refused", "not_ssh"
+    or "unknown_name".
     """
 
     def __init__(self, message: str, code: str = "", reason: str = "") -> None:
@@ -68,8 +67,6 @@ def _reason(exc: BaseException, host: str, seconds: float) -> str:
     # The words of a UnicodeError differ between versions of Python, so the address itself is tried.
     if isinstance(exc, socket.gaierror) or isinstance(exc, UnicodeError) and not _can_be_a_name(host):
         return "unknown_name"
-    if isinstance(exc, OSError) and exc.filename:  # a file on this server, not the network
-        return "key_file"
     # Paramiko reports an address without a route in the same way as one that refuses.
     tried = exc.errors.values() if isinstance(exc, NoValidConnectionsError) else (exc,)
     if any(isinstance(problem, ConnectionRefusedError) for problem in tried):
@@ -89,13 +86,8 @@ def _connection_problem(name: str, host: str, exc: BaseException, seconds: float
         return SSHConnectionError(f"{name} did not answer within 20 seconds. It may be off, rebooting or unreachable.", "unreachable", reason)
     if isinstance(exc, ConnectionRefusedError) or "Unable to connect" in str(exc):
         return SSHConnectionError(f"{name} refused the SSH connection. Its SSH service may not be running.", "unreachable", reason)
-    code = {"": "", "login": "login", "key_file": "login"}.get(reason, "unreachable")
+    code = {"": "", "login": "login"}.get(reason, "unreachable")
     return SSHConnectionError(f"Could not open an SSH session on {name}: {type(exc).__name__}: {exc}".rstrip(": "), code, reason)
-
-
-def endpoint(profile: dict) -> str:
-    """The name under which the fingerprint of a machine is saved."""
-    return f"[{profile['host'].lower()}]:{int(profile.get('port', 22))}"
 
 
 PROBE_TIMEOUT = 5.0
@@ -138,15 +130,16 @@ async def probe_ssh(name: str, host: str, port: int, timeout: float = PROBE_TIME
 
 
 class _TrustPolicy(paramiko.MissingHostKeyPolicy):
-    def __init__(self, store: Store, endpoint: str) -> None:
-        self.store, self.endpoint = store, endpoint
+    """Nothing is sent to a machine before it showed the expected fingerprint."""
+
+    def __init__(self, place: str, expected: str | None, known: str | None) -> None:
+        self.place, self.expected, self.known = place, expected, known
 
     def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
         fingerprint = "SHA256:" + base64.b64encode(hashlib.sha256(key.asbytes()).digest()).decode().rstrip("=")
-        previous = self.store.read("known-hosts.json", {}).get(self.endpoint)
-        if previous != fingerprint:
+        if self.expected != fingerprint:
             kind = key.get_name().removeprefix("ssh-").split("-")[0]  # as in the name of the file on the machine
-            raise HostKeyApprovalNeeded(self.endpoint, fingerprint, previous, kind)
+            raise HostKeyApprovalNeeded(self.place, fingerprint, self.known if self.known != fingerprint else None, kind)
 
 
 @dataclass
@@ -234,66 +227,54 @@ class SessionManager:
         self.changed: dict[str, str] = {}  # machines that showed another fingerprint -> the one that was saved then
         self.on_close: Callable[[Session], None] | None = None
 
-    def trust(self, host: str, fingerprint: str) -> str | None:
-        """Save a fingerprint that the owner confirmed, and return the earlier one. The login is not checked yet."""
-        hosts = self.store.read("known-hosts.json", {})
-        previous = hosts.get(host)
-        if previous != fingerprint:
-            # This first: if Hilait stops in between, the machine stays unchecked.
-            self.store.write(UNCHECKED, {**self.store.read(UNCHECKED, {}), host: fingerprint})
-            self.store.write("known-hosts.json", {**hosts, host: fingerprint})
-        return previous
-
-    def confirmed(self) -> tuple[dict, dict]:
-        """The confirmed fingerprints, and those of them with which no login has worked yet."""
-        return self.store.read("known-hosts.json", {}), self.store.read(UNCHECKED, {})
-
-    def readiness(self, profile: dict, confirmed: tuple[dict, dict] | None = None) -> str:
-        """Whether agents may ask for this machine: "ready", "unchecked" (no fingerprint was ever confirmed, or no
-        login has worked since), or "changed" (it showed another fingerprint than the confirmed one, and the owner
-        has not checked it since)."""
-        hosts, unchecked = confirmed or self.confirmed()
+    def readiness(self, profile: dict, key: str | None = None, hosts: dict | None = None) -> str:
+        """Whether agents may ask for this account (or for any, without `key`): "ready", "unchecked" (its login has never
+        worked), or "changed" (the machine showed another fingerprint than the confirmed one, and the owner has not
+        checked it since)."""
         place = endpoint(profile)
-        known = hosts.get(place)
+        known = (self.store.read("known-hosts.json", {}) if hosts is None else hosts).get(place)
         if known and self.changed.get(place) == known:
             return "changed"
-        return "unchecked" if not known or unchecked.get(place) == known else "ready"
+        rows = accounts(profile) if key is None else [account(profile, key)]
+        return "ready" if known and not all(row.get("unchecked") for row in rows) else "unchecked"
 
-    def _login_worked(self, place: str, fingerprint: str | None) -> None:
+    def confirm(self, place: str, fingerprint: str) -> str | None:
+        """Save the fingerprint that the owner confirmed and with which a login has worked. Returns the one before, if it was another."""
+        hosts = self.store.read("known-hosts.json", {})
+        previous = hosts.get(place)
+        if previous != fingerprint:
+            self.store.write("known-hosts.json", {**hosts, place: fingerprint})
         self.changed.pop(place, None)
-        unchecked = self.store.read(UNCHECKED, {})
-        if fingerprint and unchecked.get(place) == fingerprint:  # not one that was confirmed in the meantime
-            del unchecked[place]
-            self.store.write(UNCHECKED, unchecked)
+        return previous if previous != fingerprint else None
 
-    async def _connect(self, profile: dict, secret: str | None, shell: bool):
-        """Sign in, and open a terminal if `shell`. The login is sent only after the fingerprint was compared."""
-        credential = secret if secret is not None else self.store.decrypt(profile.get("secret"))
-        key_data = profile.get("private_key_data")
-        auth_method = profile.get("auth_method", "key" if profile.get("private_key") or key_data else "password")
-        if auth_method not in {"password", "key"} or (auth_method == "key" and not (key_data or profile.get("private_key"))):
-            raise SavedLoginUnusable("Invalid SSH authentication setup for this connection.")
+    async def _connect(self, profile: dict, shell: bool, fingerprint: str | None = None):
+        """Sign in, and open a terminal if `shell`. The login is sent only after the machine showed `fingerprint`, which the
+        owner has just confirmed, or else the saved one. Returns that fingerprint too."""
+        credential = self.store.decrypt(profile.get("secret"))
+        key_data, auth_method = profile.get("private_key_data"), profile["auth_method"]
+        if auth_method == "key" and not key_data:
+            raise SavedLoginUnusable("The private key of this account is not saved in Hilait. Enter it again.")
         pkey = None
-        if auth_method == "key" and key_data:
-            # Uploaded key: decrypted and parsed in memory only, never written to disk.
+        if auth_method == "key":
+            # Decrypted and parsed in memory only, never written to disk.
             try:
                 pkey = await asyncio.to_thread(load_private_key, self.store.decrypt(key_data), credential or None)
             except KeyPassphraseNeeded as exc:
-                raise SavedLoginUnusable("This connection's private key is encrypted. Enter its passphrase to connect.") from exc
+                raise SavedLoginUnusable("The private key of this account needs a passphrase. Enter the key again, with its passphrase.") from exc
             except ValueError as exc:
                 raise SavedLoginUnusable(str(exc)) from exc
 
-        known = self.store.read("known-hosts.json", {}).get(endpoint(profile))
+        place = endpoint(profile)
+        known = self.store.read("known-hosts.json", {}).get(place)
+        expected = fingerprint or known
 
         def connect() -> tuple[paramiko.SSHClient, paramiko.Channel | None]:
             client, started = paramiko.SSHClient(), time.monotonic()
-            client.set_missing_host_key_policy(_TrustPolicy(self.store, endpoint(profile)))
+            client.set_missing_host_key_policy(_TrustPolicy(place, expected, known))
             try:
                 client.connect(profile["host"], port=int(profile.get("port", 22)), username=profile["username"],
                                password=(credential or None) if auth_method == "password" else None,
-                               passphrase=(credential or None) if auth_method == "key" else None,
                                pkey=pkey,
-                               key_filename=profile.get("private_key") if auth_method == "key" and pkey is None else None,
                                allow_agent=False, look_for_keys=False, timeout=20, auth_timeout=20, banner_timeout=BANNER_TIMEOUT)
                 if not shell:
                     return client, None
@@ -312,26 +293,44 @@ class SessionManager:
                 raise
 
         try:
-            connected = await asyncio.to_thread(connect)
+            client, channel = await asyncio.to_thread(connect)
         except HostKeyApprovalNeeded as exc:
             if exc.previous:
-                self.changed[exc.host] = exc.previous
+                self.changed[place] = exc.previous
             raise
-        self._login_worked(endpoint(profile), known)
-        return connected
+        return client, channel, expected
 
-    async def check(self, profile: dict) -> None:
-        """Compare the fingerprint and try the saved login. No terminal is opened and nothing runs on the machine."""
-        client, _ = await self._connect(profile, None, shell=False)
-        await asyncio.to_thread(client.close)
+    async def examine(self, profile: dict, fingerprint: str | None = None, sudo_passwords: list[str] = (), name: bool = False) -> dict:
+        """Sign in and find out what Hilait has to know (see `remote_exec.examine`). Nothing is saved or changed."""
+        client, _, shown = await self._connect(profile, shell=False, fingerprint=fingerprint)
+        try:
+            return {"fingerprint": shown, **await asyncio.to_thread(
+                remote_exec.examine, client.get_transport(), profile["username"], sudo_passwords, name)}
+        finally:
+            await asyncio.to_thread(client.close)
 
-    async def open(self, profile: dict, *, secret: str | None = None, owner: str = "You",
+    async def _look_at_sudo(self, session: Session) -> None:
+        """What the owner reads about sudo before an approval has to stay true: ask again at the start of each session."""
+        try:
+            found = await asyncio.to_thread(remote_exec.sudo_state, session.client.get_transport())
+            profiles = self.store.profiles()
+            row = account(next(p for p in profiles if p["id"] == session.profile["id"]), session.profile.get("privilege"))
+        except Exception:  # the session goes on without it
+            return
+        if found and row["username"] == session.profile["username"] and row.get("sudo") != found:
+            row["sudo"] = found
+            self.store.save_profiles(profiles)
+
+    async def open(self, profile: dict, *, owner: str = "You",
                    purpose: str = "Manual session", grant_id: str | None = None) -> Session:
-        client, channel = await self._connect(profile, secret, shell=True)
+        client, channel, shown = await self._connect(profile, shell=True)
+        self.confirm(endpoint(profile), shown)
         session = Session(str(uuid.uuid4()), profile.copy(), owner, purpose, client, channel, grant_id=grant_id)
         self.sessions[session.id] = session
         self.audit.write("session_opened", session.context(), {"endpoint": f"{profile['host']}:{profile.get('port', 22)}"})
         asyncio.create_task(self._reader(session))
+        if profile.get("platform") != "windows" and profile["username"] != "root":
+            asyncio.create_task(self._look_at_sudo(session))
         return session
 
     def hidden(self, session: Session, names: set[str], where: str) -> None:

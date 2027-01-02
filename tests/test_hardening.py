@@ -11,6 +11,7 @@ import paramiko
 import pytest
 
 import hilait.server as server_module
+from machines import add_machine, change_account
 from hilait.agents import AgentRuntime
 from hilait.files import FileService
 from hilait.push import WebPush
@@ -31,15 +32,12 @@ async def machine(tmp_path, unlock):
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
     client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver")
-    saved = await client.post("/api/profiles", headers=headers, json={
-        "name": "Box", "host": "127.0.0.1", "port": port, "username": "harbor-test",
-        "secret": "loopback-fixture-only", "sudo_secret": "fixture-sudo-secret"})
-    asked = (await client.post("/api/sessions", headers=headers, json={"profile": saved.json()["id"]})).json()
-    await client.post("/api/hosts/trust", headers=headers, json={"host": asked["host"], "fingerprint": asked["fingerprint"]})
     agent, _ = runtime.store.create_agent("Agent")
-    grant = await runtime.agents.request(agent, saved.json()["id"], PURPOSE)
+    saved = await add_machine(client, headers, address=f"127.0.0.1:{port}", username="harbor-test", secret="loopback-fixture-only",
+                              agents=[agent["id"]], sudo=True, sudo_secret="fixture-sudo-secret")
+    grant = await runtime.agents.request(agent, saved["id"], PURPOSE)
     await runtime.agents.approve(grant.id)
-    yield SimpleNamespace(runtime=runtime, client=client, headers=headers, agent=agent, grant=grant, profile=saved.json())
+    yield SimpleNamespace(runtime=runtime, client=client, headers=headers, agent=agent, grant=grant, profile=saved)
     for session_id in list(runtime.sessions.sessions):
         await runtime.sessions.close(session_id)
     await client.aclose()
@@ -136,7 +134,7 @@ async def test_admin_changes_are_recorded_without_secrets(machine):
     kinds = [r["kind"] for r in records]
     assert {"connection_added", "host_key_trusted"} <= set(kinds)
     added = next(r for r in records if r["kind"] == "connection_added")
-    assert "secret" in added["data"]["fields"]
+    assert added["data"] == {"host": "127.0.0.1", "port": machine.runtime.store.profiles()[0]["port"]}
     assert "loopback-fixture-only" not in str(records) and "fixture-sudo-secret" not in str(records)
 
 
@@ -242,20 +240,16 @@ def test_ntfy_token_is_not_sent_to_a_new_server(tmp_path, unlock):
     assert runtime.ntfy.save({"server_url": "https://b.example", "topic": "t2"})["has_token"] is False
 
 
-@pytest.mark.parametrize("named", [True, False])
-async def test_clear_sudo_during_request(machine, named):
+async def test_clear_sudo_during_request(machine):
     m = machine
     job = sudo(m)
     request = await pending_sudo(m)
-    mid = m.grant.profile_id
-    if named:
-        path, data = f"/api/profiles/{mid}/accounts", {"id": "legacy"}
-    else:
-        path, data = "/api/profiles", m.profile
-    response = await m.client.post(path, headers=m.headers, json={**data, "clear_sudo_secret": True})
+    row = m.profile["accounts"][0]
+    response = await m.client.post(f"/api/profiles/{m.grant.profile_id}/accounts", headers=m.headers, json={
+        "account": row["id"], "username": row["username"], "agents": [m.agent["id"]], "sudo": False})
     try:
         assert response.status_code == 200, response.text
-        assert not response.json()["accounts"][0]["has_saved_sudo_secret"]
+        assert not response.json()["profile"]["accounts"][0]["has_saved_sudo_secret"]
         assert (await asyncio.wait_for(job, 2))["cancelled"]
         assert m.grant.state == "Revoked"
         assert not m.grant.public()["sudoAvailable"]
@@ -271,20 +265,20 @@ async def test_sudo_rechecks_saved_login_after_wait(machine):
     m = machine
     job = sudo(m)
     request = await pending_sudo(m)
-    profile = m.runtime.store.profile(m.grant.profile_id)
-    m.runtime.store.save_profiles([{**profile, "sudo_secret": None}])
+    change_account(m.runtime.store, sudo_secret=None)
     await m.client.post(f"/api/sudo/{request}/decide", headers=m.headers,
                         json={"approved": True, "password": "sample"})
     with pytest.raises(PermissionError, match="No sudo password"):
         await asyncio.wait_for(job, 2)
 
 
-async def test_sudo_still_works_after_description_edit(machine):
+async def test_sudo_still_works_after_another_agent_may_ask_too(machine):
     m = machine
     job = sudo(m, "ordinary")
-    request = await pending_sudo(m)
+    request, row = await pending_sudo(m), m.profile["accounts"][0]
     changed = await m.client.post(f"/api/profiles/{m.grant.profile_id}/accounts", headers=m.headers,
-                                  json={"id": "legacy", "description": "Read export status"})
+                                  json={"account": row["id"], "username": row["username"], "sudo": True,
+                                        "agents": [m.agent["id"], m.runtime.store.create_agent("Other")[0]["id"]]})
     assert changed.status_code == 200
     assert (await decide(m, request, True)).status_code == 200
     assert "managed sudo succeeded" in (await job)["output"]

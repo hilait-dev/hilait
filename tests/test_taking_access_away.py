@@ -26,18 +26,20 @@ DECIDED = {
     "POST /api/agent-enrollment/{}/reject": (1, AWAY),
     "DELETE /api/secrets/{}": (1, AWAY),
     "DELETE /api/profiles/{}": (1, AWAY),
-    "POST /api/profiles/{}/accounts {delete}": (1, AWAY),
+    "POST /api/profiles/{}/accounts/{}/remove": (1, AWAY),
     "POST /api/grants/{}/continue": (1, "gives access"),
     "POST /api/agent-enrollment/{}/approve": (1, "gives access"),
     "POST /api/authorizations": (1, "gives access"),
     "POST /api/authorizations/{}/extend": (1, "gives access"),
     "POST /api/authorizations/{}/file-access": (1, "the same button can also give access"),
     "POST /api/agents/{}/permissions": (1, "the same button can also give access"),
-    "POST /api/profiles/{}/accounts": (2, "the same button can also give access"),
+    "POST /api/profiles/{}/accounts": (1, "the same button can also give access"),
     "POST /api/profiles": (1, "the same button can also give access"),
     "POST /api/secrets": (1, "the same button can also give access"),
     "POST /api/profiles/{}/check": (1, "gives access: agents may ask afterwards"),
-    "POST /api/hosts/trust": (1, "gives access"),
+    "POST /api/profiles/{}/address": (1, "the same button can also give access"),
+    "POST /api/profiles/{}/name": (1, "a name"),
+    "POST /api/address": (1, "only reads an address"),
     "POST /api/sessions": (1, "gives access"),
     "POST /api/sessions/{}/sudo-password": (1, "gives access"),
     # Who can open Hilait
@@ -93,7 +95,7 @@ def requests(source: str) -> tuple[list[tuple[str, bool]], int]:
         if not method and not stops:
             continue  # only read, or only compared
         name = re.sub(r"\$\{[^}]*\}", "{}", match[2].split("?")[0])
-        name = f"{method[1] if method else 'POST'} {name}" + (" {delete}" if re.match(r",\s*body:\s*\{delete:", after) else "")
+        name = f"{method[1] if method else 'POST'} {name}"
         found.append((name, stops or after.startswith(",'POST',{},true)")))
     return found, understood
 

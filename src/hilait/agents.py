@@ -17,6 +17,7 @@ from .transfers import TransferArea
 
 LOG = logging.getLogger(__name__)
 SCOPES = {"None": 0, "Remote": 1, "LocalTransfers": 2}
+IDLE_MINUTES = 10  # an agent that does nothing for so long is stopped
 ENDED = {"Denied", "Expired", "Revoked", "Closed"}
 AGENT_WARNING = ("NO SHENANIGANS. Hilait records agent activity for review. Obfuscated or concealed "
                  "activity will be flagged, and suspicious activity or low review scores can revoke your "
@@ -39,12 +40,8 @@ def credential_revision(profile: dict, privilege: str) -> int:
 def login_profile(profile: dict, privilege: str) -> dict:
     resolved = resolve_privilege(profile, privilege)
     row = logins.account(profile, resolved)
-    result = {k: v for k, v in profile.items() if k != "accounts" and not k.startswith("elevated_")}
-    result.update({k: row.get(k) for k in logins.LOGIN})
-    result.update(privilege=resolved, account=row["name"], extra_checks=row["extra_checks"])
-    if resolved == "normal":
-        result["sudo_secret"] = None
-    return result
+    return {**{k: v for k, v in profile.items() if k != "accounts"}, **{k: row.get(k) for k in logins.LOGIN},
+            "privilege": resolved, "account": row["username"], "extra_checks": row["extra_checks"]}
 
 
 @dataclass
@@ -128,7 +125,7 @@ class AgentRuntime:
             if privileges:
                 public = self.store.public_profile(profile, agent=True)
                 visible.append({**public, "accounts": [
-                    {"name": a["name"], "description": a["description"], "default": a["id"] == logins.default_id(profile),
+                    {"name": a["username"],
                      "sudoAvailable": logins.sudo_available(profile, a)}
                     for a in rows], "privileges": privileges,
                                 "capabilities": [cap for cap in public["capabilities"]
@@ -146,20 +143,38 @@ class AgentRuntime:
     def permitted_profile(self, agent: dict, profile_id: str, privilege: str | None = None) -> dict:
         profile = self.store.profile(profile_id)
         if not self._tier_allowed(agent, profile, privilege):
-            names = ", ".join(a["name"] for a in logins.accounts(profile) if logins.allowed(a, agent["id"]))
+            names = ", ".join(a["username"] for a in logins.accounts(profile) if logins.allowed(a, agent["id"]))
             raise PermissionError("This agent may not request that account. Available accounts: " + (names or "none"))
         return profile
+
+    @staticmethod
+    def named_account(agent: dict, profile: dict, name: str) -> str:
+        """The id of the account that the agent named. An old name never leads to a different account than before."""
+        found = logins.called(profile, name)
+        if isinstance(found, list):
+            ways = [f'For the {"username " + name if row["username"] == name else "account that had this name before, now " + row["username"]}, '
+                    f'leave out account and ask with privilege "{row["id"]}".' for row in found if logins.allowed(row, agent["id"])]
+            raise PermissionError(" ".join([f'"{name}" can mean two accounts on {profile["name"]}.', *ways]))
+        return found["id"] if found else ""
+
+    @staticmethod
+    def only_account(agent: dict, profile: dict) -> str | None:
+        """Without an account: the earlier default, or the only one that this agent may ask for."""
+        mine = [row for row in logins.accounts(profile) if logins.allowed(row, agent["id"])]
+        if profile.get("default_account") or not mine:
+            return None
+        if len(mine) > 1:
+            raise ValueError(f"Say which account: {logins.listed([row['username'] for row in mine])}.")
+        return mine[0]["id"]
 
     def sudo_login(self, grant: Grant) -> dict:
         profile = self.store.profile(grant.profile_id)
         row = logins.account(profile, grant.privilege)
-        if grant.privilege == "normal":
-            raise PermissionError("Hilait sudo requests are disabled for normal access.")
         if profile.get("platform") == "windows":
             raise ValueError("Managed sudo is unavailable on Windows SSH connections.")
         if not logins.sudo_available(profile, row):
             self.audit.write("sudo_unavailable", grant.context(), {})
-            raise PermissionError("No sudo password is saved for this account. The owner can add one in the connection. "
+            raise PermissionError("No sudo password is saved for this account. The owner can add one in Hilait. "
                                   "Do not ask for a password in chat or send one to Hilait.")
         return row
 
@@ -193,7 +208,7 @@ class AgentRuntime:
                     and (item.get("permanent") or item.get("expires_utc")
                          and datetime.fromisoformat(item["expires_utc"]) > now)):
                 row = logins.account(profile, tier)
-                active.append(dict(item, connection=profile["name"], account=row["name"], extra_checks=row["extra_checks"]))
+                active.append(dict(item, connection=profile["name"], account=row["username"], extra_checks=row["extra_checks"]))
         return active
 
     def active_authorization(self, agent_id: str, profile_id: str, privilege: str | None = None) -> dict | None:
@@ -219,7 +234,7 @@ class AgentRuntime:
         profile = self.permitted_profile(agent, profile_id, tier)
         item = {"id": str(uuid.uuid4()), "agent_id": agent_id, "profile_id": profile_id,
                 "connection": profile["name"], "expires_utc": None if permanent else (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat(),
-                "permanent": permanent, "privilege": tier, "account": logins.account(profile, tier)["name"],
+                "permanent": permanent, "privilege": tier, "account": logins.account(profile, tier)["username"],
                 "credential_revision": credential_revision(profile, tier),
                 "file_access": scope, "revoked": False}
         items = self.authorizations()
@@ -296,8 +311,9 @@ class AgentRuntime:
         if account is not None:
             if privilege is not None:
                 raise ValueError("Choose an account or a legacy privilege, not both.")
-            rows = logins.accounts(self.store.profile(profile_id))
-            privilege = next((a["id"] for a in rows if a["name"] == account), "")
+            privilege = self.named_account(agent, self.store.profile(profile_id), account)
+        elif omitted:
+            privilege = self.only_account(agent, self.store.profile(profile_id))
         profile = self.permitted_profile(agent, profile_id, privilege)
         tier = resolve_privilege(profile, privilege)
         purpose = purpose.strip()
@@ -308,7 +324,7 @@ class AgentRuntime:
         about = ({"agentId": agent["id"], "agent": agent["name"], "profile": profile_id, "connection": profile["name"]},
                  {"purpose": purpose, "fileAccess": scope, "privilege": tier})
         # Approving never accepts a fingerprint, so nobody could approve this.
-        if self.sessions.readiness(profile) != "ready":
+        if self.sessions.readiness(profile, tier) != "ready":
             self.audit.write("access_request_not_ready", *about)
             raise PermissionError(f"{profile['name']} is not ready. Ask its owner to check the login in Hilait.")
         # Fail fast: do not ask the human to approve access to a machine that cannot be reached.
@@ -321,7 +337,7 @@ class AgentRuntime:
             raise PermissionError("Connection changed. Ask again.")
         row = logins.account(profile, tier)
         grant = Grant(str(uuid.uuid4()), agent["id"], agent["name"], profile_id, profile["name"], purpose, scope, tier,
-                      account=row["name"], used_default=omitted, extra_checks=row["extra_checks"],
+                      account=row["username"], used_default=omitted, extra_checks=row["extra_checks"],
                       multiple_accounts=len(logins.accounts(profile)) > 1,
                       sudo_available=logins.sudo_available(profile, row))
         self.audit.write("access_requested", grant.context(), {"purpose": purpose, "fileAccess": scope, "privilege": tier})
@@ -465,12 +481,6 @@ class AgentRuntime:
             await self.sessions.close(grant.session_id, "Agent completed its purpose")
         return grant.public()
 
-    def idle_timeout_minutes(self, profile_id: str) -> int:
-        try:
-            return int(self.store.profile(profile_id).get("agent_idle_timeout_minutes", 10))
-        except KeyError:
-            return 10
-
     def expire_pending(self) -> None:
         """Expire requests left pending past 10 minutes, so the UI never lists a request that cannot be approved."""
         for grant in list(self.grants.values()):
@@ -491,8 +501,8 @@ class AgentRuntime:
             # Paused: the agent can do nothing, and the owner may be typing.
             if grant.state != "Approved" or not grant.session_id or grant.active_ops or grant.waiting_for_sudo:
                 continue
-            minutes = self.idle_timeout_minutes(grant.profile_id)
-            if minutes > 0 and time.monotonic() - grant.last_activity > 60 * minutes:
+            minutes = IDLE_MINUTES
+            if time.monotonic() - grant.last_activity > 60 * minutes:
                 grant.idle_minutes = minutes
                 try:
                     self.audit.write("agent_idle_timeout", grant.context(), {"minutes": minutes})

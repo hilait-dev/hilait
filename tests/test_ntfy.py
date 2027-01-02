@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import httpx
 import pytest
 
+from machines import allow_all
 from hilait.server import create_app
 
 
@@ -26,6 +27,7 @@ async def test_ntfy_settings_delivery_and_protected_decision(tmp_path, monkeypat
     runtime.store.save_profiles([{"id": "machine-1", "name": "web-01", "host": "localhost", "port": 22,
                                   "username": "hidden-user", "allowed_agent_ids": None}])
     agent, _ = runtime.store.create_agent("Reviewer agent")
+    allow_all(runtime.store)
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as client:
         assert (await client.get("/api/notifications/ntfy")).status_code == 401
@@ -69,6 +71,7 @@ async def test_expired_request_cannot_be_approved_or_denied(tmp_path, unlock):
     runtime.store.save_profiles([{"id": "machine-1", "name": "Machine", "host": "localhost", "port": 22,
                                   "username": "user", "allowed_agent_ids": None}])
     agent, _ = runtime.store.create_agent("Agent")
+    allow_all(runtime.store)
     grant = await runtime.agents.request(agent, "machine-1", "Inspect this machine and report what is available without changing unrelated data or system settings.")
     grant.requested_utc = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:

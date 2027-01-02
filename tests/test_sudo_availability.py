@@ -22,11 +22,11 @@ async def test_sudo_availability_per_account(tmp_path, unlock):
     listed = await run_agent_tool(rt, agent, "connections", {})
     assert [[a["sudoAvailable"] for a in p["accounts"]] for p in listed] == [[False], [False], [False, True]]
     assert ["sudo" in p["capabilities"] for p in listed] == [False, False, True]
-    assert "viewer" not in str(listed) and "sample-password" not in str(listed)
-    for account in ("normal", "elevated"):
+    assert "localhost" not in str(listed) and "sample-password" not in str(listed)
+    for account in ("viewer", "editor"):
         answer = await run_agent_tool(rt, agent, "request_access", dict(
             connection="pair", account=account, purpose="Review the trailer rendering logs and report any frames missing from the finished movie."))
-        assert answer["sudoAvailable"] is (account == "elevated")
+        assert answer["sudoAvailable"] is (account == "editor")
         assert (await run_agent_tool(rt, agent, "access_status", {"access": answer["access"]}))["sudoAvailable"] is answer["sudoAvailable"]
 
 

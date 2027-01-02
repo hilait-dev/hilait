@@ -12,6 +12,8 @@ import uvicorn
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
+from machines import allow_all
+from hilait.agents import login_profile
 from hilait.server import create_app
 
 PURPOSE = ("Run read-only diagnostics on the loopback fixture through the hosted MCP endpoint to confirm "
@@ -56,7 +58,7 @@ async def hosted(tmp_path, unlock):
 
     async def trust():
         try:
-            await runtime.sessions.open(profile)
+            await runtime.sessions.open(login_profile(runtime.store.profile("m1"), None))
         except Exception as warning:
             runtime.store.write("known-hosts.json", {warning.host: warning.fingerprint})
     in_server(trust())
@@ -147,6 +149,7 @@ async def test_hosted_enrollment_is_refused_while_locked(tmp_path):
 async def test_hosted_mcp_full_agent_flow(hosted):
     runtime, url, in_server = hosted
     agent, token = runtime.store.create_agent("Claude Code (hosted)")
+    allow_all(runtime.store)
     async with httpx2.AsyncClient(headers={"Authorization": "Bearer " + token}, timeout=60) as http:
         async with streamable_http_client(url, http_client=http) as (read, write):
             async with ClientSession(read, write) as session:

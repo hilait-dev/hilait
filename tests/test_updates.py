@@ -215,20 +215,12 @@ def test_updater_refreshes_itself_only_from_a_newer_copy(tmp_path, monkeypatch):
     assert "newer" in target.read_text(encoding="utf-8")
 
 
-def test_connect_retry_after_trusting_host_key_tolerates_closed_dialog():
-    # Trusting a new host key replaces the connect dialog, then retries the connection;
-    # the retry must not assume the connect dialog's error line still exists.
-    script = (Path(__file__).resolve().parents[1] / "src/hilait/static/app.js").read_text(encoding="utf-8")
-    assert "$('#connect-error')?.classList.add('hidden')" in script
-    assert "$('#connect-error').classList" not in script
-
-
 def test_phone_session_navigation_is_wired():
     root = Path(__file__).resolve().parents[1] / "src/hilait/static"
     script, page = (root / "app.js").read_text(encoding="utf-8"), (root / "index.html").read_text(encoding="utf-8")
     assert 'id="open-sessions"' in page and 'id="open-session-list"' in page
-    for marker in ("function renderOpenSessions()", "function machineSheet(profile, ", "if (open) machineSheet(profile); else connect(profile.id)",
-                   "'+ New session'", "if (narrow() || watched())"):
+    for marker in ("function renderOpenSessions()", "row.onclick = () => openPage({machine: profile.id});",
+                   "'+ New session'", "if (narrow() || watched() || page)"):
         assert marker.replace("'+ New session'", "+ New session") in script, marker
 
 

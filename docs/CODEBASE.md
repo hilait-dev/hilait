@@ -23,9 +23,9 @@ Paramiko) with a vanilla-JS browser UI. One server process:
 2. Gives the human a browser workspace: xterm.js terminals, an SFTP file
    pane, settings, audit logs.
 3. Lets AI agents reach those machines **only** through a token-bound MCP
-   bridge (`hilait mcp`). Agents never see hostnames, usernames, or secrets.
+   bridge (`hilait mcp`). Agents see the names of machines and the usernames of their accounts, never addresses or secrets.
    Every agent session needs a human-approved *grant* that states a purpose,
-   a file scope, and (on tiered machines) a privilege tier.
+   a file scope, and (if the machine has several) an account.
 4. Records everything in an encrypted, hash-chained audit log and can have an
    LLM score each agent session for safety / purpose alignment / correctness,
    optionally auto-revoking access on low scores.
@@ -69,8 +69,7 @@ src/hilait/
   backup.py        Passphrase-encrypted backup file and restore, in memory only; never the activity log
   log_export.py    Streams the activity log as JSON Lines, plain or passphrase-encrypted; `hilait open-log` decrypts
   admin_auth.py    In-memory browser sessions (12 h)
-  keys.py          Parse/validate uploaded SSH private keys into Paramiko keys (in memory only); generate_keypair() for generated Ed25519 keys
-  setup_scripts.py Setup scripts for generated keys (POSIX sh / PowerShell: new or existing account, sudo choice) and sha512_crypt
+  keys.py          Parse/validate SSH private keys into Paramiko keys (in memory only)
   sessions.py      SSH sessions (Paramiko PTY), host-key trust policy, output buffer, screen snapshots
   groups.py        Groups that sort the connection list (one per connection); no effect on access
   saved_secrets.py Secrets that agents may use in approved commands: rules, who may ask, values only through payload() and backups
@@ -82,7 +81,7 @@ src/hilait/
   security.py      ASGI middleware: security headers (frame/sniff/referrer/permissions, HSTS over HTTPS) and 2 MiB body limit
   passkeys.py      WebAuthn: invitations, registration, sign-in, step-up checks, approval policy
   transfers.py     Hilait-managed server transfer folders (root setting, per agent/machine/tier folders, admin browse API)
-  agents.py        Grants, tiers (legacy/normal/elevated), standing authorizations, idle timeout
+  agents.py        Grants, accounts that an agent may ask for, standing authorizations, idle timeout
   enrollment.py    Remote agent self-enrollment requests (claim secret for the agent, six-digit code the owner types to approve)
   mcp_server.py    stdio MCP bridge run on the agent's machine; forwards to /agent/{tool}. `register_agent_tools()` is shared with remote_mcp.py (its tools pass `locals()`; the wrapper drops the captured `call` key)
   remote_mcp.py    Hosted MCP endpoint at /mcp (stateless Streamable HTTP); agent bearer token per request; tools run in-process via run_agent_tool. Requests without a token reach a second server with only the two enrollment tools
@@ -233,7 +232,6 @@ data keys: the first encrypts, all decrypt.
 | `connection-groups.json` | `Groups` | yes | `[{id, name}]` in display order; a profile points to one with `group_id` |
 | `secrets.enc` | `Secrets` | yes, values twice | `[{id, name, description, service, account, profile_ids (null = all), agent_ids, expires, once, value, *_utc, last_used_by}]` |
 | `known-hosts.json`, `authorizations.json` | `read/write` | yes | `"[host]:port" → "SHA256:..."`; standing authorizations |
-| `unchecked-logins.json` | `SessionManager` | yes | Like `known-hosts.json`, but only fingerprints with which no login has worked yet (see §8) |
 | `agents.json` | `read/write` | token only | Agent identities, token hash |
 | `agent-enrollment.enc` | `AgentEnrollment` | yes | Enrollment requests (pruned 24 h after decision) |
 | `passkey-settings.enc` | `Passkeys` | yes | Approval policy |
@@ -280,50 +278,33 @@ On the agent side, `hilait mcp` keeps its token/pending claim in
 
 ---
 
-## 6. Machine profiles and named accounts
+## 6. Machines and their accounts
 
-`accounts.py` reads older profiles as one or two accounts. On conversion, `access_mode: named` stores an ordered `accounts` array and an explicit `default_account` in encrypted connections.json. Each row stores its own login fields, encrypted secrets, allowed agent IDs, description, name, confirmation flag and immutable ID. Legacy IDs remain legacy, normal and elevated. New IDs are UUIDs. The internal privilege field on grants, revisions, transfers and standing approvals is that ID. Only omitted requests resolve the default. Grant context snapshots the name and confirmation policy. Backup format 3 rewraps every nested login. Formats 1 and 2 remain readable.
+A machine (in `connections.json`) is `{id, name, host, port, platform (unix|windows), group_id?, credential_revisions
+{account id: number}, default_account?, accounts}`. An account is `{id, username, auth_method (password|key), secret (password, or
+passphrase of the key), private_key_data, private_key_info {type, fingerprint, encrypted}, sudo_secret, sudo_policy, extra_checks,
+allowed_agent_ids (always a list), old_name?, unchecked?, checked_utc?, sudo? (free|no)}`. `secret`, `sudo_secret` and
+`private_key_data` are `Store.encrypt`ed on their own. Accounts are called by their username everywhere, also for agents.
+The `id` never changes, and is the `privilege` of grants, revisions, transfers and standing approvals. New ones are UUIDs.
 
-POST /api/profiles/{profile_id}/accounts adds a row, edits by id, or takes default_account, delete or connection. Agent permissions can supply accounts keyed by machine ID. MCP request_access takes account by name or the old privilege. The confirmation switch selects the elevated passkey and review policies independently of the account name.
-
-Before saving or deleting a profile, guard_accounts compares the persisted protected logins with the proposed identities. Removing protection, replacing or deleting a protected login, or introducing an unchecked copy at the same host, port and SSH username uses the elevated approval policy. Saved-password moves still require a passkey under every policy. A 403 with detail.step gives the browser the action and target for a single authenticated retry, including a JSON body on DELETE. The server recalculates both before writing.
-
-### Legacy format and compatibility routes
-
-A profile (in `connections.json`) contains: `id, name, group_id, host, port, username,
-platform (unix|windows),
-auth_method (password|key), private_key (server-side path), private_key_data
-(uploaded key text, `Store.encrypt`ed), private_key_info ({type, fingerprint,
-encrypted}; not secret), secret,
-sudo_policy, sudo_secret, allowed_agent_ids (null = all agents),
-agent_idle_timeout_minutes (default 10, 0 = off), access_mode
-(legacy|tiered), normal_unprivileged_confirmed, elevated_username,
-elevated_auth_method, elevated_private_key, elevated_private_key_data,
-elevated_private_key_info, elevated_secret,
-elevated_sudo_secret, elevated_sudo_policy, elevated_allowed_agent_ids
-(explicit list, default empty), credential_revisions {legacy, normal,
-elevated}`.
-
-* Uploaded keys (`keys.py`): `save_profile` takes `key_source` (upload|path)
-  and `private_key_upload` (PEM text, ≤32 KiB) per account
-  (`elevated_` prefix for the elevated one), validates it with
-  `describe_private_key` (OpenSSH/PKCS#1/SEC1/PKCS#8; RSA, ECDSA, Ed25519; a
-  wrong passphrase is rejected, a missing one is allowed and asked at
-  connect), and stores it with `Store.encrypt`. A new upload drops the saved
-  passphrase unless one is sent with it and bumps the tier's credential
-  revision. `SessionManager.open` decrypts and parses it in a worker thread
-  and passes `pkey=` to Paramiko; it is never written to disk.
-* Generated keys: `key_source: "generate"` makes `save_profile` call
-  `keys.generate_keypair` (Ed25519) and store the private key like an upload,
-  with `private_key_info = {type, fingerprint, encrypted: false, generated:
-  true, public}`; it is kept on later saves unless `<prefix>generate_key: true`.
-  For a single-account or elevated Unix account with no saved sudo password,
-  it also generates a random sudo password (saved in `<prefix>sudo_secret`) and
-  stores its `$6$` hash in `<prefix>setup_password_hash` (dropped whenever the
-  sudo password changes). `GET /api/profiles/{id}/setup-script?account=login|
-  elevated` renders `setup_scripts.unix_script` / `windows_script` (values are
-  character-checked before interpolation; role = single | normal | elevated;
-  normal never gets sudo) and audits `setup_script_downloaded`.
+* **Old data** (`accounts.modern`): up to 1.3.5 there were three forms (one login, `normal` and `elevated`, and named accounts),
+  descriptions, key files on the server and `null` for all agents. `Store.update_profiles` converts them at the first unlock, a
+  backup of format 1 to 3 when it is restored, and `save_profiles` whatever still comes in an old form. The ids `legacy`, `normal`
+  and `elevated` stay. `old_name` is never shown: `accounts.called` finds an account by it or by its username, and returns
+  both if they are two accounts; `AgentRuntime.named_account` then refuses and says how to ask for each. `default_account` is
+  only on converted machines, and only answers requests without an account. Backups have format 4 now, which older versions refuse.
+* **Saving** (`check_and_save` in server.py) is one way for a new machine, a new or changed account, another address and **Check now**.
+  The order matters: the fingerprint, the passkey if `guard_accounts` needs one, the login, sudo and the system
+  (`SessionManager.examine`, `remote_exec.examine`), and only then everything is written. A fingerprint that the owner confirmed comes
+  back as `fingerprint` in the same request, and is the only one that counts for the login that follows. With
+  `unchecked: true` nothing is tried, and the account gets `unchecked`. After a change, `end_access` ends sessions, requests and
+  approvals of every account whose login changed, and of agents that may no longer ask.
+* `FieldError` is what the owner can correct in one box: 400 `{error, field}`. `read_address` reads what people paste, and never runs it.
+* `guard_accounts`: removing or replacing an account with `extra_checks`, or adding its login at the same address
+  without them, uses the elevated approval policy. Another address for saved passwords needs the step `connection_address` under
+  every policy. A 403 with `detail.step` gives the browser the action and target for one retry. Both are calculated again before writing.
+* **Sudo** is looked at after each login and at the start of each session: `sudo -k -n -l` lists what it allows, and `sudo -k -S -v`
+  checks a password. Both run nothing. `accounts.sudo_line` is what the owner reads on the page of the machine and in a request.
 * Typing the saved sudo password for the human: `GET /api/sessions/{id}/sudo-password`
   returns `{available, reason}` or `{available, prompt}`; `POST` (step-up
   action `sudo_password`) writes the decrypted `sudo_secret` + newline through
@@ -331,24 +312,11 @@ elevated}`.
   sessions you opened yourself (`grant_id is None`, owner `You`) qualify, and only
   while `SessionManager.waiting_for_password` sees a `...password...:` prompt as
   the last output line. `state()` marks such sessions with `sudoPassword: true`.
-* `Store.public_profile` strips secrets, uploaded keys and `setup_password_hash` (adds
-  `has_saved_*` and `has_uploaded_key`/`has_uploaded_elevated_key` flags);
+* `Store.public_profile` leaves out secrets, keys and `old_name` (adds `has_saved_secret`, `has_key`,
+  `has_saved_sudo_secret` and `sudo_line`);
   `public_profile(agent=True)` exposes only id, name, platform,
   capabilities.
-* **Tiers**: `legacy` (single account; existing profiles), or for `tiered`
-  Unix profiles `normal` (must be an account that cannot escalate — human
-  confirms, Hilait cannot enforce) and `elevated` (separate account).
-  `agents.resolve_privilege` validates; `agents.login_profile` produces the
-  per-tier login view (elevated swaps in `elevated_*` fields; normal drops the
-  sudo secret).
-* `save_profile` (server.py) is the most intricate endpoint: it preserves
-  secrets across edits, clears the secret when the auth method changes,
-  requires reconfirmation if the normal username changes, refuses to change
-  credentials/tier while affected sessions are open, bumps
-  `credential_revisions` for changed tiers, and then revokes authorizations
-  and grants that are no longer valid.
-* Changing host or port of a profile with saved passwords needs the step-up action
-  `connection_address` (the browser sends `address_changed` so passkey.js knows).
+* `agents.login_profile` is the login of one account, as `SessionManager` takes it.
 * Sudo policy values: `per_request | per_connection | per_authorization |
   never` (the last means "use saved password without asking").
 
@@ -415,7 +383,7 @@ States: `Pending → Approved ⇄ Paused → {Denied, Expired, Revoked, Closed}`
    The terminal socket takes the owner's input in an agent's session only while it is `Paused`
    (`server._terminal_input`). `Grant.ending()` (stopped, finished or idle) is only in the state for the owner.
 6. Agent finishes with `release_access`, which always closes the SSH session.
-7. `idle_loop` closes sessions idle longer than the profile timeout (no
+7. `idle_loop` closes sessions idle longer than `IDLE_MINUTES`, 10 (no
    agent tool call; `owned(active=True)` refreshes `last_activity`). Agents
    see the timeout as `idleTimeoutMinutes` in `request_access`/`access_status`.
 
@@ -445,7 +413,7 @@ loopback; `--ca-cert` / `HILAIT_CA_CERT` trusts a self-signed LAN cert. A
 403 "invalid or revoked" clears the cached token.
 
 ### Managed sudo (`server._sudo`)
-Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and migrated normal accounts and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end. The owner’s own terminal checks the saved value before typing it.
+Each account in `connections` and each grant exposes `sudoAvailable`. The machine capability is present only if a visible account supports it. Both sudo tools require a saved password, exclude Windows and recheck the saved login before execution. Approval payloads cannot supply passwords, including SSH login credentials. A removal alone may be saved during access and revokes the affected grants and authorizations. Agent sessions close and pending requests end. The owner’s own terminal checks the saved value before typing it.
 
 `visible.check_and_record` refuses a sudo command, or a command with a secret, that contains anything but printable ASCII,
 space, tab and line feed. This happens under every sudo policy and before anything is asked. Keep it a
@@ -499,16 +467,14 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
 * `SessionManager.open` connects with Paramiko (`allow_agent=False,
   look_for_keys=False`, 20 s timeouts) using `_TrustPolicy`: an unknown or
   changed host key raises `HostKeyApprovalNeeded` → 409 → UI asks the human
-  → `POST /api/hosts/trust`. Credentials are sent only after the key matches.
-* `readiness(profile)` is `unchecked` (no fingerprint was ever confirmed, or no login has worked since), `changed` (the machine showed
-  another one than the confirmed one; `SessionManager.changed`, in memory) or `ready`. `/api/state` has it as
-  `check` of each profile. `trust()` saves a confirmed fingerprint and also notes it in `unchecked-logins.json`
-  (written first, so a crash in between leaves the machine unchecked); the first sign-in that works removes it, with
-  any account of that address. A fingerprint without such a note, as older versions saved it, counts as checked.
-  `check(profile)` compares the fingerprint and tries the saved login, without a terminal.
-* `SSHConnectionError.reason` (`login`, `no_answer`, `refused`, `not_ssh`, `unknown_name`, `key_file`) lets the page of the
-  machine say exactly what went wrong (`checkProblem()` in app.js), with address and username. The message itself
-  has neither, because agents get it. The approval page tells `key_file` apart from a refused login too.
+  on the page of the machine. Credentials are sent only after the key matches. An approval never accepts one.
+* `readiness(profile, account id)` is `unchecked` (no fingerprint was ever confirmed, or the login has never worked), `changed`
+  (the machine showed another fingerprint than the confirmed one; `SessionManager.changed`, in memory) or `ready`. Without an
+  account, one that is ready is enough. `/api/state` has it as `check` of each machine. Only `check_and_save` and a session that
+  opened save a fingerprint, with `confirm()`.
+* `SSHConnectionError.reason` (`login`, `no_answer`, `refused`, `not_ssh`, `unknown_name`) lets the page of the
+  machine say exactly what went wrong (`loginProblem()` in app.js), with address and username. The message itself
+  has neither, because agents get it.
 * PTY: `xterm-256color`, 100×30 initial, using the account's own login
   shell (`invoke_shell`). There is no shell selection: profiles saved before
   0.1.56 may still carry an ignored `shell` key.
@@ -586,7 +552,7 @@ app.js draws them. Agents read the output alone with `terminal_read`; a rendered
   `copy_completed`, `access_requested`, `access_state_changed`,
   `sudo_requested/output`, `command_refused`, `automatic_approval_*`, `agent_token_*`,
   `notification_*`, `activity_reviewed`, `review_access_revoked`,
-  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `setup_script_downloaded`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
+  `agent_idle_timeout`, `access_request_unreachable`, `access_request_not_ready`, `connection_checked`, `key_file_not_read` (at the update), `connection_check_failed` (why; for a changed identity both fingerprints), `push_device_added/removed`, `sudo_password_typed`, `session_log_deleted`, `activity_retention_applied`,
   `transfer_settings_changed`, `transfer_file_uploaded/downloaded`,
   `transfer_item_deleted`.
 
@@ -654,12 +620,13 @@ Public: `GET /`, `GET /approve/{grant_id}`, `GET /approve/sudo/{id}`, `GET /appr
 `/static/*`.
 
 Admin (Bearer session): `GET /api/requests/{kind}/{id}` (sudo or secret, no-store: the waiting request, or its `answer` once it ended), `/api/notifications/ntfy` (+ `test`), `GET /api/state`,
-`/api/agent-enrollment/{id}/approve|reject`, `POST /api/profiles`,
+`/api/agent-enrollment/{id}/approve|reject`, `POST /api/address` (reads a pasted address), `POST /api/profiles` (adds a machine, or an account to the machine with this address),
+`POST /api/profiles/{id}/accounts` (adds, or changes the one in `account`), `POST /api/profiles/{id}/accounts/{account}/remove`, `POST /api/profiles/{id}/address|name`,
 `POST /api/profiles/order` `{ids, groups?: {connection: group or null}}`, `DELETE /api/profiles/{id}`,
 `POST /api/groups` `{id?, name, connection_ids?}` (the ids are then all its members), `POST /api/groups/order`, `DELETE /api/groups/{id}`,
 `POST /api/secrets` (add or change; never returns the value), `DELETE /api/secrets/{id}`, `POST /api/secret-requests/{id}/decide` `{approved, scope: once|connection, password?}`,
 `POST /api/secret-approvals/{id}/revoke`,
-`POST /api/hosts/trust`, `POST /api/profiles/{id}/check` `{account}`, `POST|DELETE /api/sessions[/{id}]`,
+`POST /api/profiles/{id}/check` `{fingerprint?}`, `POST|DELETE /api/sessions[/{id}]`,
 `POST /api/sessions/{id}/files|copy`, `/api/agents` (+ `{id}/permissions`, `{id}/revoke`, `DELETE {id}`), `/api/authorizations`
 (+ `{id}/extend|file-access|revoke`), `GET /api/grants/{id}`,
 `POST /api/grants/{id}/{approve|reject|pause|continue}`, `POST /api/agents/{id}/stop`,
@@ -798,7 +765,7 @@ model.
   happened. **Stop is the only one that is sent again**: every 1.5 s, at once when the connection is back, and after a sign-in, until
   no session of that press and no standing authorization is left (`stops`, `sendStop`, `seeStops`). It lives in the memory of the page.
   While the connection is lost, `renderWatch` also names the buttons that can still be pressed: a new button there belongs in that text. A proxy that passes requests but no WebSockets is the case to think of.
-* **Drawing again does not lose a press.** From the moment a button in `#watch` or `#working` is pressed until its click, `render()` only remembers that
+* **Drawing again does not lose a press.** From the moment a button in `#watch`, `#working` or `#machine-page` is pressed until its click, `render()` only remembers that
   there is something to draw (`pressBegins`, `pressEnds`). Otherwise the button would be replaced or move under the finger, and the press would
   do nothing, or something else. Without a click it is drawn 0.5 s after the release, and 10 s after the press at the latest. So do not
   rely on `render()` having drawn when it returns, and never change these buttons in another way.
@@ -814,13 +781,12 @@ model.
   the requested page without navigating a terminal or editor away. Decisions
   still use the same action-specific passkey challenges. The access snapshot
   includes whether to name the account. Sudo shows the scope of consent.
-* The connection dialog (`profileDialog`) hides Unix-only fields for
-  Windows connections in `updateTier` (account setup forced to single account,
-  sudo password and approval hidden); the server separately refuses tiered
-  Windows profiles and managed sudo on Windows.
+* **Pages** stand in the main pane (`#page`): one machine (`renderMachine`), and the forms (`openForm`) for a machine, an account and an
+  address. `page` says which one is open. A form stays in the page, hidden, until it is saved, so going back loses nothing. `fail()`
+  puts an error under its box. The forms of a login share `loginParts` and `prepareLogin`.
 * Phone navigation (≤700 px): `renderOpenSessions()` lists every session in
-  `#open-sessions` above the machine list; tapping a machine with sessions
-  opens `machineSheet()` (its sessions plus New session / Edit connection);
+  `#open-sessions` above the machine list; tapping a machine
+  opens its page;
   `renderSessions()` appends a **+ New session** row/chip; `sessionLabel()`
   adds the 6-character session id shown in the terminal title. The
   `/ws/events` handler only follows `session_opened` / approved grants into the
@@ -853,12 +819,12 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 * Tests use temporary data dirs and a loopback asyncssh server
   (`tests/ssh_fixture.py`); the `unlock` fixture sets up a passkey
   (`tests/soft_authenticator.py`, a software authenticator with PRF) and returns a session.
-  Main suites: `test_integration` (SSH, host trust, SFTP, agent scope),
+  Main suites: `test_add_machine` (every page of a machine, in a real browser), `test_old_machines` (data of versions up to 1.3.5), `test_integration` (SSH, host trust, SFTP, agent scope),
   `test_tiered_access`, `test_transfers`, `test_review`, `test_storage`,
   `test_passkeys` (setup, unlocking, vault), `test_hardening` (one test per problem found before 1.0),
   `test_backup`, `test_agent_enrollment`,
   `test_ntfy`, `test_lan`, `test_mcp`, `test_build_info`,
-  `test_profile_shell`, `test_pending_requests`, `test_push`, `test_sudo_password`, `test_generated_keys` (runs the Unix setup script for real when root), `test_reachability`, `test_uploaded_keys` (fixture accepts an optional
+  `test_profile_shell`, `test_pending_requests`, `test_push`, `test_sudo_password`, `test_reachability`, `test_uploaded_keys` (fixture accepts an optional
   authorized_keys path for key login), `test_decisions` (readiness, and how requests end).
 * `test_approve_in_browser` uses the real pages in Chrome on Linux, with `tests/browser.py`: DevTools over `websockets`, a virtual
   passkey, and a `Wire` that cuts the connection without closing it. Without Chrome it is skipped, but in CI Chrome must be there.
@@ -891,8 +857,8 @@ hilait serve --open          # local run on http://localhost:8765 (passkeys refu
 
 ## 14. Invariants to preserve when changing code
 
-1. Agents never receive hostnames, usernames, passwords, passphrases, sudo
-   passwords, or private keys. Uploaded private keys are
+1. Agents see the username of each account that they may ask for, but never receive addresses, passwords, passphrases, sudo
+   passwords, or private keys. Private keys are
    never returned to the browser either and never touch disk unencrypted. `public_profile(agent=True)` is the only
    profile view agents get.
 2. Credentials are sent over SSH only after the host-key fingerprint matches

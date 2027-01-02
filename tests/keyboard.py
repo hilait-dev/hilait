@@ -12,6 +12,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import browser as chrome  # noqa: E402
 import pictures  # noqa: E402
+from machines import change_account  # noqa: E402
 import test_approve_in_browser as approve  # noqa: E402
 
 # What the keyboard is on: its name, whether a ring shows it, and whether it is in view.
@@ -61,15 +62,15 @@ async def walk(screen: str) -> list[str]:
 
             await pictures.machines(hilait)
             store = hilait.app.state.runtime.store
-            store.save_profiles([{**p, "secret": store.encrypt("wrong")} if p["id"] == "build-01" else p for p in store.profiles()])
+            change_account(store, "build-01", secret=store.encrypt("wrong"))
             for agent, machine in (("Claude Code", "web-01"), ("Codex", "backup-01")):
                 await hilait.agent(agent, "request_access", connection=machine, purpose=pictures.PURPOSE)
             await page.open(hilait.url)
             await page.sees("files-01")
-            await go_to("Connection files-01")  # the last one: everything before it was reached on the way
+            await go_to("files-01")  # the last one: everything before it was reached on the way
             await page.open(hilait.url)
             await page.sees("build-01")
-            await go_to("Connection build-01")
+            await go_to("build-01")
             await enter("Check now")
             await go_to("Check now")
             await enter("Is this your machine?")
@@ -79,7 +80,7 @@ async def walk(screen: str) -> list[str]:
                 await page.js(f"HilaitTheme.set('{theme}'), new Promise(done => setTimeout(done, 350))")
                 problems += [f"{screen}, {theme}: {text!r} has a contrast of {ratio:.1f}" for text, ratio in await page.js(CONTRAST) if ratio < 4.5]
             await press(page, "Escape", 27)
-            await page.until("!document.body.innerText.includes('Check now')")
+            await page.until("document.querySelector('#page').classList.contains('hidden')")
             problems += page.errors
     return problems
 

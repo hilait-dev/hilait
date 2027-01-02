@@ -4,6 +4,7 @@ import socket
 import httpx
 import pytest
 
+from hilait.agents import login_profile
 from hilait.server import create_app
 from hilait.sessions import SSHConnectionError
 
@@ -23,7 +24,7 @@ async def test_unreachable_machine_reports_502_without_host(tmp_path, unlock):
                "secret": runtime.store.encrypt("x"), "platform": "unix", "allowed_agent_ids": None}
     runtime.store.save_profiles([profile])
     with pytest.raises(SSHConnectionError) as failure:
-        await runtime.sessions.open(profile)
+        await runtime.sessions.open(login_profile(runtime.store.profiles()[0], None))
     assert "web-01" in str(failure.value) and "127.0.0.1" not in str(failure.value)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
         response = await client.post("/api/sessions", json={"profile": "m1"}, headers=headers)

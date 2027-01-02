@@ -6,11 +6,15 @@ import secrets
 import shlex
 import time
 
+import paramiko
+
 from .hiding import Hiding
 
 MAX_OUTPUT = 262144
 PASSWORD_WAIT = 30    # seconds for sudo to accept the password
 REFUSED_WAIT = 4      # seconds after sudo complained without starting the command
+
+EXAMINE_WAIT = 20     # seconds for one question after a login
 
 # Reads the values from its input, one base64 line each, and runs "$1" with them. The command text holds no value.
 # `read` and `printf` are part of the shell, so no value appears in the list of processes either.
@@ -37,17 +41,24 @@ def script(names: list[str], delivery: str, mark: str) -> str:
     return start + (_FOLDER if delivery == "file" else "") + steps + "unset hilait_v\n/bin/sh -lc \"$1\" </dev/null\nexit $?\n"
 
 
-def run(transport, command: str, stdin: bytes = b"") -> tuple[int, bytes, bool]:
-    """Run one command on its own channel, keeping at most MAX_OUTPUT bytes of what it prints."""
+def run(transport, command: str, stdin: bytes | None = b"", seconds: float | None = None) -> tuple[int, bytes, bool]:
+    """Run one command on its own channel, keeping at most MAX_OUTPUT bytes of what it prints.
+
+    None as input is for a command that reads nothing. The end of the input is not sent then: if it arrives
+    after such a short command has ended, an SSH server may close the whole connection.
+    """
+    until = time.monotonic() + seconds if seconds else None
     channel = transport.open_session()
     try:
         channel.exec_command(command)
         if stdin:
             channel.sendall(stdin)
-        channel.shutdown_write()
+        if stdin is not None:
+            channel.shutdown_write()
         output = _Output()
         while not output.finished(channel):
-            pass
+            if until and time.monotonic() > until:
+                raise TimeoutError("The machine did not answer in time.")
         return channel.recv_exit_status(), bytes(output.data), output.truncated
     finally:
         channel.close()
@@ -72,6 +83,39 @@ class _Output:
         if not got and not ended:
             time.sleep(0.02)
         return ended and not got
+
+
+def sudo_state(transport) -> str:
+    """"free" if this account can use sudo without a password, otherwise "no". It lists what sudo allows and runs nothing."""
+    code, output, _ = run(transport, "/usr/bin/sudo -k -n -l", None, EXAMINE_WAIT)
+    return "free" if code == 0 and (b"NOPASSWD" in output or b"!authenticate" in output) else "no"
+
+
+def examine(transport, username: str, passwords: list[str], name: bool) -> dict:
+    """After a login that worked: the system, its own name if `name`, and what sudo does here.
+
+    `sudo_password` is the first of `passwords` that sudo accepts. `sudo -v` checks it and runs nothing.
+    """
+    found = {"platform": "windows" if "windows" in transport.remote_version.lower() else "unix", "name": "", "sudo": None,
+             "sudo_password": None}
+
+    def ask(command: str, stdin: bytes | None = None) -> tuple[int, bytes]:
+        try:
+            return run(transport, command, stdin, EXAMINE_WAIT)[:2]
+        except (OSError, EOFError, paramiko.SSHException):  # some machines only allow a terminal
+            return -1, b""
+    if name:
+        code, output = ask("hostname")
+        found["name"] = output.decode("utf-8", "replace").strip().partition("\n")[0] if code == 0 else ""
+    if found["platform"] == "windows" or username == "root":
+        return found
+    try:
+        found["sudo"] = sudo_state(transport)
+    except (OSError, EOFError, paramiko.SSHException):
+        pass
+    found["sudo_password"] = next((password for password in passwords if password and ask(
+        "/usr/bin/sudo -k -S -p '' -v", (password + "\n").encode())[0] == 0), None)
+    return found
 
 
 def sudo(transport, command: str, password: str) -> tuple[int, bytes, bool]:

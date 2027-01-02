@@ -7,6 +7,8 @@ from pathlib import Path
 import httpx
 import pytest
 
+from machines import allow_all
+from hilait.agents import login_profile
 from hilait.server import create_app, run_agent_tool
 
 
@@ -131,10 +133,11 @@ async def test_local_transfer_approval_uses_managed_folder(tmp_path, fixture_ser
                "platform": "unix", "allowed_agent_ids": None}
     runtime.store.save_profiles([profile])
     try:
-        await runtime.sessions.open(profile)
+        await runtime.sessions.open(login_profile(runtime.store.profiles()[0], None))
     except Exception as warning:
         runtime.store.write("known-hosts.json", {warning.host: warning.fingerprint})
     agent, _ = runtime.store.create_agent("Transfer agent")
+    allow_all(runtime.store)
     try:
         grant = await runtime.agents.request(agent, profile["id"], PURPOSE, "LocalTransfers")
         await runtime.agents.approve(grant.id, duration_hours=1)

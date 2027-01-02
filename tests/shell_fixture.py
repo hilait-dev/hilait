@@ -1,6 +1,6 @@
 """Loopback SSH server that runs commands in a real shell, with a stand-in for sudo. For tests on Unix only.
 
-/usr/bin/sudo in a command is replaced by a script that behaves like sudo for -k -n and -k -S.
+/usr/bin/sudo in a command is replaced by a script that behaves like sudo for -k -n, -k -n -l, -k -S and -k -S -v.
 """
 import asyncio
 import os
@@ -14,11 +14,15 @@ root = pathlib.Path(sys.argv[1]).resolve()
 SUDO = root / "sudo"
 SUDO.write_text("""#!/bin/sh
 echo "$*" >> "$(dirname "$0")/sudo-arguments"
+if [ "$2" = -n ] && [ -e "$(dirname "$0")/sudo-is-free" ]; then
+  [ "$3" = -l ] && { echo "    (ALL : ALL) NOPASSWD: ALL"; exit 0; }
+  shift 2; AS_ROOT=yes exec "$@"
+fi
 if [ "$2" = -n ]; then echo "sudo: a password is required" >&2; exit 1; fi
 shift 4
 while IFS= read -r typed; do
   echo "$typed" >> "$(dirname "$0")/sudo-typed"
-  [ "$typed" = right-password ] && AS_ROOT=yes exec "$@"
+  if [ "$typed" = right-password ]; then [ "$1" = -v ] && exit 0; AS_ROOT=yes exec "$@"; fi
   echo "Sorry, try again." >&2
 done
 echo "sudo: no password was provided" >&2

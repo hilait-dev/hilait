@@ -10,6 +10,7 @@ import urllib.parse
 import httpx
 import pytest
 
+from machines import add_machine, change_account
 from hilait import backup
 from hilait.hiding import Hiding, reaches_arguments
 from hilait.saved_secrets import check_value
@@ -66,6 +67,12 @@ def test_warns_when_the_value_becomes_an_argument():
     assert reaches_arguments('tool --key="$TOKEN"', "TOKEN", "env") and reaches_arguments("tool ${TOKEN}", "TOKEN", "env")
     assert reaches_arguments('tool --key "$(cat $TOKEN_FILE)"', "TOKEN", "file")
     assert not reaches_arguments("tool --key=file:$TOKEN_FILE", "TOKEN", "file") and not reaches_arguments("tool $TOKEN_2", "TOKEN", "env")
+
+
+def only_looked_at_sudo(world):
+    """Hilait lists what sudo allows at the start of each session. That runs nothing."""
+    lines = world.folder / "sudo-arguments"
+    return not lines.exists() or set(lines.read_text().splitlines()) <= {"-k -n -l", "-k -S -p  -v"}
 
 
 # ---- the whole way ------------------------------------------------------------------------------------------------
@@ -164,9 +171,9 @@ async def world(tmp_path, unlock):
         agent, _ = runtime.store.create_agent("Tester")
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://localhost") as client:
             admin = {"Authorization": f"Bearer {token}"}
-            saved = (await client.post("/api/profiles", headers=admin, json={
-                "name": "box", "host": "127.0.0.1", "port": port, "username": "me", "auth_method": "password", "secret": "loopback"})).json()
-            await client.post("/api/hosts/trust", headers=admin, json={"host": f"[127.0.0.1]:{port}", "fingerprint": fingerprint})
+            saved = await add_machine(client, admin, address=f"127.0.0.1:{port}", username="me", secret="loopback", agents=[agent["id"]])
+            assert runtime.store.read("known-hosts.json", {}) == {f"[127.0.0.1]:{port}": fingerprint}
+            await client.post(f"/api/profiles/{saved['id']}/name", headers=admin, json={"name": "box"})
             here = World(app, runtime, client, token, agent, folder, saved["id"])
             yield here
             for session in list(runtime.sessions.sessions):
@@ -305,24 +312,23 @@ async def test_sudo_never_takes_a_secret_for_a_password(world):
     await world.save()
     access = await world.connect()
     store = world.runtime.store
-    profile = store.profile(world.profile)
     with pytest.raises(PermissionError, match="No sudo password"):
         await world.use(access, "touch ran", sudo=True, password="right-password")
-    store.save_profiles([{**profile, "sudo_secret": store.encrypt("right-password")}])
+    change_account(store, sudo_secret=store.encrypt("right-password"))
     result = await world.use(access, 'echo "$AS_ROOT"; wc -c < "$TOKEN_FILE"', sudo=True, password="wrong")
     assert "askPassword" not in world.asked and result["output"].split() == ["yes", str(len(VALUE))]
-    store.save_profiles([{**profile, "sudo_secret": store.encrypt("wrong")}])
+    change_account(store, sudo_secret=store.encrypt("wrong"))
     with pytest.raises(ValueError, match="did not accept the password"):
         await world.use(access, "touch ran", sudo=True, password="right-password")
     typed = (world.folder / "sudo-typed").read_text().split()
     assert typed == ["right-password", "wrong"] and not (world.folder / "ran").exists()
     arguments = (world.folder / "sudo-arguments").read_text()
     assert VALUE not in arguments and base64.b64encode(VALUE.encode()).decode() not in arguments
-    store.save_profiles([{**profile, "sudo_secret": store.encrypt("right-password")}])
+    change_account(store, sudo_secret=store.encrypt("right-password"))
     await world.use(access, "true", sudo=True, scope="connection")
     await world.use(access, "true", sudo=True)
     assert world.asked is None
-    store.save_profiles([profile])
+    change_account(store, sudo_secret=None)
     with pytest.raises(PermissionError, match="No sudo password"):
         await world.use(access, "true", sudo=True, password="right-password")
     world.nowhere(VALUE, "right-password")
@@ -371,7 +377,7 @@ async def test_backup_brings_secrets_back(world, tmp_path, unlock):
     blob = backup.create(old.store, old.audit, WORDS, old.secrets)
     assert VALUE.encode() not in blob
     content = backup.unseal(blob, WORDS)
-    assert content["format"] == 2 and [item["name"] for item in content["secrets"]] == ["TOKEN"]  # 1.0 refuses format 2
+    assert content["format"] == 4 and [item["name"] for item in content["secrets"]] == ["TOKEN"]  # older versions refuse format 4
     (tmp_path / "new").mkdir(mode=0o700)
     app = create_app(tmp_path / "new")
     new = app.state.runtime
@@ -438,15 +444,14 @@ async def test_missing_saved_sudo_refuses_before_notification(world, tool):
     assert not rt.sudo_requests and not rt.secret_use.pending()
     rt.push.notify_sudo.assert_not_called()
     rt.push.notify_secret.assert_not_called()
-    assert not (world.folder / "sudo-arguments").exists()
+    assert only_looked_at_sudo(world)
 
 
 @unix
 async def test_secret_rechecks_password_after_approval(world):
     await world.save()
     rt = world.runtime
-    profile = rt.store.profile(world.profile)
-    rt.store.save_profiles([{**profile, "sudo_secret": rt.store.encrypt("right-password")}])
+    change_account(rt.store, sudo_secret=rt.store.encrypt("right-password"))
     access = await world.connect()
     job = asyncio.create_task(world.tool("use_secret", access=access, command="touch ran", secrets=["TOKEN"],
                                          purpose=WHY, sudo=True))
@@ -455,7 +460,7 @@ async def test_secret_rechecks_password_after_approval(world):
             break
         await asyncio.sleep(.02)
     request = rt.secret_use.pending()[0]["id"]
-    rt.store.save_profiles([profile])
+    change_account(rt.store, sudo_secret=None)
     proof = await confirmed(world.client, world.admin, rt.authenticator, "secret_use", f"{request}/connection")
     await world.call("POST", f"/api/secret-requests/{request}/decide",
                      {"approved": True, "scope": "connection", "password": "right-password", **proof})
@@ -468,7 +473,9 @@ async def test_secret_rechecks_password_after_approval(world):
 async def test_remove_saved_password_cancels_pending_secret_use(world):
     await world.save()
     path = f"/api/profiles/{world.profile}/accounts"
-    assert (await world.call("POST", path, {"id": "legacy", "sudo_secret": "right-password"})).status_code == 200
+    row = world.runtime.store.profile(world.profile)["accounts"][0]
+    login = {"account": row["id"], "username": "me", "agents": row["allowed_agent_ids"]}
+    assert (await world.call("POST", path, {**login, "sudo": True, "sudo_secret": "right-password"})).status_code == 200
     access = await world.connect()
     job = asyncio.create_task(world.tool("use_secret", access=access, command="touch ran", secrets=["TOKEN"],
                                          purpose=WHY, sudo=True))
@@ -477,7 +484,7 @@ async def test_remove_saved_password_cancels_pending_secret_use(world):
             break
         await asyncio.sleep(.02)
     assert world.runtime.secret_use.pending()
-    assert (await world.call("POST", path, {"id": "legacy", "clear_sudo_secret": True})).status_code == 200
+    assert (await world.call("POST", path, {**login, "sudo": False})).status_code == 200
     assert (await asyncio.wait_for(job, 2))["approved"] is False
     assert not world.runtime.secret_use.pending()
-    assert not (world.folder / "sudo-arguments").exists()
+    assert only_looked_at_sudo(world)

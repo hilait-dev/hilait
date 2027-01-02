@@ -22,7 +22,7 @@ def reachable_machines(request, monkeypatch):
 def checked_machines(request, monkeypatch):
     """Most tests never confirm a fingerprint; treat their machines as checked by the owner."""
     if request.node.get_closest_marker("real_identity") is None:
-        monkeypatch.setattr("hilait.sessions.SessionManager.readiness", lambda self, profile, confirmed=None: "ready",
+        monkeypatch.setattr("hilait.sessions.SessionManager.readiness", lambda self, profile, key=None, hosts=None: "ready",
                             raising=False)
 
 

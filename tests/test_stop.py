@@ -5,6 +5,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from machines import allow_all
 from hilait.server import _terminal_input, create_app
 from hilait.sessions import Session
 
@@ -28,8 +29,9 @@ async def world(tmp_path, monkeypatch, unlock):
         return session
     monkeypatch.setattr(runtime.sessions, "open", open_session)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver", headers=headers) as client:
-        yield SimpleNamespace(runtime=runtime, agents=runtime.agents, client=client,
-                              codex=runtime.store.create_agent("Codex")[0], claude=runtime.store.create_agent("Claude Code")[0])
+        codex, claude = (runtime.store.create_agent(name)[0] for name in ("Codex", "Claude Code"))
+        allow_all(runtime.store)
+        yield SimpleNamespace(runtime=runtime, agents=runtime.agents, client=client, codex=codex, claude=claude)
 
 
 async def work(world, agent, account="deploy", **how):

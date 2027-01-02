@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from machines import change_account
 from hilait.server import create_app, run_agent_tool
 
 pytestmark = pytest.mark.real_identity
@@ -21,9 +22,9 @@ class Machine:
     def __init__(self, root: Path) -> None:
         self.root, self.process, self.port = root, None, None
 
-    async def start(self) -> int:
+    async def start(self, *more: str) -> int:
         self.process = await asyncio.create_subprocess_exec(
-            sys.executable, str(Path(__file__).parent / "ssh_fixture.py"), str(self.root), stdout=asyncio.subprocess.PIPE)
+            sys.executable, str(Path(__file__).parent / "ssh_fixture.py"), str(self.root), *more, stdout=asyncio.subprocess.PIPE)
         self.port = int((await asyncio.wait_for(self.process.stdout.readline(), 15)).decode())
         return self.port
 
@@ -40,10 +41,10 @@ async def setup(tmp_path, unlock):
     app = create_app(tmp_path / "data")
     runtime = app.state.runtime
     headers = {"Authorization": "Bearer " + unlock(runtime)}
+    agent, _ = runtime.store.create_agent("Claude Code")
     runtime.store.save_profiles([{
         "id": "web", "name": "web-01", "host": "127.0.0.1", "port": machine.port, "username": "harbor-test",
         "platform": "unix", "allowed_agent_ids": None, "secret": runtime.store.encrypt("loopback-fixture-only")}])
-    agent, _ = runtime.store.create_agent("Claude Code")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://testserver",
                                  headers=headers) as client:
         yield runtime, client, agent, machine
@@ -57,8 +58,7 @@ async def check(client) -> httpx.Response:
     asked = await client.post("/api/profiles/web/check", json={})
     if asked.status_code != 409:
         return asked
-    await client.post("/api/hosts/trust", json={key: asked.json()[key] for key in ("host", "fingerprint")})
-    return await client.post("/api/profiles/web/check", json={})
+    return await client.post("/api/profiles/web/check", json={"fingerprint": asked.json()["fingerprint"]})
 
 
 async def machine_state(client) -> str:
@@ -90,7 +90,7 @@ async def test_a_machine_that_was_never_checked_is_refused_before_the_owner_is_a
 
     first = await client.post("/api/profiles/web/check", json={})
     assert first.status_code == 409 and first.json()["previous"] is None and first.json()["key_type"] == "ed25519"
-    assert (await check(client)).json() == {"checked": "web"}
+    assert (await check(client)).json()["id"] == "web"
     assert not runtime.sessions.sessions, "the check leaves no session open"
     assert await machine_state(client) == "ready"
     grant = await ask(runtime, agent)
@@ -98,8 +98,8 @@ async def test_a_machine_that_was_never_checked_is_refused_before_the_owner_is_a
     assert approved.status_code == 200 and approved.json()["session"]
 
 
-async def change_login(runtime, secret: str, **more) -> None:
-    runtime.store.save_profiles([{**runtime.store.profiles()[0], "secret": runtime.store.encrypt(secret), **more}])
+async def change_login(runtime, secret: str) -> None:
+    change_account(runtime.store, secret=runtime.store.encrypt(secret))
 
 
 async def test_a_machine_stays_unchecked_until_its_login_worked_once(setup):
@@ -108,6 +108,7 @@ async def test_a_machine_stays_unchecked_until_its_login_worked_once(setup):
     refused = await check(client)
     assert refused.status_code == 502 and refused.json()["reason"] == "login"
     assert await machine_state(client) == "unchecked", "the fingerprint alone is not enough"
+    assert not runtime.store.read("known-hosts.json", {}), "nothing is saved before the login works"
     with pytest.raises(PermissionError, match="web-01 is not ready"):
         await ask(runtime, agent)
     assert runtime.sessions.__class__(runtime.store, runtime.audit).readiness(runtime.store.profiles()[0]) == "unchecked", \
@@ -115,8 +116,7 @@ async def test_a_machine_stays_unchecked_until_its_login_worked_once(setup):
 
     await change_login(runtime, "loopback-fixture-only")
     assert await machine_state(client) == "unchecked"
-    again = await client.post("/api/profiles/web/check", json={})
-    assert again.status_code == 200, "the fingerprint is not asked again"
+    assert (await check(client)).status_code == 200
     assert await machine_state(client) == "ready"
     assert await ask(runtime, agent)
     await change_login(runtime, "wrong")
@@ -127,10 +127,8 @@ async def test_a_machine_stays_unchecked_until_its_login_worked_once(setup):
 async def test_a_machine_that_goes_silent_after_the_fingerprint_stays_unchecked(setup):
     runtime, client, agent, machine = setup
     asked = (await client.post("/api/profiles/web/check", json={})).json()
-    await client.post("/api/hosts/trust", json={key: asked[key] for key in ("host", "fingerprint")})
-    assert await machine_state(client) == "unchecked"
     await machine.stop()
-    off = await client.post("/api/profiles/web/check", json={})
+    off = await client.post("/api/profiles/web/check", json={"fingerprint": asked["fingerprint"]})
     assert off.status_code == 502 and off.json()["code"] == "unreachable"
     assert await machine_state(client) == "unchecked"
 
@@ -168,30 +166,18 @@ async def test_every_check_leaves_a_record(setup):
     ({"host": "web..example.com"}, 502, "unknown_name"),
     ({"host": "a" * 64 + ".example.com"}, 502, "unknown_name"),
     ({"auth_method": "key", "secret": None}, 400, "login"),
-    ({"auth_method": "key", "secret": None, "private_key": "/nonexistent/key"}, 502, "key_file"),
-    ({"port": "ssh"}, 400, "other"),
-], ids=["empty part", "long part", "no key", "key file missing", "anything else"])
+], ids=["empty part", "long part", "no key"])
 async def test_a_check_that_fails_in_an_unusual_way_leaves_a_true_record(setup, changed, status, reason):
     runtime, client, agent, machine = setup
     assert (await check(client)).status_code == 200
     saved = runtime.store.profiles()[0]
-    runtime.store.save_profiles([{**saved, **changed}])
+    where = {"host": changed["host"]} if "host" in changed else {"accounts": [{**saved["accounts"][0], **changed}]}
+    runtime.store.save_profiles([{**saved, **where}])
     before = len(list(runtime.audit.records()))
     refused = await client.post("/api/profiles/web/check", json={})
     assert refused.status_code == status, refused.text
     assert [(r["kind"], r["context"], r["data"]) for r in list(runtime.audit.records())[before:]] == [
         ("connection_check_failed", {"profile": "web", "connection": saved["name"]}, {"reason": reason})]
-    if reason == "key_file":
-        assert refused.json()["code"] == "login" and refused.json()["reason"] == reason, "the machine did answer"
-
-
-async def test_a_terminal_of_the_owner_also_shows_that_the_login_works(setup):
-    runtime, client, agent, machine = setup
-    asked = (await client.post("/api/sessions", json={"profile": "web"})).json()
-    await client.post("/api/hosts/trust", json={key: asked[key] for key in ("host", "fingerprint")})
-    assert await machine_state(client) == "unchecked"
-    assert (await client.post("/api/sessions", json={"profile": "web"})).status_code == 200
-    assert await machine_state(client) == "ready"
 
 
 async def test_a_fingerprint_from_an_earlier_version_still_counts(setup):
@@ -199,8 +185,7 @@ async def test_a_fingerprint_from_an_earlier_version_still_counts(setup):
     asked = (await client.post("/api/profiles/web/check", json={})).json()
     runtime.store.write("known-hosts.json", {asked["host"]: asked["fingerprint"]})  # all that 1.3.3 saved
     assert await machine_state(client) == "ready"
-    await client.post("/api/hosts/trust", json={key: asked[key] for key in ("host", "fingerprint")})
-    assert await machine_state(client) == "ready", "confirming the same one again takes nothing away"
+    assert (await client.post("/api/profiles/web/check", json={})).status_code == 200, "and is not asked again"
 
 
 async def test_the_owner_learns_exactly_why_the_check_failed(setup, monkeypatch):
@@ -271,7 +256,7 @@ async def test_a_machine_with_another_identity_cannot_be_approved_until_it_is_ch
     assert asked["previous"] == next(iter(known.values())) != asked["fingerprint"]
     await change_login(runtime, "wrong")
     assert (await check(client)).status_code == 502
-    assert await machine_state(client) == "unchecked", "the new identity is confirmed, the login did not work yet"
+    assert await machine_state(client) == "changed", "nothing is saved before the login works"
     await change_login(runtime, "loopback-fixture-only")
     assert (await check(client)).status_code == 200
     assert (await client.get(f"/api/grants/{grant}")).json()["check"] == "ready"
@@ -284,7 +269,7 @@ async def test_the_page_learns_why_an_approval_failed(setup):
     grant = await ask(runtime, agent)
     saved = runtime.store.profiles()[0]
     for secret in (runtime.store.encrypt("wrong"), None):
-        runtime.store.save_profiles([{**saved, "secret": secret}])
+        change_account(runtime.store, secret=secret)
         refused = await client.post(f"/api/grants/{grant}/approve", json={})
         assert refused.status_code == 502 and refused.json()["code"] == "login", refused.text
         assert (await client.get(f"/api/grants/{grant}")).json()["login"] == "harbor-test"
@@ -303,8 +288,7 @@ async def test_an_encrypted_key_without_its_passphrase_is_a_login_that_does_not_
     grant = await ask(runtime, agent)
     key = Ed25519PrivateKey.generate().private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH,
                                                      serialization.BestAvailableEncryption(b"example")).decode()
-    runtime.store.save_profiles([{**runtime.store.profiles()[0], "auth_method": "key", "secret": None,
-                                  "private_key_data": runtime.store.encrypt(key)}])
+    change_account(runtime.store, auth_method="key", secret=None, private_key_data=runtime.store.encrypt(key))
     refused = await client.post(f"/api/grants/{grant}/approve", json={})
     assert refused.json()["code"] == "login"
 
@@ -335,8 +319,7 @@ async def test_an_access_request_that_is_over_says_how(setup):
 
 async def test_a_sudo_request_that_is_over_says_how(setup, monkeypatch):
     runtime, client, agent, _ = setup
-    profile = runtime.store.profiles()[0]
-    runtime.store.save_profiles([{**profile, "sudo_secret": runtime.store.encrypt("fixture-sudo-secret")}])
+    change_account(runtime.store, sudo_secret=runtime.store.encrypt("fixture-sudo-secret"))
     await check(client)
 
     async def sudo():

@@ -273,13 +273,13 @@ async def test_what_was_hidden_while_it_could_not_be_approved_has_to_be_read(tmp
         grant = Grant(str(uuid.uuid4()), "a", "Claude Code", "one", "web-01", "Read the web server logs. " * 16, "None", "legacy", account="main")
         app.runtime.agents.grants[grant.id] = grant
         app.runtime.store.save_profiles([{"id": "one", "name": "web-01", "host": "web-01.example.com", "username": "deploy"}])
-        app.runtime.sessions.readiness = lambda machine: "unchecked"
+        app.runtime.sessions.readiness = lambda *_, **__: "unchecked"
         await app.page.size(360, 500, True)
         await app.page.open(f"{app.url}/approve/{grant.id}")
         await app.page.sees("Open web-01", "Not checked yet.")
         state = await app.rest()
         assert not state["strip"] and not state["approve"]
-        app.runtime.sessions.readiness = lambda machine: "ready"
+        app.runtime.sessions.readiness = lambda *_, **__: "ready"
         await app.page.until("document.querySelector('.decision-actions .primary').getClientRects().length")
         state = await app.rest()
         assert state["strip"] and not state["approve"] and state["top"] == 0

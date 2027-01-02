@@ -49,7 +49,8 @@ class Page:
             await self.js(f"location.href = {target}, location.reload()")  # only the part after # is new
         else:
             await self.send("Page.navigate", url=url)
-        await self.until("!window.left")
+        # Before its style has loaded, everything is somewhere else, and a press would miss.
+        await self.until("!window.left && document.readyState === 'complete'")
 
     async def until(self, code: str, seconds: float = 15):
         """Wait until `code` is true in the page."""

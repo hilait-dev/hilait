@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from machines import allow_all
 from hilait.server import create_app, run_agent_tool
 from hilait.sessions import SSHConnectionError, probe_ssh
 
@@ -56,6 +57,7 @@ async def test_unreachable_machine_refuses_request_immediately_without_a_grant(t
     runtime.store.save_profiles([{"id": "box", "name": "backup-01", "host": "127.0.0.1", "port": closed_port(),
                                   "username": "ada"}])
     agent, _ = runtime.store.create_agent("Agent")
+    allow_all(runtime.store)
     queue = asyncio.Queue()
     runtime.agents.notifications.add(queue)
     with pytest.raises(SSHConnectionError) as refused:
@@ -75,6 +77,7 @@ async def test_hosted_agents_get_the_reason_too(tmp_path, unlock):
     runtime.store.save_profiles([{"id": "box", "name": "backup-01", "host": "127.0.0.1", "port": closed_port(),
                                   "username": "ada"}])
     _, token = runtime.store.create_agent("Agent")
+    allow_all(runtime.store)
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as client:
             answer = await client.post("/mcp", headers={"Authorization": "Bearer " + token,
@@ -93,6 +96,7 @@ async def test_reachable_machine_request_proceeds_to_approval(tmp_path, unlock):
         unlock(runtime)
         runtime.store.save_profiles([{"id": "box", "name": "Box", "host": "127.0.0.1", "port": port, "username": "ada"}])
         agent, _ = runtime.store.create_agent("Agent")
+        allow_all(runtime.store)
         result = await run_agent_tool(runtime, agent, "request_access", {"connection": "box", "purpose": PURPOSE})
         assert result["state"] == "Pending"
     finally:

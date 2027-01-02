@@ -215,13 +215,8 @@ body.modal-open { overflow: hidden; }
 .code { max-height: 48vh; padding: 13px; overflow: auto; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: var(--radius); font: 12px/1.5 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .toast { position: fixed; right: 18px; bottom: 48px; z-index: var(--z-toast); max-width: min(380px, calc(100vw - 36px)); padding: 11px 15px; color: var(--text); background: var(--accent-soft); border: 1px solid var(--accent); border-radius: var(--radius); box-shadow: var(--shadow); overflow-wrap: anywhere; }
 .toast.error-toast { background: var(--danger-soft); border-color: var(--danger); }
-.connect-form { display: grid; gap: 14px; }
-.connect-form .actions { margin-top: 2px; }
 .connect-account { margin: 0; padding: 11px 13px; background: var(--pane); border: 1px solid var(--line); border-radius: var(--radius); }
 .connect-account strong { margin-left: 6px; color: var(--text); }
-.connect-form .setting-hint { margin: -7px 0 0; }
-.elevated-confirm { align-items: flex-start; padding: 12px; color: var(--text); background: var(--danger-soft); border: 1px solid var(--danger); border-radius: var(--radius); }
-.elevated-confirm input { margin-top: 2px; }
 .form-error:empty { display: none; }
 .actions + .form-error { margin-top: 8px; }
 .form-error { margin: 0; color: var(--danger) !important; font-size: 13px; }
@@ -452,7 +447,6 @@ body.modal-open { overflow: hidden; }
 #update-hint:empty { display: none; }
 input[type="file"] { padding: 6px 8px; cursor: pointer; }
 input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; padding: 4px 10px; color: var(--text); background: var(--button); border: 1px solid var(--line-strong); border-radius: var(--radius); cursor: pointer; }
-.key-choice > * + * { margin-top: 14px; }
 .release-pager { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; }
 .pending-requests { display: grid; gap: 2px; width: 100%; height: auto; margin-top: 14px; padding: 8px 10px; text-align: left; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: var(--radius); cursor: pointer; }
 .pending-requests.hidden { display: none; }
@@ -468,18 +462,16 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .waiting-request bdi { color: var(--accent); font-weight: 650; }
 .waiting-request small { color: var(--muted); font-size: 13px; font-weight: 400; }
 .waiting-count { min-width: 20px; padding: 0 5px; color: var(--warning); background: var(--warning-soft); border: 1px solid var(--warning); border-radius: var(--radius-sm); font-size: 13px; font-weight: 650; line-height: 20px; }
-.machine small.machine-problem, .modal .machine-problem { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }
+.machine small.machine-problem { color: var(--warning); white-space: normal; overflow-wrap: anywhere; }
 
 /* While there is no connection, one line stands above everything else. */
 .connection-lost { position: sticky; top: 0; z-index: var(--z-menu); padding: max(10px, env(safe-area-inset-top)) 16px 10px; color: var(--warning); background: var(--warning-soft); border-bottom: 1px solid var(--warning); font-size: 14px; font-weight: 550; text-align: center; }
 .modal-backdrop.signed-out { display: none; }
 
-/* Open sessions (phone list view) and the machine sheet */
+/* Open sessions (phone list view) */
 @media (min-width: 701px) { .open-sessions { display: none; } }
-#open-session-list, .sheet-sessions { display: grid; gap: 6px; }
-#open-session-list .session-row, .sheet-sessions .session-row { width: 100%; height: auto; min-height: var(--control); display: grid; gap: 2px; padding: 8px 12px; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
-#open-session-list .session-row small, .sheet-sessions .session-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
-.sheet-sessions { margin: 4px 0 14px; }
+#open-session-list, #open-session-list .session-row { width: 100%; height: auto; min-height: var(--control); display: grid; gap: 2px; padding: 8px 12px; text-align: left; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); cursor: pointer; }
+#open-session-list .session-row small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
 .session-count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; margin-left: 8px; padding: 0 6px; font-size: var(--text-xs, 12px); font-weight: 600; color: var(--on-primary); background: var(--primary); border-radius: 10px; vertical-align: middle; }
 .session-row.new-session { border-style: dashed; }
 #session-list .session-row.new-session { width: 100%; height: auto; display: grid; gap: 2px; text-align: left; font: inherit; cursor: pointer; }
@@ -492,15 +484,6 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 .push-device-actions { display: flex; gap: 6px; flex-shrink: 0; }
 #push-off + .form-error { margin-top: 8px; }
 #push-area .setting-row small { display: block; color: var(--muted); }
-
-/* Generated keys and their setup dialog */
-.public-key { width: 100%; min-height: 0; height: auto; font-family: var(--font-mono); font-size: 12px; word-break: break-all; resize: none; }
-#setup-copy { margin-right: 8px; }
-.key-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
-.setup-steps { display: grid; gap: 10px; margin: 6px 0 14px; padding-left: 20px; }
-.setup-command { margin: 6px 0 0; padding: 8px 10px; font-family: var(--font-mono); font-size: 13px; white-space: pre-wrap; word-break: break-all; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); }
-.setup-manual { margin-bottom: 14px; }
-.setup-manual summary { cursor: pointer; color: var(--muted); }
 
 /* Logs → Report. The agent colours keep their order: neighbours stay apart for colour-blind viewers in both themes. */
 :root { --tone-1: #338ced; --tone-2: #e76624; --tone-3: #00a888; --tone-4: #d28e05; --tone-5: #e24d8b; --tone-0: #7f938c; --heat: #338ced; --low: #e0525f; --mid: #c9930f; --high: #1fa58a; }
@@ -713,12 +696,58 @@ input[type="file"]::file-selector-button { font: inherit; margin-right: 10px; pa
 #secret-use-form { display: grid; gap: 14px; margin-top: 14px; }
 #modal > .eyebrow { padding: 0; }
 
-.account-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,220px) auto; align-items:center; gap:16px; overflow-wrap:anywhere; }
-.account-row button { justify-self:start; }
-.account-row strong { font-size:15px; }
-.account-default { color:var(--accent); background:var(--accent-soft); font-size:13px; padding:4px 8px; border-radius:var(--radius-sm); }
-@media(max-width:700px){ .account-row {grid-template-columns:1fr;} }
-
-#primary-account-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 #modal-title,.authorization-row,.request-row,.log-row {overflow-wrap:anywhere;}
-#account-editor .toggle input {flex-shrink:0;}
+
+/* A page in the main pane: one machine, and the forms. */
+.page { height: 100%; overflow: auto; padding: 14px 22px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; overflow-wrap: anywhere; }
+.page > * { max-width: 560px; margin: 0 auto; }
+.page > #machine-page { max-width: 760px; }
+.page h1 { margin: 0; font-size: var(--text-2xl); font-weight: 650; line-height: 1.25; letter-spacing: -.025em; outline: none; }
+.page h2 { margin: 28px 0 8px; font-size: 15px; font-weight: 650; }
+.page-form > h1 { margin-bottom: 20px; }
+.page-back { min-height: 36px; margin-bottom: 4px; padding: 0 8px 0 0; color: var(--accent); background: transparent; border-color: transparent; }
+.page-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.page-top h1, .page-field { min-width: 0; }
+.page-note { margin: 12px 0 0; padding: 12px; color: var(--accent); background: var(--accent-soft); border-radius: var(--radius); font-size: 14px; }
+.page .card { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; padding: 16px; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-lg); }
+.card > div { flex: 1 1 200px; min-width: 0; }
+.card.long > div { flex-basis: 100%; }
+.card strong { display: block; font-size: 15px; font-weight: 650; }
+.card small { display: block; margin-top: 2px; color: var(--muted); font-size: 13px; }
+.card .caution-text { color: var(--warning); }
+.card .form-error { flex: 1 0 100%; }
+.page-remove { margin-top: 28px; }
+.page-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.page-actions.end { justify-content: flex-end; margin-top: 16px; }
+.page-field { display: block; margin-top: 16px; color: var(--text); font-size: 13px; font-weight: 550; }
+.page-fields > .page-field:first-child { margin-top: 0; }
+.page-field input, .page-field textarea { width: 100%; margin-top: 6px; }
+.page-field + .form-error { margin-top: 6px; }
+.page [aria-invalid="true"] { border-color: var(--danger); }
+.page-field + .page-actions, .form-error + .page-actions:not(.end) { margin-top: 8px; }
+.segments { display: flex; gap: 4px; width: max-content; margin: 16px 0 -8px; padding: 3px; background: var(--pane); border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.segments button { min-height: 34px; padding: 4px 16px; background: transparent; border-color: transparent; }
+.segments button[aria-pressed="true"] { color: var(--accent); background: var(--selected); font-weight: 650; }
+.choices { min-width: 0; margin: 16px 0 0; padding: 0; border: 0; }
+.choices legend { padding: 0 0 6px; color: var(--text); font-size: 13px; font-weight: 550; }
+.switches { padding: 0 12px; border: 1px solid var(--line-strong); border-radius: var(--radius); }
+.sudo > .switches { margin-top: 16px; }
+.switches .toggle { min-height: 46px; padding: 6px 0; font-size: 14px; }
+.switches .toggle + .toggle { border-top: 1px solid var(--line); }
+.switches .toggle span { min-width: 0; }
+.switches .toggle input { flex: none; }
+.no-agent, .known-machine { margin: 8px 0 0; color: var(--muted); font-size: 13px; }
+.page .caution { margin: 8px 0 0; padding: 10px 12px; color: var(--warning); background: var(--warning-soft); border-radius: var(--radius); font-size: 13px; }
+.page .stops-agents { margin-top: 16px; }
+.ask { padding: 16px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-lg); }
+#machine-page > h1 + .ask { margin-top: 16px; }
+.ask h1 { font-size: var(--text-lg); }
+.ask p { margin: 8px 0; font-size: 14px; }
+.link { min-height: 0; padding: 0; color: var(--accent); background: transparent; border: 0; text-decoration: underline; }
+@media (max-width: 700px) {
+  .page { padding: max(8px, env(safe-area-inset-top)) 8px 16px; }
+  .page h1 { font-size: var(--text-xl); }
+  .page-actions.end button { flex: 1; }
+  .page .card { padding: 14px 12px; }
+  .card > div { flex-basis: 150px; }
+}

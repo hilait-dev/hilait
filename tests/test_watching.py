@@ -112,4 +112,4 @@ async def test_files_that_the_agent_used(machine, tmp_path):  # noqa: F811
         {"type": "file", "action": "write", "path": "/note.txt", "destination": None},
         {"type": "file", "action": "read", "path": "/note.txt", "destination": None},
         {"type": "file", "action": "rename", "path": "/note.txt", "destination": "/other.txt"},
-        {"type": "file", "action": "copy", "path": "/other.txt", "destination": "Box"}]
+        {"type": "file", "action": "copy", "path": "/other.txt", "destination": "harbor-fixture"}]
