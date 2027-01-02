@@ -184,7 +184,7 @@ Some synced passkeys return a different unlock value on another device. If that 
 
 Removing a passkey signs out every other browser and switches new data to a new key. A copy of your data made *before* that can still be opened with the removed passkey.
 
-**Every approval asks for your passkey:** access, sudo, secrets and new agents. So do adding or removing passkeys, updates, backups, saving a secret, exporting the activity log, typing a sudo password, and giving a machine another address. Each check is tied to one action, works once, and expires after two minutes. Denying, pausing, stopping, revoking and removing agents, machines or accounts never ask. An approval for one hour or until you revoke it lets this agent use this account again without asking you, and so without the passkey.
+**Every approval asks for your passkey:** access, sudo, secrets and new agents. So do adding or removing passkeys, updates, backups, saving a secret, exporting the activity log, typing a sudo password, giving a machine another address, giving an account another username, and saving the same login a second time. Each check is tied to one action, works once, and expires after two minutes. Denying, pausing, stopping, revoking and removing agents, machines or accounts never ask. An approval for one hour or until you revoke it lets this agent use this account again without asking you, and so without the passkey.
 
 ## Use the workspace
 

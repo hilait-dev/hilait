@@ -78,3 +78,39 @@ async def test_a_saved_password_goes_to_a_new_address_only_after_the_passkey(pag
     proof = await confirmed(client, headers, runtime.authenticator, **denied.json()["detail"]["step"])
     assert (await client.post("/api/profiles/web/address", json={**move, **proof})).status_code == 200
     assert set(sent) == {"studio.example.com"} and runtime.store.profile("web")["host"] == "studio.example.com"
+
+
+@pytest.mark.parametrize("by, change", [
+    ("renamed", {"account": "first", "username": "root"}),
+    ("twice", {"address": "LOCALHOST.", "username": "viewer"})])
+async def test_another_login_for_an_account_asks_for_the_passkey(page, monkeypatch, by, change):
+    """Agents that may use viewer would get another account, or the same login could be reached a second way."""
+    runtime, client, headers = page
+    sent = []
+
+    async def examine(profile, fingerprint=None, sudo_passwords=(), name=False):
+        sent.append(profile["username"])
+        return {"fingerprint": "SHA256:" + "A" * 43, "platform": "unix", "name": "", "sudo": "no", "sudo_password": None}
+    monkeypatch.setattr(runtime.sessions, "examine", examine)
+    runtime.store.write("known-hosts.json", {f"[{name}]:22": "SHA256:" + "A" * 43 for name in ("localhost", "localhost.")})
+    path, before = "/api/profiles" + ("/web/accounts" if by == "renamed" else ""), runtime.store.profiles()
+
+    async def save(**more):
+        return await client.post(path, json={"auth_method": "password", "secret": "sample-password", **change, **more})
+    denied = await save()
+    assert denied.status_code == 403 and denied.json()["detail"]["step"]["action"] == "account_change"
+    assert (await save(unchecked=True)).status_code == 403
+    step = denied.json()["detail"]["step"]
+    assert (await save(username="reader2" if by == "renamed" else "reader",
+                       **await confirmed(client, headers, runtime.authenticator, **step))).status_code == 403, "it counts for this login"
+    assert runtime.store.profiles() == before and not sent
+    saved = await save(**await confirmed(client, headers, runtime.authenticator, **step))
+    assert saved.status_code == 200, saved.text
+    assert sent == [change["username"]]
+
+
+async def test_a_new_login_and_another_password_go_without_the_passkey(page):
+    runtime, client, _ = page
+    for body in ({"username": "admin"}, {"account": "first", "username": "viewer", "secret": "other-password"}):
+        answer = await client.post("/api/profiles/web/accounts", json={**LOGIN, **body})
+        assert answer.status_code == 200, answer.text

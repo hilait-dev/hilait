@@ -188,6 +188,22 @@ async def test_more_accounts_and_the_last_one_goes_with_the_machine(owner):
     assert store.profiles() == []
 
 
+async def test_another_username_asks_for_the_passkey(owner):
+    """Without it nothing is saved, and what was typed stays."""
+    hilait, page = owner
+    await save_first(hilait, page)
+    for before, after in (("deploy", "admin"), ("admin", "root")):
+        await page.click("Change", "#machine-page")
+        await page.sees(f"Change {before} on web-01")
+        await write(page, "username", after)
+        if after == "root":  # last: Chrome's passkey refuses everything after its first failure
+            await page.send("WebAuthn.setUserVerified", authenticatorId=page.passkey, isUserVerified=False)
+        await page.click("Check and save")
+        await page.sees("web-01 is saved." if after == "admin" else "The fingerprint check was cancelled or timed out.")
+        assert machine(hilait)["accounts"][0]["username"] == "admin"
+    assert await value(page, "username") == "root"
+
+
 async def test_a_machine_that_is_off_can_be_saved_and_checked_later(owner):
     hilait, page = owner
     await hilait.machine.stop()

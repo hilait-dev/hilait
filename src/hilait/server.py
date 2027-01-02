@@ -810,11 +810,19 @@ def create_app(root: Path | None = None) -> FastAPI:
             raise field("sudo_secret", "Enter the sudo password.")
         return row, tries + ([store.decrypt(saved)] if saved else [])
 
-    def guard_address(session: str, payload: dict, old: dict, new: dict) -> None:
-        """Another address needs the passkey: the login, and whatever agents do, would go to another machine."""
-        if not old or logins.endpoint(old) == logins.endpoint(new):
+    def guard_login(session: str, payload: dict, profiles: list[dict], old: dict, new: dict) -> None:
+        """What leads agents to another login needs the passkey: another address, another username, or a login that is saved already."""
+        def found(profile: dict) -> dict:
+            place = (profile["host"].lower().rstrip("."), int(profile.get("port", 22)))
+            return {row["id"]: (*place, row["username"]) for row in logins.accounts(profile)}
+        before, after, place = found(old) if old else {}, found(new), logins.endpoint(new)
+        moved = old and logins.endpoint(old) != place
+        known = {login for profile in profiles for login in found(profile).values()}
+        others = sorted(login[-1] for key, login in after.items() if before.get(key, login) != login or key not in before and login in known)
+        if not moved and not others:
             return
-        action, target = "connection_address", f"{old['id']} {logins.endpoint(new)}"
+        action = "connection_address" if moved else "account_change"
+        target = " ".join([old.get("id", "new"), place, *([] if moved else others)])
         if "passkey" not in payload:
             raise HTTPException(403, detail={"message": "Verify with your passkey (fingerprint) to confirm this.",
                                              "step": {"action": action, "target": target}})
@@ -839,7 +847,7 @@ def create_app(root: Path | None = None) -> FastAPI:
             try:
                 if not fingerprint and place not in hosts:
                     await sessions.examine(login_profile(new, keys[0]))  # only asks for the fingerprint: none can be the right one
-                guard_address(session, payload, old, new)
+                guard_login(session, payload, profiles, old, new)
                 for key in keys:
                     row = logins.account(new, key)
                     tries = sudo if sudo is not None else [store.decrypt(row["sudo_secret"])] if row.get("unchecked") and row.get("sudo_secret") else []
@@ -871,7 +879,7 @@ def create_app(root: Path | None = None) -> FastAPI:
                         "reason": getattr(exc, "reason", "") or getattr(exc, "code", "") or getattr(exc, "field", "") or "other"})
                 raise
         else:
-            guard_address(session, payload, old, new)
+            guard_login(session, payload, profiles, old, new)
         if await request.is_disconnected():  # Cancel
             raise HTTPException(499, "Cancelled.")
         if store.profiles() != profiles:

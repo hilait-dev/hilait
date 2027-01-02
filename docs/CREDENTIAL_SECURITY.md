@@ -13,7 +13,7 @@ This describes Hilait 1.0 with the service configuration in [`deploy/hilait.serv
 | --- | --- |
 | The disk, a snapshot or a copy of the data folder | Nothing private. They see ordinary settings, agent names, passkey names and addresses, and notification addresses. |
 | The web address | The sign-in page. A passkey signature cannot be guessed, and nothing else signs in. |
-| A stolen browser session | Up to 12 hours of access as you, but no saved password: every approval, moving a machine to another address, backups, activity log exports, new passkeys, updates and sudo passwords ask for the passkey again. They can use your saved machines. |
+| A stolen browser session | Up to 12 hours of access as you, but no saved password: every approval, another address for a machine or another username for an account, backups, activity log exports, new passkeys, updates and sudo passwords ask for the passkey again. They can use your saved machines. |
 | A backup file or an encrypted activity log export | As many offline guesses at the passphrase as they can afford. |
 | Root, or the `hilait` account, on a running unlocked server | Everything. |
 | Root while it is locked | Nothing at first, but root can change the program and wait for you to unlock it. |

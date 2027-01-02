@@ -7,6 +7,7 @@ import pytest
 from hilait.agents import login_profile
 from hilait.server import create_app
 from hilait import backup
+from soft_authenticator import confirmed
 
 PURPOSE = "Render the trailer for Moon Orchard and save the finished clip in the project folder."
 
@@ -30,6 +31,10 @@ async def test_an_agent_asks_for_an_account_by_its_username(page, tmp_path, unlo
 
     async def save(path, **data):
         response = await client.post(path, json={**login, **data})
+        if response.status_code == 403:  # another username
+            step = response.json()["detail"]["step"]
+            proof = await confirmed(client, dict(client.headers), runtime.authenticator, **step)
+            response = await client.post(path, json={**login, **data, **proof})
         assert response.status_code == 200, response.text
         assert "sample-password" not in response.text
         return response.json()

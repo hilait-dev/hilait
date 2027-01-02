@@ -25,10 +25,10 @@
     try {
       return await call(path, method, await window.HilaitPasskey.attach(path, method, body, call));
     } catch (error) {
-      // Only the server knows whether an address is another one. Try once more with the passkey.
+      // Only the server knows whether an address or a login is another one. Try once more with the passkey.
       const step = error.details?.detail?.step;
       if (error.status !== 403 || !/^\/api\/profiles(?:\/|$)/.test(path) ||
-          step?.action !== 'connection_address') throw error;
+          !['connection_address', 'account_change'].includes(step?.action)) throw error;
       return call(path, method, await window.HilaitPasskey.attach(path, method, body, call, step));
     }
   }

@@ -200,7 +200,7 @@ version did; see CREDENTIAL_SECURITY.md).
 `--lan`, which binds `0.0.0.0` with the self-signed cert from `tls.py`.
 
 **Step-up checks.** `passkeys.ACTIONS` ask for a passkey every time: every approval (access, sudo, secrets, new agents), saving a
-secret, updates, the sudo password, adding/removing passkeys, backups, activity log export, and another address for a machine.
+secret, updates, the sudo password, adding/removing passkeys, backups, activity log export, and another address or username for what is saved.
 There is no setting. Up to 1.3.5 there was one, in `passkey-settings.enc`; that file is not read any more.
 
 **Registration** has three steps so that a passkey is saved only after it has been used once:
@@ -283,15 +283,16 @@ The `id` never changes, and is the `privilege` of grants, revisions and standing
   both if they are two accounts; `AgentRuntime.named_account` then refuses and says how to ask for each. `default_account` is
   only on converted machines, and only answers requests without an account. Backups have format 4 now, which older versions refuse.
 * **Saving** (`check_and_save` in server.py) is one way for a new machine, a new or changed account, another address and **Check now**.
-  The order matters: the fingerprint, the passkey for another address (`guard_address`), the login, sudo and the system
+  The order matters: the fingerprint, the passkey for another address or username (`guard_login`), the login, sudo and the system
   (`SessionManager.examine`, `remote_exec.examine`), and only then everything is written. A fingerprint that the owner confirmed comes
   back as `fingerprint` in the same request, and is the only one that counts for the login that follows. With
   `unchecked: true` nothing is tried, and the account gets `unchecked`. After a change, `end_access` ends sessions, requests and
   approvals of every account whose login changed, and of agents that may no longer ask.
 * `FieldError` is what the owner can correct in one box: 400 `{error, field}`. `read_address` reads what people paste, and never runs it.
-* `guard_address`: another address needs the step `connection_address`, also without a saved password, because agents and secrets would
-  go to the other machine. The target names the new address. A 403 with `detail.step` gives the browser the action and target for one
-  retry. Adding, changing or removing an account does not ask: whatever an account is used for needs an approval with the passkey.
+* `guard_login`: another address needs the step `connection_address`, also without a saved password, because agents and secrets would
+  go to the other machine. Another username for an account, and an account whose address and username are saved already, need
+  `account_change`. Up to 1.3.5 that was so only for accounts with "Require confirmation". The target names the new login. A 403 with `detail.step` gives the browser the action and target for one
+  retry. A new login, another password or key, and removing do not ask.
 * **Sudo** is looked at after each login and at the start of each session: `sudo -k -n -l` lists what it allows, and `sudo -k -S -v`
   checks a password. Both run nothing. `accounts.sudo_line` is what the owner reads on the page of the machine and in a request.
 * Typing the saved sudo password for the human: `GET /api/sessions/{id}/sudo-password`
