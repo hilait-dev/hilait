@@ -6,6 +6,7 @@ A problem in a released version is described here as soon as the repair is out. 
 
 | Date | Reviewed | Problems found | Still open |
 | --- | --- | --- | --- |
+| [2 January 2027](2027-01-02-version-1.3.5.md) | Approving without dead ends in 1.3.5 | 14, only in this change: 11 repaired, 3 Low open | Older problems, repairs planned, and smaller limits |
 | [2 January 2027](2027-01-02-version-1.3.4.md) | Commands for approval in 1.3.4 | 6: three High, all repaired | One older problem, repair planned, and smaller limits |
 | [1 January 2027](2027-01-01-version-1.3.3.md) | Phone decisions in 1.3.3 | None confirmed in this change | Device notification privacy and existing limits |
 | [31 December 2026](2026-12-31-version-1.3.2.md) | Saved sudo passwords in 1.3.2 | A stale password after a wait, fixed | Remote account rights still apply |

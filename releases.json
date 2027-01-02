@@ -2,6 +2,17 @@
   "repo": "hilait-dev/Hilait",
   "releases": [
     {
+      "version": "1.3.5",
+      "date": "2027-01-02",
+      "commit": "",
+      "notes": [
+        "Approving no longer ends in a dead end. Everything that waits for you, also a new agent, is in one list, and nothing opens by itself. If a request cannot be approved, the page says why and where to correct it. After you decide, it leads to the next request.",
+        "Agents can ask for a machine only after its saved login worked once. If the list says Not checked yet, select the machine and press Check now. Machines whose fingerprint you confirmed before stay ready.",
+        "If the connection to Hilait is lost, the page says so. You can still pause, revoke and disconnect as long as Hilait can be reached at all.",
+        "Still approve sudo commands and commands with secrets only from agents that you trust. Older problems are not repaired yet. Their repairs are planned."
+      ]
+    },
+    {
       "version": "1.3.4",
       "date": "2027-01-02",
       "commit": "2a52edd1c92f9c7d53ae34695a970bce1e73ecc8",
