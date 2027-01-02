@@ -64,23 +64,32 @@
   const {write, name} = window.HilaitRequests;
   const notAnswered = (about, label) => ['Hilait did not answer, so ', ...about, `. Press ${label} again.`];
   async function stopRefused(error) { if (error.status === 401 || error.status === 423) await showSignIn(); else toast(error.message, true); }
-  let unseen = null;  // {gone, finish} of a dialog whose press was not answered, until the state shows that it happened
+  let unseen = null;  // {gone, finish, look} of a press that was not answered, until Hilait shows that it happened
   /** Make `button` of a dialog send its request. Only gone() tells, from the state, whether it happened: whatever stands between
-   *  this page and Hilait can answer "200 OK" too. finish() goes on after it. */
-  function stopButton(button, {path, method, body, about = ['this may not have happened'], gone, finish}) {
+   *  this page and Hilait can answer "200 OK" too. finish() goes on after it. `look` reads what gone() needs, if it is not in
+   *  the state. The text about a missing answer stands after `above`. */
+  function stopButton(button, {path, method, body, about = ['this may not have happened'], gone, finish, look = refresh, above = button.closest('.actions')}) {
     const problem = document.createElement('p'); problem.className = 'form-error'; problem.setAttribute('role', 'alert');
-    button.closest('.actions').after(problem); button.dataset.stops = '';
+    above.after(problem); button.dataset.stops = '';
     button.onclick = async () => {
       unseen = null;
       let failed = null;
       try { await stop(path, method, body); } catch (error) { failed = error; }
-      if (!failed?.offline) await refresh().catch(() => {});
+      if (!failed?.offline) await look().catch(() => {});
       if (gone()) { if (button.isConnected) await finish(); return; }
       problem.textContent = '';
       if (failed && !failed.offline) { await stopRefused(failed); return; }
       const text = notAnswered(about, button.textContent);
-      if (button.isConnected) { write(problem, text); problem.scrollIntoView({block: 'nearest'}); unseen = {gone, finish}; } else toast(text, true);
+      if (button.isConnected) { write(problem, text); problem.scrollIntoView({block: 'nearest'}); unseen = {gone, finish, look}; } else toast(text, true);
     };
+  }
+  /** A list that is not in the state, such as the passkeys: `has` tells what Hilait showed last, and `look` asks again. */
+  function listFrom(path, key, items) {
+    return {has: test => items.some(test), look: async () => { const now = (await api(path, 'GET', undefined, true))[key]; if (Array.isArray(now)) items = now; }};
+  }
+  function seeUnseen() {
+    const press = unseen, happened = () => { if (unseen !== press || !press.gone()) return false; unseen = null; press.finish(); return true; };
+    if (press && !happened() && press.look !== refresh) press.look().then(happened, () => {});
   }
   function stopDialog(title, message, label, request, after, cancelLabel) {
     confirmDialog(title, message, label, null, null, true, cancelLabel);
@@ -147,7 +156,7 @@
     if (logsPage) return;
     drawn = JSON.stringify(state);
     for (const [access, {kind}] of unanswered) { const grant = state.grants.find(item => item.access === access); if (!grant || stopHappened(kind, grant)) unanswered.delete(access); }
-    if (unseen?.gone()) { const {finish} = unseen; unseen = null; finish(); }
+    seeUnseen();
     renderMachines(); renderOpenSessions(); renderSessions(); renderSelected();
     $('#workspace').dataset.view = selectedConnection() ? 'session' : state.profiles.length ? 'list' : 'welcome';
     renderWaiting();
@@ -1117,7 +1126,6 @@
     subscription ||= await registration.pushManager.subscribe({userVisibleOnly: true, applicationServerKey: pushKey(publicKey)});
     return api('/api/push/devices', 'POST', {...subscription.toJSON(), name: deviceName()});
   }
-  async function disablePush() { const subscription = await pushSubscription(); if (!subscription) return; await api('/api/push/devices/remove', 'POST', {endpoint: subscription.endpoint}); await subscription.unsubscribe(); }
   if (pushSupported()) {
     navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(() => {});
     navigator.serviceWorker.addEventListener('message', event => { if (event.data?.type === 'hilait-push-resubscribe' && token && Notification.permission === 'granted') enablePush().catch(() => {}); });
@@ -1128,6 +1136,8 @@
     if (iosNeedsHomeScreen()) { area.innerHTML = '<p class="setting-hint">On iPhone and iPad, notifications work only in the Home Screen app: tap Share, then Add to Home Screen, open Hilait from there and come back here.</p>'; return; }
     let settings, subscription;
     try { [settings, subscription] = await Promise.all([api('/api/push'), pushSubscription()]); } catch (error) { area.innerHTML = `<p class="error">${escaped(error.message)}</p>`; return; }
+    // Hilait never lists the address of a device, only a hash of it.
+    const hash = subscription && [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subscription.endpoint)))].map(byte => byte.toString(16).padStart(2, '0')).join('');
     if (!box.isConnected) return;
     const blocked = Notification.permission === 'denied';
     const here = subscription && Notification.permission === 'granted' ? subscription.endpoint : null;
@@ -1135,9 +1145,13 @@
     area.innerHTML = `<div class="setting-row"><span><strong>This device</strong><small>${blocked ? 'Notifications are blocked for Hilait in this browser’s settings.' : here ? 'Notifications are on.' : 'Notifications are off.'}</small></span>${here ? '<button type="button" id="push-off">Turn off</button>' : `<button type="button" class="primary" id="push-on" ${blocked ? 'disabled' : ''}>Turn on notifications</button>`}</div>${devices ? `<ul class="push-devices">${devices}</ul>` : '<p class="setting-hint">No device receives browser notifications yet.</p>'}`;
     const rerender = () => pushSection(box);
     $('#push-on')?.addEventListener('click', async () => { try { await enablePush(); toast('Notifications are on for this device'); } catch (error) { toast(error.message, true); } rerender(); });
-    $('#push-off')?.addEventListener('click', async () => { try { await disablePush(); toast('Notifications are off for this device'); } catch (error) { toast(error.message, true); } rerender(); });
+    const list = listFrom('/api/push', 'devices', settings.devices);
+    const removes = (button, body, isIt, finish) => stopButton(button, {path: '/api/push/devices/remove', body, look: list.look, gone: () => !list.has(isIt),
+      above: button.closest('li, .setting-row').querySelector('small'), finish: async () => { await finish(); rerender(); }});
+    if (here) removes($('#push-off'), {endpoint: here}, device => device.endpoint_sha256 === hash,
+      async () => { await subscription.unsubscribe().catch(() => {}); toast('Notifications are off for this device'); });
     area.querySelectorAll('[data-push-test]').forEach(button => button.onclick = async () => { try { await api(`/api/push/devices/${encodeURIComponent(button.dataset.pushTest)}/test`, 'POST', {}); toast('Test notification sent'); } catch (error) { toast(error.message, true); } rerender(); });
-    area.querySelectorAll('[data-push-remove]').forEach(button => button.onclick = async () => { try { await api('/api/push/devices/remove', 'POST', {id: button.dataset.pushRemove}); toast('Device removed'); } catch (error) { toast(error.message, true); } rerender(); });
+    area.querySelectorAll('[data-push-remove]').forEach(button => removes(button, {id: button.dataset.pushRemove}, device => device.id === button.dataset.pushRemove, () => toast('Device removed')));
   }
   async function notificationSettings() {
     const box=$('#settings-content');box.innerHTML='<p>Loading notification settings…</p>';
@@ -1202,7 +1216,7 @@
     const policies={off:'Never',elevated:'Accounts requiring confirmation and sudo',all:'Every approval'},only=current.passkeys.length===1;
     box.innerHTML=`<h3 class="settings-heading">Passkeys</h3><p class="setting-hint">Your passkeys are the only way into Hilait, and your saved data can be opened only with one of them. There is no recovery: if you lose them all, you set up Hilait again from scratch.</p>
       ${only?'<p class="review-status" role="alert"><strong>You have only one passkey.</strong> Add a second one on another device or a security key now.</p>':''}
-      <div class="setting-list">${current.passkeys.map(item=>`<div class="setting-row"><div><strong>${escaped(item.name)}</strong><small>${escaped(item.origin)} · added ${escaped(new Date(item.created_utc).toLocaleString())}${item.last_used_utc?` · last used ${escaped(new Date(item.last_used_utc).toLocaleString())}`:''}</small></div>${only?'':`<div class="actions"><button class="danger" data-remove-passkey="${escaped(item.id)}" data-name="${escaped(item.name)}">Remove</button></div>`}</div>`).join('')}</div>
+      <div class="setting-list">${current.passkeys.map(item=>`<div class="setting-row"><div><strong>${escaped(item.name)}</strong><small>${escaped(item.origin)} · added ${escaped(new Date(item.created_utc).toLocaleString())}${item.last_used_utc?` · last used ${escaped(new Date(item.last_used_utc).toLocaleString())}`:''}</small></div>${only?'':`<div class="actions"><button class="danger" data-stops data-remove-passkey="${escaped(item.id)}" data-name="${escaped(item.name)}">Remove</button></div>`}</div>`).join('')}</div>
       <div class="actions"><button id="passkey-add-here" class="primary">Add a passkey on this device</button><button id="passkey-add-elsewhere">Add from another device or address…</button></div>
       <h3 class="settings-heading">Confirm approvals with a passkey</h3><p class="setting-hint">Approving a new agent, adding or removing passkeys, updates, exporting the activity log, typing a sudo password and moving a machine that has saved passwords always ask. Rejecting, pausing, revoking and taking over never ask.</p>
       <form id="passkey-policy-form" class="form-grid"><label>Ask for<select name="policy">${Object.entries(policies).map(([value,label])=>`<option value="${value}" ${value===current.policy?'selected':''}>${label}</option>`).join('')}</select></label><div class="actions full"><button class="primary">Save</button></div></form>`;
@@ -1220,7 +1234,8 @@
       };show();form.address.oninput=show;
       form.onsubmit=async e=>{e.preventDefault();try{await navigator.clipboard.writeText($('#passkey-link').textContent);toast('Link copied');}catch(error){toast(error.message,true);}};
     }catch(error){toast(error.message,true);}};
-    box.querySelectorAll('[data-remove-passkey]').forEach(button=>button.onclick=()=>confirmDialog('Remove '+button.dataset.name,'It can no longer open Hilait, and every other browser is signed out. Confirm with a passkey you are keeping.','Remove passkey',()=>api(`/api/passkeys/${encodeURIComponent(button.dataset.removePasskey)}/delete`,'POST',{}),()=>settings('passkeys')));
+    box.querySelectorAll('[data-remove-passkey]').forEach(button=>button.onclick=()=>{const id=button.dataset.removePasskey,list=listFrom('/api/passkeys','passkeys',current.passkeys);
+      stopDialog('Remove '+button.dataset.name,'It can no longer open Hilait, and every other browser is signed out. Confirm with a passkey you are keeping.','Remove passkey',{path:`/api/passkeys/${encodeURIComponent(id)}/delete`,look:list.look,gone:()=>!list.has(item=>item.id===id)},async()=>{await refresh().catch(()=>{});settings('passkeys');});});
   }
   /** What to copy for one agent, and whether it has made contact. With `chosen`, that client's setup is shown first. */
   function showPermissions(agentId) {

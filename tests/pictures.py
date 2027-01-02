@@ -15,6 +15,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent))
 import browser as chrome  # noqa: E402
 import test_approve_in_browser as approve  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec  # noqa: E402
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat  # noqa: E402
+from hilait.encoding import b64url  # noqa: E402
+from soft_authenticator import SoftAuthenticator, set_up  # noqa: E402
 
 # "zoomed" is the computer with everything at 200 percent.
 SCREENS = {"computer": (1440, 900, False), "zoomed": (720, 450, False),
@@ -213,6 +217,33 @@ async def take_all(folder: Path, screen: str, only=None) -> list[Path]:
             await page.click("Secrets", "#modal")
             await page.sees("Read each command before you approve it.")
             await take("settings-secrets")
+            if not only or only & {"notifications-no-answer", "passkey-no-answer"}:
+                key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+                for name in ("iPhone · Hilait app", "Windows · Edge"):
+                    runtime.push.subscribe({"endpoint": f"https://fcm.googleapis.com/fcm/send/{len(name)}", "name": name,
+                                            "keys": {"p256dh": b64url(key), "auth": b64url(bytes(16))}})
+                set_up(runtime.passkeys, SoftAuthenticator(hilait.url, "localhost"), "Old laptop")
+                hilait.wire.cut_live()
+                await page.sees("No connection to Hilait.")
+                await page.click("Notifications", "#modal")
+                await page.sees("Windows · Edge")
+                await page.js(approve.FOREIGN % ("false", approve.PAGE))
+                await page.click("Remove", ".push-device")
+                await page.sees("Press Remove again.")
+                await take("notifications-no-answer")
+                for device in runtime.push.public_settings()["devices"]:
+                    runtime.push.remove(device["id"])  # later requests must not be sent to the addresses of invented devices
+                await page.js("window.back()")
+                await page.click("Passkeys", "#modal")
+                await page.sees("Old laptop")
+                await page.js(approve.FOREIGN % ("false", approve.PAGE))
+                await page.click("Remove", "#modal .setting-list .setting-row:last-child")
+                await page.click("Remove passkey", "#modal")
+                await page.sees("Press Remove passkey again.")
+                await take("passkey-no-answer")
+                await page.js("window.back()")
+                hilait.wire.repair()
+                await page.until("document.querySelector('#connection-lost').classList.contains('hidden')")
 
             # ---- One request ----
             await show(first)

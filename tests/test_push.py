@@ -101,6 +101,7 @@ async def test_subscribe_send_and_expire(tmp_path, unlock):
         # Re-subscribing the same browser replaces its entry rather than adding a second device.
         again = await client.post("/api/push/devices", headers=headers, json=browser.subscription(name="iPhone · Hilait app"))
         listed = (await client.get("/api/push", headers=headers)).json()["devices"]
+        assert listed[0]["endpoint_sha256"] == hashlib.sha256(browser.endpoint.encode()).hexdigest() and browser.endpoint not in str(listed)
         assert [d["id"] for d in listed] == [again.json()["id"]] and listed[0]["service"] == "fcm.googleapis.com"
         assert "endpoint" not in listed[0] and "p256dh" not in json.dumps(listed)
         device = again.json()["id"]

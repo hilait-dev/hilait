@@ -503,7 +503,7 @@ depending on `sudo_policy` (`runtime.sudo_consents`, in memory).
   (written first, so a crash in between leaves the machine unchecked); the first sign-in that works removes it, with
   any account of that address. A fingerprint without such a note, as older versions saved it, counts as checked.
   `check(profile)` compares the fingerprint and tries the saved login, without a terminal.
-* `SSHConnectionError.reason` (`login`, `no_answer`, `refused`, `not_ssh`, `unknown_name`) lets the page of the
+* `SSHConnectionError.reason` (`login`, `no_answer`, `refused`, `not_ssh`, `unknown_name`, `key_file`) lets the page of the
   machine say exactly what went wrong (`checkProblem()` in app.js), with address and username. The message itself
   has neither, because agents get it.
 * PTY: `xterm-256color`, 100×30 initial, using the account's own login
@@ -681,7 +681,7 @@ Backups: `POST /api/backup` `{passphrase, passkey}` → file; `POST /api/backup/
 raw body: one JSON line `{passphrase}`, then the file.
 
 Browser notifications: `GET /api/push` (VAPID public key, devices without
-endpoints/keys), `POST /api/push/devices` (subscription JSON + name; endpoint
+endpoints/keys, but with `endpoint_sha256`, so that a browser finds itself), `POST /api/push/devices` (subscription JSON + name; endpoint
 must be a known push service), `POST /api/push/devices/remove` `{id}|{endpoint}`,
 `POST /api/push/devices/{id}/test`. Public app shell: `GET /sw.js` (service
 worker, root scope, no caching of requests) and `GET /manifest.webmanifest`.
@@ -782,8 +782,10 @@ model.
 * **Taking access away never waits for that connection.** `stop()` sends it as an ordinary request, also while offline, and gives up
   after 10 s; what was given up must not arrive later, so no `keepalive` except for signing out. The buttons have `data-stops`, which keeps
   them on: use `stopDialog`/`stopButton` in dialogs and `stopAgent` in the strip for every new one, never `action(() => api(…))`. This includes
-  deleting a secret, an account or a machine. **Allowed connections** waits, because its button can also give access. Success is shown only if the
-  state shows that it happened (or, for the strip, the grant in the answer): a proxy or a Wi-Fi can answer 200 with a page of its own. For
+  deleting a secret, an account or a machine, removing a passkey, and the notifications of a device. What can also give access waits, such as
+  **Allowed connections**. `tests/test_taking_access_away.py` lists every request that the workspace can send and what was decided for it: a
+  new one fails there until it is decided. `listFrom` reads what is not in the state (passkeys, devices). Success is shown only if the
+  state or that list shows that it happened (or, for the strip, the grant in the answer): a proxy or a Wi-Fi can answer 200 with a page of its own. For
   every request, a 200 that is not JSON, and a state without grants, count as no answer. Without an
   answer (also a 502 to 504 from a proxy) a red text with `role="alert"` stays until a press is answered or the state shows that it
   happened. While the connection is lost, the strip also names the buttons that can still be pressed (`paintStillPossible`): a new

@@ -8,12 +8,15 @@ from contextlib import asynccontextmanager
 import pytest
 
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import browser as chrome
+from hilait.encoding import b64url
 from hilait.server import create_app, run_agent_tool
 from hilait.sessions import SSHConnectionError
 from hilait.visible import visible
+from soft_authenticator import SoftAuthenticator, set_up
 from test_decisions import Machine
 
 pytestmark = [pytest.mark.real_identity, pytest.mark.skipif(
@@ -960,6 +963,100 @@ async def test_a_secret_an_account_and_a_machine_can_be_deleted_without_the_live
         await page.until("!document.querySelector('.machine[data-id=backup]')")
         assert [p["id"] for p in runtime.store.profiles()] == ["web"]
         await page.sees(LINE)
+
+
+async def test_a_passkey_and_the_notifications_of_a_device_can_be_removed_without_the_live_channel(tmp_path):
+    async with world(tmp_path, "phone", check=False) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        set_up(runtime.passkeys, SoftAuthenticator(hilait.url, "localhost"), "Stolen laptop")
+        for number, name in enumerate(("Lost phone", "This phone", "Old tablet")):
+            key = ec.generate_private_key(ec.SECP256R1()).public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+            runtime.push.subscribe({"endpoint": f"https://fcm.googleapis.com/fcm/send/invented-{number}", "name": name,
+                                    "keys": {"p256dh": b64url(key), "auth": b64url(bytes(16))}})
+        names = lambda: [device["name"] for device in runtime.push.public_settings()["devices"]]  # noqa: E731
+        passkeys = lambda: [item["name"] for item in runtime.passkeys.status()["passkeys"]]  # noqa: E731
+        silent = "Hilait did not answer, so this may not have happened. Press {} again."
+        await page.open(hilait.url)
+        await page.sees("web-01")
+        # This browser has notifications, as far as the page can tell.
+        await page.js("""(() => { let here = {endpoint: 'https://fcm.googleapis.com/fcm/send/invented-1', unsubscribe: async () => { here = null; window.ended = true; }};
+          Object.defineProperty(Notification, 'permission', {get: () => 'granted'});
+          PushManager.prototype.getSubscription = async () => here; })()""")
+        await page.until("navigator.serviceWorker.getRegistration('/').then(Boolean)")
+        hilait.wire.cut_live()
+        await page.sees(LINE, seconds=14)
+
+        async def press(label: str, selector: str, state_too: str = "false", answer: str = PAGE) -> None:
+            """Something answers in the place of Hilait first. Then the same button reaches Hilait."""
+            await page.js(FOREIGN % (state_too, answer))
+            await page.click(label, selector)
+            await page.sees(silent.format(label))
+            assert await page.js("document.documentElement.scrollWidth <= innerWidth")
+            await page.js("window.back()")
+            await page.click(label, selector)
+            await page.until(f"!document.body.innerText.includes({json.dumps(silent.format(label))})")
+
+        await page.click("Settings")
+        await page.click("Notifications")
+        await page.sees("Lost phone", "Notifications are on.")
+        await press("Remove", ".push-device:first-child")
+        await page.until("document.querySelectorAll('.push-device').length === 2")
+        assert names() == ["This phone", "Old tablet"]
+        await press("Turn off", "#push-area", "true", JSON)
+        await page.sees("Notifications are off.")
+        assert names() == ["Old tablet"] and await page.js("window.ended")
+        # The press arrived, and only its answer was lost: the list shows that it happened.
+        await page.js("""(real => { window.fetch = async (path, options) => { const answer = await real(path, options);
+          return String(path).endsWith('/remove') ? new Response('<html>', {status: 200}) : answer; }; window.back = () => { window.fetch = real; }; })(window.fetch)""")
+        await page.click("Remove", ".push-device")
+        await page.sees(silent.format("Remove"))
+        assert names() == []
+        await page.js("window.back()")
+        await page.click("Remove", ".push-device")
+        await page.sees("No device receives browser notifications yet.")
+
+        await page.click("Passkeys")
+        await page.sees("Stolen laptop")
+        await page.click("Remove", "#modal .setting-list .setting-row:last-child")
+        await page.sees("It can no longer open Hilait")
+        await press("Remove passkey", "#modal", "true", JSON)
+        await page.sees("You have only one passkey.", "Only one passkey: add a second", LINE)
+        assert len(passkeys()) == 1 and "Stolen laptop" not in passkeys()
+
+
+async def test_a_passkey_that_is_gone_after_all_closes_the_question(tmp_path):
+    async with world(tmp_path, "computer", check=False) as (hilait, page):
+        runtime = hilait.app.state.runtime
+        set_up(runtime.passkeys, SoftAuthenticator(hilait.url, "localhost"), "Stolen laptop")
+        await page.open(hilait.url)
+        await page.sees("web-01")
+        await page.click("Settings")
+        await page.click("Passkeys")
+        await page.click("Remove", "#modal .setting-list .setting-row:last-child")
+        hilait.wire.cut()
+        await page.click("Remove passkey", "#modal")
+        await page.sees("Hilait did not answer, so this may not have happened. Press Remove passkey again.", seconds=14)
+        assert await enabled(page, "Remove passkey")
+        gone = next(item["id"] for item in runtime.passkeys.status()["passkeys"] if item["name"] == "Stolen laptop")
+        runtime.passkeys.delete(gone)  # on another device
+        hilait.wire.repair()
+        await page.sees("You have only one passkey.")
+        assert "did not answer" not in await page.text()
+
+
+async def test_what_can_also_give_access_waits_for_the_connection(tmp_path):
+    async with world(tmp_path, "computer", check=False) as (hilait, page):
+        await page.open(hilait.url)
+        await page.sees("web-01")
+        hilait.wire.cut_live()
+        await page.sees(LINE, seconds=14)
+        await page.click("Settings")
+        for tab, form in (("Passkeys", "#passkey-policy-form"), ("Notifications", "#ntfy-form"), ("Activity review", "#review-form")):
+            await page.click(tab, "#modal")
+            await page.until(f"[...document.querySelectorAll('{form} .primary')].length && [...document.querySelectorAll('{form} .primary')].every(b => b.disabled)")
+        await page.click("Agent Access", "#modal")
+        await page.click("Allowed connections", "#modal")
+        await page.until("document.querySelector('#permissions-form .primary')?.disabled")
 
 
 async def test_a_name_from_right_to_left_does_not_move_the_words_of_a_result(tmp_path):

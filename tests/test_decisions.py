@@ -164,6 +164,27 @@ async def test_every_check_leaves_a_record(setup):
     assert "127.0.0.1" not in str(records()) and "harbor-test" not in str(records())
 
 
+@pytest.mark.parametrize("changed,status,reason", [
+    ({"host": "web..example.com"}, 502, "unknown_name"),
+    ({"host": "a" * 64 + ".example.com"}, 502, "unknown_name"),
+    ({"auth_method": "key", "secret": None}, 400, "login"),
+    ({"auth_method": "key", "secret": None, "private_key": "/nonexistent/key"}, 502, "key_file"),
+    ({"port": "ssh"}, 400, "other"),
+], ids=["empty part", "long part", "no key", "key file missing", "anything else"])
+async def test_a_check_that_fails_in_an_unusual_way_leaves_a_true_record(setup, changed, status, reason):
+    runtime, client, agent, machine = setup
+    assert (await check(client)).status_code == 200
+    saved = runtime.store.profiles()[0]
+    runtime.store.save_profiles([{**saved, **changed}])
+    before = len(list(runtime.audit.records()))
+    refused = await client.post("/api/profiles/web/check", json={})
+    assert refused.status_code == status, refused.text
+    assert [(r["kind"], r["context"], r["data"]) for r in list(runtime.audit.records())[before:]] == [
+        ("connection_check_failed", {"profile": "web", "connection": saved["name"]}, {"reason": reason})]
+    if reason == "key_file":
+        assert refused.json()["code"] == "login" and refused.json()["reason"] == reason, "the machine did answer"
+
+
 async def test_a_terminal_of_the_owner_also_shows_that_the_login_works(setup):
     runtime, client, agent, machine = setup
     asked = (await client.post("/api/sessions", json={"profile": "web"})).json()

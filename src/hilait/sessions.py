@@ -34,8 +34,8 @@ class SSHConnectionError(Exception):
     """The machine could not be reached or refused the login (reported as HTTP 502).
 
     `code` tells the page which of the two it was: "unreachable" or "login". It is empty for anything else.
-    `reason` is more exact, for the text that only the owner sees: "login", "no_answer", "refused", "not_ssh" or
-    "unknown_name".
+    `reason` is more exact, for the text that only the owner sees: "login", "no_answer", "refused", "not_ssh",
+    "unknown_name" or "key_file" (the key file on the Hilait server cannot be read).
     """
 
     def __init__(self, message: str, code: str = "", reason: str = "") -> None:
@@ -56,8 +56,11 @@ def _reason(exc: BaseException, seconds: float) -> str:
     """Why there is no SSH session. `seconds`: how long it took to find out."""
     if isinstance(exc, paramiko.AuthenticationException) or "No authentication methods" in str(exc):
         return "login"
-    if isinstance(exc, socket.gaierror):
+    # An address that cannot be a name, such as "web..example.com", is not even looked up.
+    if isinstance(exc, socket.gaierror) or isinstance(exc, UnicodeError) and "idna" in str(exc):
         return "unknown_name"
+    if isinstance(exc, OSError) and exc.filename:  # a file on this server, not the network
+        return "key_file"
     # Paramiko reports an address without a route in the same way as one that refuses.
     tried = exc.errors.values() if isinstance(exc, NoValidConnectionsError) else (exc,)
     if any(isinstance(problem, ConnectionRefusedError) for problem in tried):
@@ -77,7 +80,7 @@ def _connection_problem(name: str, exc: BaseException, seconds: float) -> SSHCon
         return SSHConnectionError(f"{name} did not answer within 20 seconds. It may be off, rebooting or unreachable.", "unreachable", reason)
     if isinstance(exc, ConnectionRefusedError) or "Unable to connect" in str(exc):
         return SSHConnectionError(f"{name} refused the SSH connection. Its SSH service may not be running.", "unreachable", reason)
-    code = reason if reason in ("", "login") else "unreachable"
+    code = {"": "", "login": "login", "key_file": "login"}.get(reason, "unreachable")
     return SSHConnectionError(f"Could not open an SSH session on {name}: {type(exc).__name__}: {exc}".rstrip(": "), code, reason)
 
 
@@ -233,7 +236,7 @@ class SessionManager:
         key_data = profile.get("private_key_data")
         auth_method = profile.get("auth_method", "key" if profile.get("private_key") or key_data else "password")
         if auth_method not in {"password", "key"} or (auth_method == "key" and not (key_data or profile.get("private_key"))):
-            raise ValueError("Invalid SSH authentication setup for this connection.")
+            raise SavedLoginUnusable("Invalid SSH authentication setup for this connection.")
         pkey = None
         if auth_method == "key" and key_data:
             # Uploaded key: decrypted and parsed in memory only, never written to disk.
@@ -265,7 +268,7 @@ class SessionManager:
             except HostKeyApprovalNeeded:
                 client.close()
                 raise
-            except (paramiko.SSHException, OSError, EOFError) as exc:
+            except (paramiko.SSHException, OSError, EOFError, UnicodeError) as exc:
                 client.close()
                 raise _connection_problem(profile.get("name") or "The machine", exc, time.monotonic() - started) from exc
             except Exception:

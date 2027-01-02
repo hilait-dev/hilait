@@ -101,7 +101,9 @@ class WebPush:
         data = self._data()
         return {"publicKey": b64url(_point(self._key(data).public_key())),
                 "devices": [{"id": item["id"], "name": item["name"], "created_utc": item["created_utc"],
-                             "service": urlsplit(item["endpoint"]).hostname, "last_sent_utc": item.get("last_sent_utc")}
+                             "service": urlsplit(item["endpoint"]).hostname, "last_sent_utc": item.get("last_sent_utc"),
+                             # So that a browser can find itself in the list. The address itself stays secret.
+                             "endpoint_sha256": hashlib.sha256(item["endpoint"].encode()).hexdigest()}
                             for item in data.get("subscriptions", [])]}
 
     def subscribe(self, payload: dict) -> dict:
